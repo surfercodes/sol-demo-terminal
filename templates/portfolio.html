@@ -1,0 +1,23 @@
+{% extends "base.html" %}
+{% block content %}
+<div class="stub" id="pfLogin" hidden>
+  <h2>Log in to see your portfolio</h2>
+  <p>New accounts start with 1 demo SOL.</p>
+  <button class="btn" id="pfOpen">Log in / Sign up</button>
+</div>
+
+<div id="pfMain" hidden>
+  <div class="pf-top"><h2 id="pfUser"></h2><span><a class="mini" href="/settings">⚙ Settings</a> <button class="mini" id="pfLogout">Log out</button></span></div>
+  <div class="stats three">
+    <div class="stat"><span>Total value</span><b id="pfTotal">–</b></div>
+    <div class="stat"><span>Cash</span><b id="pfCash">–</b></div>
+    <div class="stat"><span>Profit / loss</span><b id="pfPnl">–</b></div>
+  </div>
+  <h3 class="sect">Positions</h3>
+  <div class="grid" id="pfGrid"></div>
+  <h3 class="sect">Recent trades</h3>
+  <div class="trades" id="pfTrades"></div>
+  <div class="trade-more-wrap" id="tradeMoreWrap" hidden><button class="cta2" id="tradeMore" type="button">Load older trades</button></div>
+</div>
+{% endblock %}
+{% block scripts %}<script src="{{ url_for('static', filename='js/portfolio.js', v=11) }}"></script>{% endblock %}

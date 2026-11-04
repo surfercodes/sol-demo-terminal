@@ -1,0 +1,93 @@
+{% extends "base.html" %}
+{% block title %}About · SOL Demo Terminal{% endblock %}
+{% block content %}
+<section class="ab-hero">
+  <div class="glow g1"></div><div class="glow g2"></div>
+  <div class="ab-badge">✦ SOL DEMO TERMINAL</div>
+  <h1>Trade Solana memecoins.<br><span>Risk nothing.</span></h1>
+  <p class="ab-sub">Practice with real market prices, climb the leaderboard and win demo SOL every single day.</p>
+
+  <div class="ab-by">
+    <div class="chip"><small>Built by</small><b>Kryptoing</b></div>
+    <div class="chip"><small>Powered by</small><b>Atlas Market Lab</b></div>
+  </div>
+
+  <div class="ab-cta">
+    <a class="cta x" href="https://x.com/KRYPTO1NG/" target="_blank" rel="noopener noreferrer" data-step="x">
+      <svg viewBox="0 0 24 24"><path d="M18.244 2.25h3.308l-7.227 8.26 8.502 11.24H16.17l-5.214-6.817L4.99 21.75H1.68l7.73-8.835L1.254 2.25H8.08l4.713 6.231zm-1.161 17.52h1.833L7.084 4.126H5.117z"/></svg>
+      Follow on X
+    </a>
+    <a class="cta tg" href="https://t.me/findingthenext100x" target="_blank" rel="noopener noreferrer" data-step="tg">
+      <svg viewBox="0 0 24 24"><path d="M9.78 18.65l.28-4.23 7.68-6.92c.34-.31-.07-.46-.52-.19L7.74 13.3 3.64 12c-.88-.25-.89-.86.2-1.3l15.97-6.16c.73-.33 1.43.18 1.15 1.3l-2.72 12.81c-.19.91-.74 1.13-1.5.71L12.6 16.3l-1.99 1.93c-.23.23-.42.42-.83.42z"/></svg>
+      Join the trading group
+    </a>
+    <a class="cta ghost" href="/discover">Start trading →</a>
+  </div>
+</section>
+
+<section class="ab-stats sec">
+  <div class="astat"><b data-count="traders">0</b><span>Traders</span></div>
+  <div class="astat"><b data-count="trades">0</b><span>Trades placed</span></div>
+  <div class="astat"><b data-count="rewarded">0</b><span>Demo SOL rewarded</span></div>
+</section>
+
+<section class="sec">
+  <h2 class="ab-h">How it works</h2>
+  <div class="ptabs" id="abTabs">
+    <button data-p="p1" class="on">🔍 Discover</button>
+    <button data-p="p2">⚡ Trade</button>
+    <button data-p="p3">🏆 Compete</button>
+  </div>
+  <div class="panel on" id="p1">
+    <h3>Find the next move</h3>
+    <p>Browse the hottest Solana coins of the last 6 hours, or paste any contract address to look up a coin, even tiny low caps. Every coin has a live chart, liquidity, volume, buy/sell pressure, its all-time high and its graduation progress.</p>
+  </div>
+  <div class="panel" id="p2">
+    <h3>Buy and sell in a tap</h3>
+    <p>Every new account starts with <b>1 demo SOL</b>, worth exactly the real SOL price. Buy any coin at its live price, watch your profit and loss move with the market cap, and switch everything between USD and SOL whenever you like.</p>
+  </div>
+  <div class="panel" id="p3">
+    <h3>Win demo SOL daily</h3>
+    <p>Take profits to climb the leaderboard. At every UTC reset the <b>top 10 traders each win 1 demo SOL</b>. Tap any trader to see their balance and the trades that lifted them up.</p>
+  </div>
+</section>
+
+<section class="sec">
+  <h2 class="ab-h">Support the builder</h2>
+  <p class="ab-sub left">Three quick things that help a lot. Tick them off as you go.</p>
+  <div class="steps">
+    <div class="step" data-step="x">
+      <span class="chk">✓</span>
+      <div class="st"><b>Follow @KRYPTO1NG on X</b><small>News, updates and new features</small></div>
+      <a class="mini-cta" href="https://x.com/KRYPTO1NG/" target="_blank" rel="noopener noreferrer" data-step="x">Follow</a>
+    </div>
+    <div class="step" data-step="tg">
+      <span class="chk">✓</span>
+      <div class="st"><b>Join the active trading group</b><small>Finding the next 100x, together</small></div>
+      <a class="mini-cta" href="https://t.me/findingthenext100x" target="_blank" rel="noopener noreferrer" data-step="tg">Join</a>
+    </div>
+    <div class="step" data-step="share">
+      <span class="chk">✓</span>
+      <div class="st"><b>Share the terminal with a friend</b><small>The more traders, the better the leaderboard</small></div>
+      <button class="mini-cta" id="shareBtn" data-step="share">Share</button>
+    </div>
+  </div>
+  <div class="prog"><div id="progFill"></div></div>
+  <div class="prog-txt" id="progTxt">0 of 3 done</div>
+</section>
+
+<section class="sec">
+  <h2 class="ab-h">Questions</h2>
+  <details class="faq"><summary>Is this real money?</summary><p>No. Everything is paper trading with demo SOL, so you can practice without risking a cent. Prices and charts are real, but you can't withdraw anything.</p></details>
+  <details class="faq"><summary>Does demo SOL match the real SOL price?</summary><p>Yes. Your balance is held in SOL and shown in USD at the live SOL price, and you can switch between the two at the top of the page.</p></details>
+  <details class="faq"><summary>How do I get on the leaderboard?</summary><p>Everyone can. The daily board ranks traders by the profit they lock in by selling coins that day, and the all-time board ranks total value.</p></details>
+  <details class="faq"><summary>When are rewards paid?</summary><p>At every UTC midnight. The top 10 traders on the daily board each receive 1 demo SOL, as long as they made at least 0.01 SOL of profit.</p></details>
+  <details class="faq"><summary>Where does the market data come from?</summary><p>Live prices, liquidity and volume come from DexScreener, and the price history used for all-time highs comes from GeckoTerminal.</p></details>
+</section>
+
+<footer class="ab-foot">
+  Built by <b>Kryptoing</b> · Powered by <b>Atlas Market Lab</b><br>
+  <small>Demo only. Nothing here is financial advice.</small>
+</footer>
+{% endblock %}
+{% block scripts %}<script src="{{ url_for('static', filename='js/about.js', v=11) }}"></script>{% endblock %}

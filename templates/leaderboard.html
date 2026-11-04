@@ -1,0 +1,15 @@
+{% extends "base.html" %}
+{% block content %}
+<div class="lb-head">
+  <h2>🏆 Leaderboard</h2>
+  <div class="lb-reset">Resets in <b id="lbReset">--:--:--</b> (UTC midnight)</div>
+</div>
+<p class="lb-info" id="lbInfo"></p>
+<div class="tabs" id="lbTabs">
+  <button data-tab="today" class="on">Today</button>
+  <button data-tab="alltime">All-time</button>
+  <button data-tab="winners">Yesterday's winners</button>
+</div>
+<div class="trades" id="lbList"><div class="empty">Loading…</div></div>
+{% endblock %}
+{% block scripts %}<script src="{{ url_for('static', filename='js/leaderboard.js', v=11) }}"></script>{% endblock %}

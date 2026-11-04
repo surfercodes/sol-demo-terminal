@@ -1,0 +1,72 @@
+{% extends "base.html" %}
+{% block content %}
+<!-- new visitors / logged out -->
+<section class="hero" id="homeGuest" hidden>
+  <div class="glow g1"></div><div class="glow g2"></div>
+  <span class="fl f1">🚀</span><span class="fl f2">💎</span><span class="fl f3">🔥</span><span class="fl f4">💰</span>
+  <div class="hbadge"><i class="dot"></i> PAPER TRADING · REAL PRICES</div>
+  <h1>Trade the next <span>100x</span>.<br>Risk nothing.</h1>
+  <p class="hsub">Get 1 demo SOL free, trade real Solana memecoins at live prices, and win demo SOL every day on the leaderboard.</p>
+  <div class="hbtns">
+    <button class="cta2 main" id="heroStart">Start with 1 SOL</button>
+    <a class="cta2" href="/discover">Browse coins</a>
+  </div>
+  <form class="hsearch" id="homeSearch" autocomplete="off">
+    <input id="homeCa" type="text" placeholder="Paste any Solana contract address…" spellcheck="false">
+    <button class="cta2 main sm" type="submit">Search</button>
+  </form>
+  <div class="err" id="homeErr"></div>
+  <div class="hfeat">
+    <div class="hf"><b>⚡ Live</b><span>Real prices, charts, liquidity and buy/sell pressure.</span></div>
+    <div class="hf"><b>🎁 Daily</b><span>Top 10 traders win 1 demo SOL at every UTC reset.</span></div>
+    <div class="hf"><b>📈 Track</b><span>Watch your profit move with the market cap, live.</span></div>
+  </div>
+</section>
+
+<!-- logged in -->
+<section class="welcome" id="homeUser" hidden>
+  <div class="wl-top">
+    <div><small>Welcome back</small><h2 id="wName"></h2></div>
+    <a class="cta2 main sm" href="/discover">Find a coin</a>
+  </div>
+  <div class="wl-grid">
+    <div class="stat"><span>Total value</span><b id="wTotal">–</b></div>
+    <div class="stat"><span>Profit / loss</span><b id="wPnl">–</b></div>
+    <div class="stat"><span>Open positions</span><b id="wPos">–</b></div>
+    <div class="stat"><span>Rewards reset in</span><b id="wReset">--:--:--</b></div>
+  </div>
+</section>
+
+<section class="blk" id="watchBlk" hidden>
+  <div class="blk-h"><h2>⭐ Watchlist</h2></div>
+  <div class="hscroll" id="homeWatch"></div>
+</section>
+
+<section class="blk">
+  <div class="blk-h"><h2>🔥 Trending now</h2><a href="/discover">See all →</a></div>
+  <div class="hscroll" id="homeTrend">
+    <div class="card skel"></div><div class="card skel"></div><div class="card skel"></div><div class="card skel"></div>
+  </div>
+</section>
+
+<section class="blk">
+  <div class="blk-h"><h2 id="lbTitle">🏆 Top traders</h2><a href="/leaderboard">Full board →</a></div>
+  <div class="trades" id="homeLb"><div class="empty">Loading…</div></div>
+</section>
+
+<section class="blk" id="howBlock" hidden>
+  <div class="blk-h"><h2>How it works</h2></div>
+  <div class="steps3">
+    <div class="s3"><i>1</i><b>Sign up free</b><span>Create an account and get 1 demo SOL instantly.</span></div>
+    <div class="s3"><i>2</i><b>Pick a coin</b><span>Browse trending coins or paste any contract address.</span></div>
+    <div class="s3"><i>3</i><b>Climb the board</b><span>Lock in profits and win demo SOL every day.</span></div>
+  </div>
+</section>
+
+<section class="cta-end" id="endCta" hidden>
+  <h2>Ready to find your first 100x?</h2>
+  <p>Your 1 demo SOL is waiting.</p>
+  <button class="cta2 main" id="endStart">Create free account</button>
+</section>
+{% endblock %}
+{% block scripts %}<script src="{{ url_for('static', filename='js/home.js', v=11) }}"></script>{% endblock %}

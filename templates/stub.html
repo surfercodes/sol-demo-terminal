@@ -1,0 +1,9 @@
+{% extends "base.html" %}
+{% block content %}
+<div class="stub">
+  <h2>{{ title }}</h2>
+  {% if ca %}<p class="mono">{{ ca }}</p>{% endif %}
+  <p>{{ msg }}</p>
+  <a class="btn" href="/">← Back to Discover</a>
+</div>
+{% endblock %}

@@ -1,0 +1,55 @@
+{% extends "base.html" %}
+{% block title %}Settings · SOL Demo{% endblock %}
+{% block content %}
+<div class="stub" id="stLogin" hidden>
+  <h2>Log in to open your settings</h2>
+  <button class="btn" id="stOpen">Log in / Sign up</button>
+</div>
+
+<div id="stMain" hidden>
+  <div class="st-head"><h2>⚙ Settings</h2><div class="st-user" id="stUser"></div></div>
+
+  <section class="st-card">
+    <h3>🎁 Leaderboard rewards</h3>
+    <div class="st-row">
+      <div><b>Claim rewards automatically</b><small>When ON, the 1 demo SOL lands in your balance as soon as you win. When OFF, it waits here until you claim it (or never).</small></div>
+      <label class="switch"><input type="checkbox" id="autoClaim"><span></span></label>
+    </div>
+    <div class="st-claim" id="stClaim" hidden>
+      <div><b id="stClaimTxt"></b><small>Waiting to be claimed</small></div>
+      <button class="cta2 main sm" id="claimBtn">Claim</button>
+    </div>
+  </section>
+
+  <section class="st-card">
+    <h3>🔄 Start over</h3>
+    <p class="st-p">Pick how much you want to start with (in USDC). It turns into SOL at today's price, and your account restarts: positions, trades and stats are wiped. Rankings use <b>return %</b>, so every starting amount has a fair shot.</p>
+    <div class="st-now" id="stNow"></div>
+    <div class="fchips" id="stChips"></div>
+    <div class="st-custom">
+      <span>$</span><input id="stCustom" type="number" inputmode="decimal" min="5" step="any" placeholder="Custom amount">
+      <small id="stRange"></small>
+    </div>
+    <div class="st-prev" id="stPrev"></div>
+    <button class="cta2 danger" id="rstBtn">Reset my account</button>
+    <div class="st-note" id="stWait"></div>
+  </section>
+
+  <section class="st-card">
+    <h3>👤 Account</h3>
+    <button class="cta2" id="stLogout">Log out</button>
+  </section>
+</div>
+
+<div class="modal" id="rstModal" hidden>
+  <div class="mbox">
+    <button class="x" id="rstClose" aria-label="Close">×</button>
+    <h3>Start over?</h3>
+    <p class="st-p" id="rstText"></p>
+    <input id="rstType" placeholder="Type RESET to confirm" autocomplete="off" spellcheck="false">
+    <div class="err" id="rstErr"></div>
+    <button class="cta2 danger wide" id="rstGo" disabled>Yes, wipe and restart</button>
+  </div>
+</div>
+{% endblock %}
+{% block scripts %}<script src="{{ url_for('static', filename='js/settings.js', v=11) }}"></script>{% endblock %}

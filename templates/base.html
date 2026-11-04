@@ -1,0 +1,96 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#07080b">
+  <title>{% block title %}SOL Demo Terminal{% endblock %}</title>
+  <link rel="stylesheet" href="{{ url_for('static', filename='css/styles.css', v=11) }}">
+  <link rel="stylesheet" href="{{ url_for('static', filename='css/v2.css', v=11) }}">
+</head>
+<body class="{% block bodyclass %}{% endblock %}">
+  <header class="nav">
+    <a class="logo" href="/">SOL<span>DEMO</span></a>
+    <nav>
+      <a href="/" class="{{ 'on' if active == 'home' }}">Home</a>
+      <a href="/discover" class="{{ 'on' if active == 'discover' }}">Discover</a>
+      <a href="/portfolio" class="{{ 'on' if active == 'portfolio' }}">Portfolio</a>
+      <a href="/leaderboard" class="{{ 'on' if active == 'leaderboard' }}">Leaderboard</a>
+      <a href="/about" class="{{ 'on' if active == 'about' }}">About</a>
+    </nav>
+    <form class="gsearch" id="gSearch" autocomplete="off" role="search">
+      <svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="M20 20l-4-4"/></svg>
+      <input id="gInput" type="text" placeholder="Search a coin CA or a username" spellcheck="false" autocomplete="off">
+      <div class="gsug" id="gSug"></div>
+    </form>
+    <div class="seg" id="curSeg" title="Show balance and trade amounts in USD or SOL">
+      <button data-cur="USD">USD</button><button data-cur="SOL">SOL</button>
+    </div>
+    <div class="solprice" id="solPrice">SOL $--</div>
+    <div class="notice-wrap"><button class="notice-btn" id="noticeBtn" type="button" aria-label="Activity notifications">♢<i id="noticeCount" hidden>0</i></button><div class="notice-panel" id="noticePanel" hidden><div class="notice-head"><b>Live activity</b><button type="button" id="noticeRead">Mark read</button></div><div id="noticeList"><div class="notice-empty">Loading activity…</div></div></div></div>
+    <div class="auth" id="auth"></div>
+  </header>
+  <div class="ticker" id="ticker"><div class="ticker-track" id="tickerTrack"></div></div>
+
+  <main>{% block content %}{% endblock %}</main>
+
+  <nav class="bnav" aria-label="Main">
+    <a href="/" class="{{ 'on' if active == 'home' }}">
+      <svg viewBox="0 0 24 24"><path d="M3 11l9-8 9 8v9a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1z"/></svg><span>Home</span></a>
+    <a href="/discover" class="{{ 'on' if active == 'discover' }}">
+      <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M15.5 8.5l-2 5-5 2 2-5z"/></svg><span>Discover</span></a>
+    <a href="/portfolio" class="{{ 'on' if active == 'portfolio' }}">
+      <svg viewBox="0 0 24 24"><rect x="3" y="6" width="18" height="14" rx="3"/><path d="M3 10h18M16 15h2"/></svg><span>Portfolio</span></a>
+    <a href="/leaderboard" class="{{ 'on' if active == 'leaderboard' }}">
+      <svg viewBox="0 0 24 24"><path d="M8 4h8v5a4 4 0 0 1-8 0zM8 6H4v1a3 3 0 0 0 4 3M16 6h4v1a3 3 0 0 1-4 3M12 13v4M8 20h8M10 17h4"/></svg><span>Ranks</span></a>
+    <a href="/about" class="{{ 'on' if active == 'about' }}">
+      <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 8h.01"/></svg><span>About</span></a>
+  </nav>
+
+  <div class="modal" id="authModal" hidden>
+    <div class="mbox">
+      <button class="x" id="aClose" aria-label="Close">×</button>
+      <div class="mtabs"><button id="mLogin" class="on">Log in</button><button id="mSignup">Sign up</button></div>
+      <form id="authForm">
+        <input id="aUser" placeholder="Username" autocomplete="username" maxlength="16" spellcheck="false">
+        <input id="aPass" type="password" placeholder="Password (6+ characters)" autocomplete="current-password">
+        <div class="err" id="aErr"></div>
+        <button class="btn wide" id="aGo" type="submit">Log in</button>
+      </form>
+      <p class="note" id="aNote"></p>
+    </div>
+  </div>
+
+  <div class="gsov" id="gsov" hidden>
+    <div class="gsov-top">
+      <form class="gsearch" id="gSearch2" autocomplete="off" role="search">
+        <svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="M20 20l-4-4"/></svg>
+        <input id="gInput2" type="text" placeholder="Search a coin CA or a username" spellcheck="false" autocomplete="off">
+        <div class="gsug" id="gSug2"></div>
+      </form>
+      <button class="gs-cancel" id="gsClose" type="button">Cancel</button>
+    </div>
+  </div>
+
+  <div class="modal" id="profModal" hidden>
+    <div class="mbox wide"><button class="x" id="profClose" aria-label="Close">×</button><div id="profBody"></div></div>
+  </div>
+
+  <div class="modal" id="celeModal" hidden>
+    <div class="mbox cele">
+      <div class="cele-icon" id="celeIcon">🏆</div>
+      <h3 id="celeTitle"></h3>
+      <p id="celeText"></p>
+      <div class="cele-list" id="celeList"></div>
+      <div class="cele-btns">
+        <button class="cta2 main" id="celeClaim" hidden>Claim reward</button>
+        <button class="cta2" id="celeClose">Awesome!</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="toast" id="toast"></div>
+  <script src="{{ url_for('static', filename='js/common.js', v=11) }}"></script>
+  {% block scripts %}{% endblock %}
+</body>
+</html>

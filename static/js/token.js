@@ -1,0 +1,617 @@
+const $ = id => document.getElementById(id);
+const ca = $("tk").dataset.ca;
+
+let T = null;            // latest token data from the server
+let tf = "h1";           // selected timeframe for the stats
+let mode = "buy";        // "buy" or "sell"
+let lastPair = null, lastPrice = null, busy = false;
+
+let chartMode = "pro", pro = null, myTrades = [];
+let HOLD = 0, POS = null;   // POS = {tokens, cost_sol, cost_usd} of the logged-in user
+
+// ---------- live data (refreshes every 2 seconds) ----------
+async function poll() {
+  try {
+    const r = await fetch("/api/token/" + encodeURIComponent(ca));
+    const d = await r.json();
+    if (!r.ok) { $("tkErr").textContent = d.error || "Token not found"; }
+    else {
+      const keep = (T && (T._ts || 0) > (d.ts || 0)) ? { price: T.price, mcap: T.mcap, liq: T.liq } : null;
+      T = d; T._ts = d.ts || 0;
+      if (keep) { Object.assign(T, keep); T._ts = d.ts; }
+      $("tkErr").textContent = ""; render();
+    }
+  } catch (e) { /* keep showing the last data */ }
+  setTimeout(poll, 3000);
+}
+
+function pct(v) {
+  if (v == null) return { txt: "–", cls: "" };
+  return { txt: (v >= 0 ? "+" : "") + v.toFixed(2) + "%", cls: v >= 0 ? "up" : "dn" };
+}
+
+function render() {
+  // header
+  document.title = T.symbol + " · SOL Demo";
+  $("tkSym").textContent = T.name || T.symbol;
+  $("tkName").textContent = T.ca.slice(0, 4) + "…" + T.ca.slice(-4) + "  ⧉";
+  if (!$("tkImg").dataset.done) {
+    $("tkImg").dataset.done = "1";
+    if (T.image && T.image.startsWith("https://")) {
+      const im = document.createElement("img");
+      im.className = "avatar"; im.src = T.image; im.alt = "";
+      im.onerror = () => { $("tkImg").innerHTML = '<div class="avatar">' + esc(T.symbol[0]) + "</div>"; };
+      $("tkImg").appendChild(im);
+    } else {
+      $("tkImg").innerHTML = '<div class="avatar">' + esc(T.symbol[0]) + "</div>";
+    }
+  }
+
+  // price + flash
+  $("tkPrice").textContent = fmtPrice(T.price);
+  const pe = $("tkMc");
+  pe.textContent = T.mcap ? "$" + compact(T.mcap) + " MC" : "–";
+  if (lastPrice != null && T.price != null && T.price !== lastPrice) {
+    pe.classList.remove("fu", "fd"); void pe.offsetWidth;
+    pe.classList.add(T.price > lastPrice ? "fu" : "fd");
+  }
+  lastPrice = T.price;
+  const c24 = pct(T.chg.h24);
+  $("tkChg").className = "chg " + c24.cls;
+  $("tkChg").textContent = c24.txt + " (24h)";
+
+  // chart (set once per pair so it doesn't reload every 2s)
+  if (T.pair && T.pair !== lastPair) {
+    lastPair = T.pair;
+    if (pro) { pro.loadedTf = null; pro.bars = []; pro.series.setData([]); }
+    if (chartMode === "pro") startPro(); else setChart();
+  }
+
+  // stats for the chosen timeframe
+  $("sMc").textContent = "$" + compact(T.mcap);
+  $("sLiq").textContent = (T.liq_est ? "~$" : "$") + compact(T.liq);
+  $("sVol").textContent = "$" + compact(T.vol[tf]);
+  const c = pct(T.chg[tf]);
+  $("sChg").textContent = c.txt; $("sChg").className = c.cls;
+
+  // buy / sell pressure (number of buy vs sell transactions)
+  const x = T.txns[tf] || { buys: 0, sells: 0 };
+  const total = x.buys + x.sells;
+  const bp = total ? (x.buys / total) * 100 : 50;
+  $("pBuy").style.width = bp + "%";
+  $("pSell").style.width = (100 - bp) + "%";
+  $("pTx").textContent = total + " txns";
+  $("pBuyTxt").textContent = "Buys " + x.buys + " (" + bp.toFixed(0) + "%)";
+  $("pSellTxt").textContent = "Sells " + x.sells + " (" + (100 - bp).toFixed(0) + "%)";
+
+  // info
+  $("iCa").textContent = T.ca.slice(0, 6) + "…" + T.ca.slice(-6);
+  $("iDex").textContent = T.dex || "–";
+  if (T.created) {
+    const mins = Math.max(0, Math.floor((Date.now() - T.created) / 60000));
+    $("iAge").textContent = mins < 60 ? mins + "m" : mins < 1440
+      ? Math.floor(mins / 60) + "h " + (mins % 60) + "m" : Math.floor(mins / 1440) + "d";
+  }
+  const links = [];
+  (T.websites || []).forEach(u => links.push(["Website", u]));
+  (T.socials || []).forEach(s => links.push([s.type || "Link", s.url]));
+  $("iLinks").innerHTML = links.filter(l => l[1].startsWith("https://")).slice(0, 5)
+    .map(l => `<a class="lnk" href="${esc(l[1])}" target="_blank" rel="noopener noreferrer">${esc(l[0])}</a>`).join("") || "–";
+
+  updateTrade();
+  renderMilestones();
+  syncBond();
+  renderTop();
+  renderPosition();
+}
+
+// ---------- timeframe tabs ----------
+$("tfTabs").addEventListener("click", e => {
+  const b = e.target.closest("button[data-tf]");
+  if (!b) return;
+  tf = b.dataset.tf;
+  document.querySelectorAll("#tfTabs button").forEach(x => x.classList.toggle("on", x === b));
+  if (T) render();
+});
+
+$("copyCa").addEventListener("click", () => {
+  navigator.clipboard.writeText(ca).then(() => toast("Contract address copied"),
+                                         () => toast("Couldn't copy"));
+});
+
+// ---------- buy / sell panel ----------
+function setMode(m) {
+  mode = m;
+  $("tabBuy").classList.toggle("on", m === "buy");
+  $("tabSell").classList.toggle("on", m === "sell");
+  $("act").className = "act " + m;
+  $("actTxt").textContent = m === "buy" ? "Buy" : "Sell";
+  $("amt").value = "";
+  updateTrade();
+}
+$("tabBuy").addEventListener("click", () => setMode("buy"));
+$("tabSell").addEventListener("click", () => setMode("sell"));
+
+function setQuick(html) {
+  const k = mode + "|" + window.CUR;
+  if ($("quick").dataset.k !== k) { $("quick").innerHTML = html; $("quick").dataset.k = k; }
+}
+
+function updateTrade() {
+  const sp = window.SOL_PRICE;
+  $("maxHint").textContent = mode === "buy" && T && T.max_buy_usd != null && sp
+    ? "Max buy right now ≈ " + (T.liq_est ? "~" : "") + money(T.max_buy_usd) + " (10% of the pool)" : "";
+  // balance (switches with the USD/SOL button)
+  $("balTxt").textContent = !window.ME_LOADED ? "–" : !window.ME ? "Log in to trade"
+    : (sp ? money(window.ME.sol * sp) : "–");
+  $("holdTxt").textContent = HOLD > 0
+    ? compact(HOLD) + " " + (T ? T.symbol : "") + (T && T.price ? " (" + money(HOLD * T.price) + ")" : "")
+    : "0";
+
+  let quick;
+  if (mode === "buy") {
+    $("amtUnit").textContent = window.CUR;
+    $("amtLbl").textContent = "Amount to spend";
+    quick = window.CUR === "SOL" ? [0.1, 0.25, 0.5, 1] : [10, 25, 50, 100];
+    setQuick(quick.map(v => `<button data-v="${v}">${v}</button>`).join("") + '<button data-max="1">Max</button>');
+  } else {
+    $("amtUnit").textContent = "%";
+    $("amtLbl").textContent = "Amount to sell (% of your tokens)";
+    setQuick([25, 50, 75, 100].map(v => `<button data-v="${v}">${v}%</button>`).join(""));
+  }
+
+  const v = parseFloat($("amt").value);
+  if (!T || !T.price || !sp || !(v > 0)) {
+    $("recvTxt").textContent = "–";
+    $("recvLbl").textContent = mode === "buy" ? "You receive ≈" : "You get ≈";
+    return;
+  }
+  if (mode === "buy") {
+    const usd = window.CUR === "SOL" ? v * sp : v;
+    $("recvLbl").textContent = "You receive ≈";
+    $("recvTxt").textContent = compact(usd / T.price) + " " + T.symbol;
+  } else {
+    const usd = (HOLD * (v / 100)) * T.price;
+    $("recvLbl").textContent = "You get ≈";
+    $("recvTxt").textContent = money(usd);
+  }
+}
+
+$("quick").addEventListener("click", e => {
+  const b = e.target.closest("button");
+  if (!b) return;
+  if (b.dataset.max) {                            // spend everything (a hair less in USD mode)
+    if (!window.ME || !window.SOL_PRICE) { toast("Log in first"); return; }
+    $("amt").value = window.CUR === "SOL"
+      ? Math.floor(window.ME.sol * 1e4) / 1e4
+      : Math.floor(window.ME.sol * window.SOL_PRICE * 0.995 * 100) / 100;
+  } else if (b.dataset.v) {
+    $("amt").value = b.dataset.v;
+  } else { return; }
+  updateTrade();
+});
+$("amt").addEventListener("input", updateTrade);
+document.addEventListener("curchange", () => { $("amt").value = ""; updateTrade(); });
+document.addEventListener("solprice", updateTrade);
+
+// ---------- the 0.6 second button animation + the real demo trade ----------
+async function loadHolding() {
+  if (!window.ME) { HOLD = 0; POS = null; updateTrade(); renderPosition(); return; }
+  try {
+    const r = await fetch("/api/holding/" + encodeURIComponent(ca));
+    const d = await r.json();
+    HOLD = d.tokens || 0;
+    POS = HOLD > 0 ? d : null;
+  } catch (e) { /* keep old value */ }
+  updateTrade();
+  renderPosition();
+}
+document.addEventListener("me", loadHolding);
+
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+const QUICK_SOL = 0.1;     // what the lightning button buys
+
+// little number that floats up after a trade
+function floatChip(host, text, cls) {
+  const el = document.createElement("div");
+  el.className = "float " + cls;
+  el.textContent = text;
+  host.appendChild(el);
+  setTimeout(() => el.remove(), 1400);
+}
+
+// sends the order, plays loader -> tick on `btn`, updates the page. returns true on success.
+async function doTrade(body, btn, host) {
+  busy = true;
+  btn.classList.add("loading");                  // spinner (at least 0.6s)
+  const [res] = await Promise.all([api("/api/trade", body), sleep(600)]);
+  btn.classList.remove("loading");
+  if (!res.ok) {                                 // failed: shake and explain
+    btn.classList.remove("shake"); void btn.offsetWidth; btn.classList.add("shake");
+    toast(res.data.error || "Trade failed");
+    busy = false;
+    return false;
+  }
+  const d = res.data;
+  btn.classList.add("success");                  // tick + burst
+  window.ME.sol = d.balance_sol;
+  paintBal();
+  HOLD = d.holding;
+  POS = d.holding > 0 ? { tokens: d.holding, cost_sol: d.cost_sol, cost_usd: d.cost_usd } : null;
+  $("amt").value = "";
+  updateTrade();
+  renderPosition(true);
+  refreshMarkers();
+  if (d.side === "buy") {
+    floatChip(host, "+" + compact(d.tokens) + " " + d.symbol, "up");
+    { const r = btn.getBoundingClientRect(); confetti(r.left + r.width / 2, r.top, 16); }
+    toast("Bought " + compact(d.tokens) + " " + d.symbol + " for " + money(d.usd) +
+          (d.mcap ? " at $" + compact(d.mcap) + " MC" : ""));
+  } else {
+    const p = d.pnl_sol * (window.SOL_PRICE || 0);
+    const receipt = {symbol:d.symbol,tokens:d.tokens,sol:d.sol,usd:d.usd,price_usd:d.price,
+      pnl_sol:d.pnl_sol,pnl_pct:d.pnl_pct,sol_price:d.sol_price,entry_mcap:d.entry_mcap,mcap:d.mcap,
+      ts:d.trade_ts || Math.floor(Date.now()/1000)};
+    window.downloadPnlCard && window.downloadPnlCard(receipt);
+    floatChip(host, money(p, true), d.pnl_sol >= 0 ? "up" : "dn");
+    if (d.pnl_sol > 0) { const r = btn.getBoundingClientRect(); confetti(r.left + r.width / 2, r.top, 54); }
+    toast("Sold " + compact(d.tokens) + " " + d.symbol + " for " + money(d.usd) +
+          " (" + money(p, true) + ")");
+  }
+  await sleep(1100);
+  btn.classList.remove("success");
+  busy = false;
+  return true;
+}
+
+$("act").addEventListener("click", async () => {
+  if (busy) return;
+  if (!window.ME) { openAuth("login"); return; }
+  const v = parseFloat($("amt").value);
+  const btn = $("act");
+  if (!(v > 0)) {
+    btn.classList.remove("shake"); void btn.offsetWidth; btn.classList.add("shake");
+    toast("Enter an amount first");
+    return;
+  }
+  const body = mode === "buy"
+    ? { ca, side: "buy", amount: v, unit: window.CUR }
+    : { ca, side: "sell", amount: v };
+  const ok = await doTrade(body, btn, document.getElementById("tradeBox"));
+  if (ok) closeSheet();
+});
+
+// lightning button: one tap buys QUICK_SOL
+$("bolt").addEventListener("click", async () => {
+  if (busy) return;
+  if (!window.ME) { openAuth("login"); return; }
+  await doTrade({ ca, side: "buy", amount: QUICK_SOL, unit: "SOL" }, $("bolt"), document.querySelector(".abar"));
+});
+
+// ---------- phone: slide-up trade sheet ----------
+function openSheet(m) {
+  if (!window.ME) { openAuth("login"); return; }
+  setMode(m);
+  $("tradeBox").classList.add("open");
+  $("sheetBg").classList.add("on");
+}
+function closeSheet() {
+  $("tradeBox").classList.remove("open");
+  $("sheetBg").classList.remove("on");
+}
+$("abBuy").addEventListener("click", () => openSheet("buy"));
+$("abSell").addEventListener("click", () => openSheet("sell"));
+$("sheetBg").addEventListener("click", closeSheet);
+$("sheetClose").addEventListener("click", closeSheet);
+
+// ---------- chart timeframe buttons (1s 1m 5m ...) ----------
+let chInt = "1";
+function setChart() {
+  if (!T || !T.pair || chartMode === "pro") return;
+  $("chart").src = "https://dexscreener.com/solana/" + T.pair +
+    "?embed=1&theme=dark&trades=0&info=0&interval=" + chInt + "&chartType=marketCap";
+}
+$("ctf").addEventListener("click", e => {
+  const b = e.target.closest("button[data-i]");
+  if (!b) return;
+  chInt = b.dataset.i;
+  document.querySelectorAll("#ctf button[data-i]").forEach(x => x.classList.toggle("on", x === b));
+  setChart();
+  if (chartMode === "pro") loadBars();
+});
+
+// ---------- Stats / Info tabs (phone) ----------
+$("stabs").addEventListener("click", e => {
+  const b = e.target.closest("button[data-t]");
+  if (!b) return;
+  document.querySelectorAll("#stabs button").forEach(x => x.classList.toggle("on", x === b));
+  ["secStats", "secInfo"].forEach(id => $(id).classList.toggle("off", id !== b.dataset.t));
+});
+
+// ---------- top bar: symbol, age, star, share ----------
+function renderTop() {
+  if (!T) return;
+  $("topSym").textContent = T.symbol;
+  if (T.created) {
+    const mins = Math.max(0, Math.floor((Date.now() - T.created) / 60000));
+    $("topAge").textContent = "🌱 " + (mins < 60 ? mins + "m" : mins < 1440
+      ? Math.floor(mins / 60) + "h" : Math.floor(mins / 1440) + "d");
+  }
+}
+function getWatch() { try { return JSON.parse(localStorage.getItem("watch") || "[]"); } catch (e) { return []; } }
+function paintStar() { $("starBtn").classList.toggle("on", getWatch().includes(ca)); }
+$("starBtn").addEventListener("click", () => {
+  let w = getWatch();
+  const had = w.includes(ca);
+  w = had ? w.filter(x => x !== ca) : [ca].concat(w).slice(0, 12);
+  try { localStorage.setItem("watch", JSON.stringify(w)); } catch (e) {}
+  paintStar();
+  toast(had ? "Removed from watchlist" : "Added to your watchlist ⭐");
+});
+paintStar();
+
+async function shareIt() {
+  if (!T) return;
+  let text = "Check out $" + T.symbol + " on SOL Demo Terminal";
+  if (POS && POS.cost_usd > 0 && T.price) {
+    const p = (T.price / (POS.cost_usd / POS.tokens) - 1) * 100;
+    text = "I'm " + (p >= 0 ? "up +" : "down ") + p.toFixed(1) + "% on $" + T.symbol +
+           (T.mcap ? " ($" + compact(T.mcap) + " MC)" : "") + " on SOL Demo Terminal 🚀";
+  }
+  const url = location.href;
+  if (navigator.share) { try { await navigator.share({ title: "SOL Demo Terminal", text, url }); } catch (e) {} }
+  else { try { await navigator.clipboard.writeText(text + " " + url); toast("Copied. Paste it anywhere!"); } catch (e) { toast(url); } }
+}
+$("shareTop").addEventListener("click", shareIt);
+$("posShare").addEventListener("click", shareIt);
+$("tkName").addEventListener("click", () => {
+  navigator.clipboard.writeText(ca).then(() => toast("Contract address copied"), () => toast("Couldn't copy"));
+});
+
+// ---------- ATH + graduation progress ----------
+function renderMilestones() {
+  if (!T) return;
+  $("mAth").textContent = T.ath_mcap ? "$" + compact(T.ath_mcap) + " MC" : "–";
+  $("mAthSub").textContent = T.from_ath == null ? ""
+    : (T.from_ath > -0.5 ? "At the all-time high 🔥" : T.from_ath.toFixed(1) + "% from ATH");
+  const g = T.grad || { state: "na" };
+  if (g.state === "curve") {
+    $("mGradBar").style.width = (g.pct == null ? 0 : g.pct) + "%";
+    $("mGradPct").textContent = g.pct == null ? "–" : g.pct.toFixed(1) + "%";
+    $("mGradSub").textContent = "Bonding curve" + (g.grad_mcap ? " · graduates at about $" + compact(g.grad_mcap) + " MC" : "");
+  } else if (g.state === "graduated") {
+    $("mGradBar").style.width = "100%";
+    $("mGradPct").textContent = "100%";
+    $("mGradSub").textContent = "Graduated ✅ now trading on a normal pool";
+  } else {
+    $("mGradBar").style.width = "0";
+    $("mGradPct").textContent = "–";
+    $("mGradSub").textContent = "Not a pump.fun token";
+  }
+}
+
+// ---------- live position panel (numbers glide smoothly between updates) ----------
+function syncBond() {
+  $("tgBar").style.width = $("mGradBar").style.width;
+  $("tgPct").textContent = $("mGradPct").textContent;
+}
+
+function renderPosition(pulse) {
+  const box = $("posBox");
+  if (!POS || !(POS.tokens > 0) || !T || !T.price || !window.SOL_PRICE) { box.hidden = true; drawAvg(); return; }
+  box.hidden = false;
+  const sp = window.SOL_PRICE;
+  const inSol = window.CUR === "SOL";
+  const supply = T.mcap ? T.mcap / T.price : null;
+  const avg = POS.cost_usd > 0 ? POS.cost_usd / POS.tokens : null;     // average price you paid
+  const entryMc = avg && supply ? avg * supply : null;                  // market cap you bought at
+  const valueUsd = POS.tokens * T.price;
+  const invUsdLike = inSol ? POS.cost_sol * sp : POS.cost_usd;          // money() shows it in the chosen currency
+  const pnl = valueUsd - invUsdLike;
+  const pct = avg ? (T.price / avg - 1) * 100 : null;
+  const mult = avg ? T.price / avg : null;
+
+  tween($("posVal"), valueUsd, v => money(v));
+  $("posVal").className = "pos-big " + (pnl >= 0 ? "up" : "dn");
+  tween($("posPnl"), pnl, v => money(v, true));
+  $("posPnl").className = pnl >= 0 ? "up" : "dn";
+  if (pct != null) {
+    tween($("posPct"), pct, v => (v >= 0 ? "+" : "") + v.toFixed(1) + "%");
+    $("posPct").className = "pct " + (pct >= 0 ? "up" : "dn");
+    $("posMult").textContent = "x" + mult.toFixed(2);
+    $("posTrack").style.width = Math.max(2, Math.min(100, 50 * mult)) + "%";   // the white mark is your entry (x1)
+    $("posTrack").style.background = pct >= 0 ? "var(--green)" : "var(--red)";
+  } else {
+    $("posPct").textContent = "–"; $("posMult").textContent = "–";
+  }
+  $("posEntry").textContent = entryMc ? "$" + compact(entryMc) + " MC" : "–";
+  if (T.mcap) tween($("posNow"), T.mcap, v => "$" + compact(v) + " MC");
+  $("posInv").textContent = money(invUsdLike);
+  $("posTok").textContent = compact(POS.tokens) + " " + T.symbol +
+    (supply ? " (" + (POS.tokens / supply * 100).toFixed(2) + "%)" : "");
+
+  if (pulse) { box.classList.remove("pulse"); void box.offsetWidth; box.classList.add("pulse"); }
+  drawAvg();
+}
+document.addEventListener("curchange", () => renderPosition());
+document.addEventListener("solprice", () => renderPosition());
+
+// =====================================================================
+// PRO CHART: our own candles (TradingView Lightweight Charts) with your
+// average-price line and buy/sell markers
+// =====================================================================
+const LWC_URL = "https://cdn.jsdelivr.net/npm/lightweight-charts@4.2.0/dist/lightweight-charts.standalone.production.js";
+const BUCKET = { "1S": 1, "1": 60, "5": 300, "15": 900, "60": 3600, "240": 14400 };
+
+function getSupply() { return T && T.mcap && T.price ? T.mcap / T.price : 1e9; }   // we draw MARKET CAP, like pump.fun
+function loadLWC() {
+  return new Promise((ok, fail) => {
+    if (window.LightweightCharts) return ok();
+    const s = document.createElement("script");
+    s.src = LWC_URL; s.onload = ok; s.onerror = () => fail(new Error("chart library"));
+    document.head.appendChild(s);
+  });
+}
+
+function setChartMode(m) {
+  chartMode = m;
+  document.querySelectorAll("#cmode button").forEach(b => b.classList.toggle("on", b.dataset.m === m));
+  $("chart").hidden = m === "pro";
+  $("proChart").hidden = m !== "pro";
+  $("lwcCredit").hidden = m !== "pro";
+  if (m !== "pro") { $("proNote").hidden = true; setChart(); return; }
+  startPro();
+}
+$("cmode").addEventListener("click", e => {
+  const b = e.target.closest("button[data-m]");
+  if (b) setChartMode(b.dataset.m);
+});
+
+async function startPro() {
+  try { await loadLWC(); }
+  catch (e) { toast("Couldn't load the Pro chart. Check your internet."); setChartMode("live"); return; }
+  if (!pro) createPro();
+  await loadBars();
+  refreshMarkers();
+}
+
+function createPro() {
+  const chart = LightweightCharts.createChart($("proChart"), {
+    autoSize: true,
+    layout: { background: { color: "#0b0d12" }, textColor: "#8b94a8" },
+    grid: { vertLines: { color: "#151922" }, horzLines: { color: "#151922" } },
+    rightPriceScale: { borderColor: "#222633", scaleMargins: { top: 0.12, bottom: 0.1 } },
+    timeScale: { borderColor: "#222633", timeVisible: true, secondsVisible: false, rightOffset: 4 },
+    crosshair: { mode: 0 },
+    localization: { priceFormatter: v => "$" + compact(v) },
+  });
+  const series = chart.addCandlestickSeries({
+    upColor: "#3df08a", downColor: "#ff5c7a", wickUpColor: "#3df08a", wickDownColor: "#ff5c7a",
+    borderVisible: false, priceFormat: { type: "custom", formatter: v => "$" + compact(v), minMove: 0.01 },
+  });
+  pro = { chart, series, bars: [], bucket: 60, avg: null, avgKey: null, loadedTf: null };
+}
+
+async function loadBars() {
+  if (!pro || !T) return;
+  const key = chInt;
+  if (pro.loadedTf === key && pro.bars.length) { drawAvg(); drawMarkers(); return; }
+  pro.loadedTf = key;
+  pro.bucket = BUCKET[key];
+  pro.bars = [];
+  pro.series.setData([]);
+  pro.chart.applyOptions({ timeScale: { secondsVisible: key === "1S" } });
+  $("proNote").hidden = true;
+  if (key !== "1S") {                              // GeckoTerminal has no 1-second history
+    try {
+      const r = await fetch("/api/candles/" + encodeURIComponent(ca) + "?tf=" + encodeURIComponent(key));
+      const d = await r.json();
+      const sup = getSupply();
+      if (r.ok && d.bars && d.bars.length && key === chInt)
+        pro.bars = d.bars.map(b => ({ time: b.t, open: b.o * sup, high: b.h * sup, low: b.l * sup, close: b.c * sup }));
+    } catch (e) { /* fall through to live candles */ }
+  }
+  if (key !== chInt) return;                       // you switched timeframe while this loaded
+  pro.series.setData(pro.bars);
+  if (!pro.bars.length) {
+    $("proNote").textContent = key === "1S"
+      ? "1-second candles are built live while this page is open."
+      : "No saved history for this coin yet. Candles build live while you watch.";
+    $("proNote").hidden = false;
+  }
+  pro.chart.timeScale().fitContent();
+  requestAnimationFrame(() => { if (pro) pro.chart.applyOptions({ width: $("proChart").clientWidth, height: $("proChart").clientHeight }); });
+  pro.avgKey = null;
+  drawAvg();
+  drawMarkers();
+}
+
+// every price tick updates (or starts) the newest candle
+function proTick() {
+  if (chartMode !== "pro" || !pro || !T || !T.price) return;
+  const v = T.price * getSupply();
+  const now = Math.floor(Date.now() / 1000);
+  const last = pro.bars[pro.bars.length - 1];
+  let t = now - (now % pro.bucket);
+  if (last && t < last.time) t = last.time;        // never go back in time
+  if (last && last.time === t) {
+    last.high = Math.max(last.high, v); last.low = Math.min(last.low, v); last.close = v;
+    pro.series.update(last);
+  } else {
+    const open = last ? last.close : v;
+    const bar = { time: t, open, high: Math.max(open, v), low: Math.min(open, v), close: v };
+    pro.bars.push(bar);
+    pro.series.update(bar);
+    if (pro.bars.length === 1) { $("proNote").hidden = true; }
+  }
+}
+
+// blue dashed "Avg" line = the market cap you bought at
+function drawAvg() {
+  if (!pro) return;
+  const ok = chartMode === "pro" && POS && POS.cost_usd > 0 && POS.tokens > 0 && T;
+  const key = ok ? POS.tokens + "|" + POS.cost_usd : "";
+  if (pro.avgKey === key) return;
+  pro.avgKey = key;
+  if (pro.avg) { pro.series.removePriceLine(pro.avg); pro.avg = null; }
+  if (!ok) return;
+  pro.avg = pro.series.createPriceLine({
+    price: (POS.cost_usd / POS.tokens) * getSupply(), color: "#38bdf8", lineWidth: 1, lineStyle: 2,
+    axisLabelVisible: true, title: "Avg",
+  });
+}
+
+async function refreshMarkers() {
+  if (!window.ME) { myTrades = []; drawMarkers(); return; }
+  try { myTrades = (await (await fetch("/api/mytrades/" + encodeURIComponent(ca))).json()).trades || []; } catch (e) {}
+  drawMarkers();
+}
+function drawMarkers() {
+  if (!pro || chartMode !== "pro") return;
+  const b = pro.bucket, first = pro.bars.length ? pro.bars[0].time : 0;
+  const ms = myTrades.map(t => ({ t, time: Math.floor(t.ts / b) * b }))
+    .filter(m => m.time >= first)
+    .sort((x, y) => x.time - y.time)
+    .map(m => m.t.side === "buy"
+      ? { time: m.time, position: "belowBar", color: "#3df08a", shape: "arrowUp", text: "B" }
+      : { time: m.time, position: "aboveBar", color: "#ff5c7a", shape: "arrowDown",
+          text: m.t.pnl_pct == null ? "S" : (m.t.pnl_pct >= 0 ? "+" : "") + m.t.pnl_pct.toFixed(0) + "%" });
+  pro.series.setMarkers(ms);
+}
+document.addEventListener("me", refreshMarkers);
+
+// ---------- fast price loop: the position card & header update twice a second ----------
+function renderLive() {
+  if (!T || !T.price) return;
+  $("tkPrice").textContent = fmtPrice(T.price);
+  const pe = $("tkMc");
+  pe.textContent = T.mcap ? "$" + compact(T.mcap) + " MC" : "–";
+  if (lastPrice != null && T.price !== lastPrice) {
+    pe.classList.remove("fu", "fd"); void pe.offsetWidth;
+    pe.classList.add(T.price > lastPrice ? "fu" : "fd");
+    const dot = document.querySelector("#posBox .live i");
+    if (dot) { dot.classList.remove("tk"); void dot.offsetWidth; dot.classList.add("tk"); }
+  }
+  lastPrice = T.price;
+  proTick();
+  renderPosition();
+  updateTrade();
+}
+async function pxLoop() {
+  try {
+    const r = await fetch("/api/px/" + encodeURIComponent(ca));
+    if (r.ok && T) {
+      const d = await r.json();
+      if (d.price && d.ts >= (T._ts || 0)) {
+        T.price = d.price; if (d.mcap) T.mcap = d.mcap; if (d.liq != null) T.liq = d.liq; T._ts = d.ts;
+        renderLive();
+      }
+    }
+  } catch (e) { /* try again in half a second */ }
+  setTimeout(pxLoop, 2200);
+}
+
+setMode("buy");
+setChartMode("pro");
+poll();
+pxLoop();
