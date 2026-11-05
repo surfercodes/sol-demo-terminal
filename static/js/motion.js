@@ -113,6 +113,9 @@
     ".trades > .tr", ".trades > .empty", ".steps3 > .s3", ".hfeat > .hf",
     ".wl-grid > .stat", ".stats > .stat", ".astat", ".step", ".faq",
     ".tk-head", ".tk-snapshot > .tk-snap", ".chartbox", ".ctf", ".pos",
+    ".profile-hero", ".profile-stat", ".profile-section", ".achievement-card",
+    ".community-badge", ".profile-position", ".profile-trade", ".replay-hero",
+    ".replay-card", ".profile-edit-card",
     ".stabs", ".press", ".miles > .mile", ".info", ".trade", ".pnl-dialog"
   ].join(",");
 

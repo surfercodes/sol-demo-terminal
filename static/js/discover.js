@@ -1,5 +1,5 @@
 const $ = id => document.getElementById(id);
-let LIST = [], sort = "hot", first = true;
+let LIST = [], sort = "hot", first = true, retryTimer = 0, loadingFeed = false;
 
 const KING_TAG = { hot: "👑 King of the hill", gain: "🚀 Top gainer", new: "🆕 Freshest launch", low: "💎 Top low cap" };
 
@@ -47,12 +47,34 @@ function render() {
 }
 
 async function loadTrending() {
+  if (loadingFeed) return;
+  loadingFeed = true;
+  let nextDelay = 30000;
   try {
-    LIST = await (await fetch("/api/trending")).json();
-    render();
-    first = false;
+    const r = await fetch("/api/trending", { cache: "no-store" });
+    const data = await r.json();
+    const warming = r.headers.get("X-Feed-Warming") === "1";
+    LIST = Array.isArray(data) ? data : [];
+    if (LIST.length) {
+      render();
+      first = false;
+      $("feedState").hidden = true;
+    } else {
+      $("feedState").hidden = false;
+      $("feedState").textContent = warming
+        ? "Connecting to live Solana markets · your screen is ready while the feed warms"
+        : "No recent market activity · checking again shortly";
+      nextDelay = warming ? 2500 : 8000;
+    }
   } catch (e) {
-    if (first) $("grid").innerHTML = '<div class="empty">Couldn\'t load coins. Check your internet and refresh.</div>';
+    $("feedState").hidden = false;
+    $("feedState").textContent = "Market feed is reconnecting · try another filter or paste a contract address";
+    nextDelay = 5000;
+  } finally {
+    loadingFeed = false;
+    clearTimeout(retryTimer);
+    if (document.visibilityState === "hidden") nextDelay = Math.max(nextDelay, 15000);
+    retryTimer = setTimeout(loadTrending, nextDelay);
   }
 }
 
@@ -77,4 +99,6 @@ $("searchForm").addEventListener("submit", e => {
 });
 
 loadTrending();
-setInterval(loadTrending, 30000);
+document.addEventListener("visibilitychange", () => {
+  if (document.visibilityState === "visible") { clearTimeout(retryTimer); loadTrending(); }
+});

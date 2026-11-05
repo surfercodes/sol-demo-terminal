@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-  <meta name="theme-color" content="#07080b">
+  <meta name="theme-color" content="#080b10">
   <meta name="mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
@@ -13,7 +13,8 @@
   <title>{% block title %}SOL Demo Terminal{% endblock %}</title>
   <link rel="stylesheet" href="{{ url_for('static', filename='css/styles.css', v=23) }}">
   <link rel="stylesheet" href="{{ url_for('static', filename='css/v2.css', v=23) }}">
-  <link rel="stylesheet" href="{{ url_for('static', filename='css/v3.css', v=24) }}">
+  <link rel="stylesheet" href="{{ url_for('static', filename='css/v3.css', v=23) }}">
+  <link rel="stylesheet" href="{{ url_for('static', filename='css/v4.css', v=1) }}">
 </head>
 <body class="{% block bodyclass %}{% endblock %}">
   <header class="nav">
@@ -98,8 +99,8 @@
 
   <button class="app-install" id="appInstall" type="button" hidden><span>＋</span> Install SOL Demo</button>
   <div class="toast" id="toast"></div>
-  <script src="{{ url_for('static', filename='js/common.js', v=24) }}"></script>
+  <script src="{{ url_for('static', filename='js/common.js', v=23) }}"></script>
   {% block scripts %}{% endblock %}
-  <script src="{{ url_for('static', filename='js/motion.js', v=24) }}"></script>
+  <script src="{{ url_for('static', filename='js/motion.js', v=23) }}"></script>
 </body>
 </html>

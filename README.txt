@@ -127,6 +127,20 @@ STAGE 19 LIMITATIONS / NOTES
 - This remains a demo simulator only. No real Solana transactions, wallet custody or withdrawals are involved.
 
 
+STAGE 20 — RESPONSIVE VISUAL REFRESH
+- Added a unified, restrained glass-and-ink visual system across the terminal, with softer surfaces, clearer contrast, consistent controls and Apple-inspired spring motion.
+- Reworked mobile navigation, spacing, cards, forms and page headers while retaining the existing routes and interactions.
+- Refined the token workspace for phones: sticky compact token header, readable two-column market metrics, a full-width chart, clearer chart controls, dedicated Stats and Info tabs, wrapped contract details, and a safe-area-aware Buy/Sell action bar with the existing trade sheet.
+- Restyled the trader profile around the trader identity and made earned achievements a collectible badge set with milestone, pro and legend finishes, a live badge count, and a separate community badge treatment.
+- Added profile and badge entrance motion; reduced-motion preferences remain respected.
+- Added featured badge icons beside the public profile avatar and a streak emblem that shifts from neutral to brighter tier colors as consecutive active days build.
+- Animated global, home and discovery search focus/suggestions with spring-led transitions.
+- Trade replay now compares the two recorded fills directly, labels that comparison clearly, handles missing P&L/price values without inventing zeroes, animates its replay button, and safely returns to the same-origin page when possible.
+- Updated the PWA shell cache and theme colors so installed mobile versions can load the refreshed stylesheet.
+- Market discovery now returns immediately from the page request and refreshes external feeds in the background; independent discovery feeds run concurrently, token quotes use stale-while-refresh display data, and the UI retries briefly while a cold feed warms.
+- Existing account, trading, portfolio, risk controls, rewards, leaderboard, profile, replay, community, and PWA behaviors remain in the project.
+
+
 Stage 19.1 community additions
 - Performance leaderboard pays only the top 5 positions at UTC daily settlement: 1st 0.80, 2nd 0.50, 3rd 0.35, 4th 0.20, 5th 0.15 demo SOL (2.00 demo SOL total per day). Eligibility requires at least 0.01 demo SOL realised daily profit.
 - Separate community leaderboard ranks earned achievements, social-task badges, active-day streaks and active time.
@@ -158,11 +172,3 @@ STAGE 19.3 — MOBILE FIT PASS
 - Tightened position-card and contract/info wrapping for narrow phones, reduced-width devices and landscape orientation.
 - Improved mobile search, settings cards, leaderboard tabs and profile section wrapping.
 - Bumped static asset URLs and the service-worker shell cache to prevent stale mobile CSS/JS from being reused.
-
-
-Stage 19.5 profile polish:
-- Fixed the account-header profile image so uploaded pictures remain in a small, cropped avatar instead of expanding the header.
-- Added direct View profile and Edit profile links to the portfolio page.
-- Restored earned achievements and community badges on public profiles with custom vector decorations (no emoji artwork).
-- Added a subtle animated streak indicator without a flame or emoji icon.
-- Preserved token page information, chart and trading files from Stage 19.4 unchanged.

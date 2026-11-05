@@ -365,6 +365,7 @@ async function searchCA(raw, errEl) {
   try {
     const r = await fetch("/api/token/" + encodeURIComponent(ca));
     const d = await r.json();
+    if (d.loading) { location.href = "/token/" + ca; return; }
     if (!r.ok) { if (errEl) errEl.textContent = d.error || "Not found"; return; }
     location.href = "/token/" + d.ca;
   } catch (e) { if (errEl) errEl.textContent = "Network error, try again."; }

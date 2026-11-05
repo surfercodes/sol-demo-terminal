@@ -11,12 +11,31 @@ document.querySelectorAll(".back").forEach(back => {
 });
 
 let T = null;            // latest token data from the server
+const quoteStartedAt = performance.now();
 let tf = "h1";           // selected timeframe for the stats
 let mode = "buy";        // "buy" or "sell"
 let lastPair = null, lastPrice = null, lastMcap = null, busy = false;
 
 let chartMode = "live", pro = null, myTrades = [];
 let HOLD = 0, POS = null;   // POS = {tokens, cost_sol, cost_usd} of the logged-in user
+let chartLoadTimer = 0;
+
+function showChartLoading(title, note) {
+  $("tkLoadTitle").textContent = title;
+  $("tkLoadNote").textContent = note;
+  $("tkLoading").classList.remove("is-error");
+  $("tkLoading").hidden = false;
+}
+function showChartError(title, note) {
+  $("tkLoadTitle").textContent = title;
+  $("tkLoadNote").textContent = note;
+  $("tkLoading").classList.add("is-error");
+  $("tkLoading").hidden = false;
+}
+function finishChartLoading() {
+  clearTimeout(chartLoadTimer);
+  $("tkLoading").hidden = true;
+}
 
 // ---------- live data (refreshes every 2 seconds) ----------
 async function poll() {
@@ -24,9 +43,17 @@ async function poll() {
     // One quote stream for the whole screen: DexScreener is the source of truth.
     const r = await fetch("/api/token/" + encodeURIComponent(ca), { cache: "no-store" });
     const d = await r.json();
-    if (!r.ok) {
-      $("tkErr").textContent = d.error || "Token not found";
-    } else if (!T || Number(d.ts || 0) >= Number(T._ts || 0)) {
+    if (d.loading && !T) {
+      const waited = (performance.now() - quoteStartedAt) / 1000;
+      showChartLoading(waited > 12 ? "Still waiting for a market quote" : "Connecting to live market data", waited > 12
+        ? "The feed is taking longer than usual. We are retrying automatically; you can also go back and try another token."
+        : "The chart, quote and token details will appear as soon as the selected pool responds.");
+      $("tkErr").textContent = "";
+    } else if (!r.ok) {
+      if (T) $("tkErr").textContent = d.error || "Live quote temporarily unavailable · showing last update";
+      else if (r.status === 404) showChartError("Token pool not found", d.error || "No indexed Solana pool was found for this address.");
+      else showChartLoading("Market data is temporarily unavailable", d.error || "We will retry automatically as the live feed reconnects.");
+    } else if (!T || Number(d.ts || 0) > Number(T._ts || 0) || !!d.quote_stale !== !!T.quote_stale) {
       T = { ...d, _ts: Number(d.ts || Date.now() / 1000) };
       $("tkErr").textContent = d.quote_stale ? "DexScreener quote is delayed. Trading is paused until a fresh quote arrives." : "";
       render();
@@ -34,6 +61,9 @@ async function poll() {
   } catch (e) {
     // Keep the last verified quote visible; never fabricate a new one locally.
     if (T) $("tkErr").textContent = "Live quote temporarily unavailable · showing last update";
+    else if ((performance.now() - quoteStartedAt) / 1000 > 12) {
+      showChartLoading("Waiting for the market feed", "The app will keep retrying. You can also return to Discover while the connection recovers.");
+    }
   }
   setTimeout(poll, 1800);
 }
@@ -412,7 +442,12 @@ function setChart() {
     trades: "0", info: "0", chartLeftToolbar: "0",
     interval: chInt, chartType: "marketCap", chartStyle: "1"
   });
-  $("chart").src = "https://dexscreener.com/solana/" + T.pair + "?" + params.toString();
+  const frame = $("chart");
+  showChartLoading("Opening live chart", "Your market quote and token details are already updating while chart candles connect.");
+  clearTimeout(chartLoadTimer);
+  frame.onload = finishChartLoading;
+  chartLoadTimer = setTimeout(finishChartLoading, 15000);
+  frame.src = "https://dexscreener.com/solana/" + T.pair + "?" + params.toString();
 }
 $("ctf").addEventListener("click", e => {
   const b = e.target.closest("button[data-i]");
@@ -621,11 +656,13 @@ $("cmode").addEventListener("click", e => {
 async function startPro() {
   // Fetch the chart library and candle history at the same time to reduce first paint delay.
   const history = (T && chInt !== "1S") ? fetchBarsFast(chInt) : Promise.resolve(null);
+  showChartLoading("Preparing Pro candles", "Loading indexed candle history. Live quote details remain available while the chart starts.");
   try { await loadLWC(); }
   catch (e) { toast("Couldn't load the Pro chart. Check your internet."); setChartMode("live"); return; }
   if (!pro) createPro();
   await loadBars(history);
   refreshMarkers();
+  finishChartLoading();
 }
 
 function createPro() {

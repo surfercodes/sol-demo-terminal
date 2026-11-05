@@ -20,10 +20,7 @@ function imgHTML(p) {
 
 function render() {
   if (!last || !window.ME) return;
-  $("pfUser").textContent = window.ME.display_name || window.ME.username;
-  const profileUrl = "/profile/" + encodeURIComponent(window.ME.username);
-  $("pfViewProfile").href = profileUrl;
-  $("pfEditProfile").href = "/profile/edit";
+  $("pfUser").textContent = window.ME.username;
   $("pfTotal").textContent = s2(last.total_sol);
   $("pfCash").textContent = s2(last.sol);
   const pnl = last.total_sol - last.start_sol;

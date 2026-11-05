@@ -2,12 +2,19 @@
 {% block title %}{{ username }} · SOL Demo Profile{% endblock %}
 {% block content %}
 <div class="public-profile" id="publicProfile" data-user="{{ username }}">
+  <div class="profile-error" id="prError" role="status" hidden></div>
   <div class="profile-hero">
     <div class="profile-hero-glow"></div>
-    <div class="profile-hero-top"><span class="profile-eyebrow">TRADER PROFILE</span><span class="profile-online" id="prOnline">● Offline</span></div>
+    <div class="profile-hero-top"><span class="profile-eyebrow">TRADER PROFILE</span><div class="profile-presence"><span class="profile-collector" id="prCollector"><i></i> Badge collector</span><span class="profile-online" id="prOnline">● Offline</span></div></div>
     <div class="profile-identity">
       <div class="profile-avatar" id="prAvatar">?</div>
-      <div class="profile-name-wrap"><h1 id="prName">Loading profile…</h1><div class="profile-handle" id="prHandle"></div><p id="prBio"></p></div>
+      <div class="profile-name-wrap">
+        <h1 id="prName">Loading profile…</h1><div class="profile-handle" id="prHandle"></div><p id="prBio"></p>
+        <div class="profile-badge-dock">
+          <a class="profile-featured-icons" id="prFeaturedBadges" href="#profileBadgeSection" aria-label="View badge collection"><span class="profile-badge-empty">Badges appear here</span></a>
+          <span class="profile-streak" id="prStreak" data-tier="zero" aria-label="0 day activity streak"><span class="streak-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M12 22c4.2 0 7-3 7-7 0-2.7-1.5-5.2-4.3-7.2.1 2.2-1.1 3.8-2.4 4.5.1-4.1-1.7-7.1-4.7-9.2.1 3.2-1 5.2-2.4 7.4-1.1 1.5-1.7 2.9-1.7 4.7 0 3.9 3.1 6.8 8.5 6.8Z"/></svg></span><b id="prStreakDays">0</b><small>day streak</small></span>
+        </div>
+      </div>
     </div>
     <div class="profile-actions"><button class="cta2" id="prShare" type="button">↗ Share profile</button><a class="cta2 main" id="prEdit" href="/profile/edit" hidden>Edit profile</a></div>
   </div>
@@ -21,21 +28,11 @@
     <div class="profile-chart-foot"><span>Realised performance curve</span><span id="prJoined">—</span></div>
   </section>
 
-  <section class="profile-streak-card" aria-label="Trading streak">
-    <div class="profile-streak-orbit" aria-hidden="true"><i></i><i></i><i></i><span></span></div>
-    <div><span class="profile-eyebrow">CONSISTENCY</span><h2><b id="prStreak">0</b> day streak</h2><p>Consecutive days active on SOL Demo</p></div>
-    <div class="profile-streak-side"><span>ACTIVE TIME</span><b id="prActiveTime">0.0h</b></div>
+  <section class="profile-section profile-achievements" id="profileBadgeSection">
+    <div class="profile-section-head"><div><span class="profile-eyebrow">COLLECTION</span><h2>Achievements & badges</h2></div><span class="profile-count" id="prAchievementCount">— unlocked</span></div>
+    <div class="achievement-grid" id="prAchievements"><div class="notice-empty">Loading achievements…</div></div>
+    <div class="community-badge-row" id="prCommunityBadges"></div>
   </section>
-  <section class="profile-section profile-achievements-section">
-    <div class="profile-section-head"><div><span class="profile-eyebrow">MILESTONES</span><h2>Achievements</h2><p class="profile-section-sub">Milestones earned through time, activity and demo trading.</p></div><span class="profile-count" id="prAchievementCount">0 earned</span></div>
-    <div class="profile-achievement-grid" id="prAchievements"><div class="profile-chart-empty">Loading achievements…</div></div>
-  </section>
-
-  <section class="profile-section profile-badges-section">
-    <div class="profile-section-head"><div><span class="profile-eyebrow">COMMUNITY</span><h2>Badges</h2><p class="profile-section-sub">Community contributions recognised on this profile.</p></div><span class="profile-count" id="prBadgeCount">0 earned</span></div>
-    <div class="profile-badge-grid" id="prBadges"><div class="profile-chart-empty">Loading badges…</div></div>
-  </section>
-
   <section class="profile-section">
     <div class="profile-section-head"><div><span class="profile-eyebrow">OPEN PORTFOLIO</span><h2>Current positions</h2></div><span class="profile-count" id="prPosCount">0 positions</span></div>
     <div class="profile-position-grid" id="prPositions"><div class="notice-empty">Loading positions…</div></div>
@@ -48,4 +45,4 @@
   <div class="profile-disclaimer">Public demo statistics · Values are simulated and use live market quotes where available.</div>
 </div>
 {% endblock %}
-{% block scripts %}<script src="{{ url_for('static', filename='js/profile.js', v=22) }}"></script>{% endblock %}
+{% block scripts %}<script src="{{ url_for('static', filename='js/profile.js', v=21) }}"></script>{% endblock %}

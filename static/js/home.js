@@ -32,14 +32,35 @@ function renderUser() {
   $("wPos").textContent = P.positions.length;
 }
 
+let trendRetry = 0, trendBusy = false;
 async function loadTrend() {
+  if (trendBusy) return;
+  trendBusy = true;
+  let nextDelay = 60000;
   try {
-    const list = await (await fetch("/api/trending")).json();
-    $("homeTrend").innerHTML = list.length
+    const r = await fetch("/api/trending", { cache: "no-store" });
+    const list = await r.json();
+    const warming = r.headers.get("X-Feed-Warming") === "1";
+    $("homeTrend").innerHTML = Array.isArray(list) && list.length
       ? list.slice(0, 8).map((t, i) => tokenCard(t, i, true)).join("")
-      : '<div class="empty">No coins right now. Check back in a minute.</div>';
+      : '<div class="empty">Live market activity will appear here.</div>';
+    const state = $("homeFeedState");
+    state.hidden = Array.isArray(list) && list.length > 0;
+    if (!state.hidden) {
+      state.textContent = warming ? "Connecting to live markets · refreshing in the background" : "No recent market activity · checking again shortly";
+      nextDelay = warming ? 2500 : 8000;
+    }
     fixImgs($("homeTrend"));
-  } catch (e) { $("homeTrend").innerHTML = '<div class="empty">Couldn\'t load coins.</div>'; }
+  } catch (e) {
+    $("homeFeedState").hidden = false;
+    $("homeFeedState").textContent = "Market feed is reconnecting · this page is still ready to use";
+    nextDelay = 5000;
+  } finally {
+    trendBusy = false;
+    clearTimeout(trendRetry);
+    if (document.visibilityState === "hidden") nextDelay = Math.max(nextDelay, 15000);
+    trendRetry = setTimeout(loadTrend, nextDelay);
+  }
 }
 
 const medal = n => n === 1 ? "🥇" : n === 2 ? "🥈" : n === 3 ? "🥉" : "#" + n;
@@ -82,22 +103,49 @@ document.addEventListener("curchange", renderUser);
 paint();
 loadTrend();
 loadBoard();
-setInterval(loadTrend, 60000);
 setInterval(loadBoard, 15000);
+document.addEventListener("visibilitychange", () => {
+  if (document.visibilityState === "visible") { clearTimeout(trendRetry); loadTrend(); }
+});
 
 // ---- watchlist (coins you starred on the token page) ----
-let watchFirst = true;
+let watchFirst = true, watchRetry = 0, watchBusy = false, watchCursor = 0, watchSignature = "";
+const watchQuotes = new Map();
 async function loadWatch() {
+  if (watchBusy) return;
   let w = [];
   try { w = JSON.parse(localStorage.getItem("watch") || "[]"); } catch (e) {}
   $("watchBlk").hidden = !w.length;
-  if (!w.length) return;
-  const res = await Promise.all(w.slice(0, 12).map(ca =>
-    fetch("/api/token/" + encodeURIComponent(ca)).then(r => r.ok ? r.json() : null).catch(() => null)));
-  const list = res.filter(Boolean);
-  $("homeWatch").innerHTML = list.map((t, i) => tokenCard(t, i, watchFirst)).join("");
-  fixImgs($("homeWatch"));
-  watchFirst = false;
+  if (!w.length) { watchQuotes.clear(); watchCursor = 0; clearTimeout(watchRetry); return; }
+  const keys = w.slice(0, 12), signature = keys.join("|");
+  if (signature !== watchSignature) { watchSignature = signature; watchCursor = 0; watchQuotes.clear(); }
+  const batch = keys.slice(watchCursor, watchCursor + 4);
+  watchBusy = true;
+  try {
+    const res = await Promise.all(batch.map(async ca => {
+      try {
+        const r = await fetch("/api/token/" + encodeURIComponent(ca), { cache: "no-store" });
+        const d = await r.json();
+        return { ca, data: r.ok && !d.loading ? d : null, pending: !!d.loading || r.status >= 500 };
+      } catch (e) { return { ca, data: null, pending: true }; }
+    }));
+    res.forEach(x => { if (x.data) watchQuotes.set(x.ca, x.data); });
+    const pending = res.some(x => x.pending);
+    if (!pending) watchCursor = watchCursor + batch.length >= keys.length ? 0 : watchCursor + batch.length;
+    const list = keys.map(ca => watchQuotes.get(ca)).filter(Boolean);
+    $("homeWatch").innerHTML = list.length
+      ? list.map((t, i) => tokenCard(t, i, watchFirst)).join("")
+      : pending ? '<div class="feed-status">Syncing saved tokens…</div>' : '<div class="empty">No live watchlist quotes are available.</div>';
+    fixImgs($("homeWatch"));
+    if (list.length) watchFirst = false;
+    clearTimeout(watchRetry);
+    if (document.visibilityState === "visible") {
+      const wait = pending ? 2800 : watchCursor > 0 ? 160 : 20000;
+      watchRetry = setTimeout(loadWatch, wait);
+    }
+  } finally { watchBusy = false; }
 }
 loadWatch();
-setInterval(loadWatch, 20000);
+document.addEventListener("visibilitychange", () => {
+  if (document.visibilityState === "visible") { clearTimeout(watchRetry); loadWatch(); }
+});

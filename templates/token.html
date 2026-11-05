@@ -43,6 +43,12 @@
     <section class="tk-left">
       <div class="chartbox">
         <iframe id="chart" title="Live market-cap candlestick chart" loading="eager" allow="clipboard-write"></iframe>
+        <div class="tk-loading" id="tkLoading" role="status" aria-live="polite">
+          <span class="tk-spinner" aria-hidden="true"></span>
+          <b id="tkLoadTitle">Connecting to live market data</b>
+          <small id="tkLoadNote">The chart, quote and token details will appear as soon as the selected pool responds.</small>
+          <i class="tk-load-track" aria-hidden="true"><i></i></i>
+        </div>
         <div class="pro" id="proChart" hidden></div>
         <div class="pro-note" id="proNote" hidden></div>
         <div class="trade-stage" id="tradeStage" aria-live="polite" aria-atomic="true"></div>
@@ -170,4 +176,4 @@
 </div>
 <div class="sheet-bg" id="sheetBg"></div>
 {% endblock %}
-{% block scripts %}<script src="{{ url_for('static', filename='js/token.js', v=22) }}"></script>{% endblock %}
+{% block scripts %}<script src="{{ url_for('static', filename='js/token.js', v=23) }}"></script>{% endblock %}

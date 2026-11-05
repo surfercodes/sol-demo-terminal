@@ -1,14 +1,14 @@
 {% extends "base.html" %}
 {% block content %}
 <!-- new visitors / logged out -->
-<section class="hero" id="homeGuest" hidden>
+<section class="hero" id="homeGuest" {% if session.get('uid') %}hidden{% endif %}>
   <div class="glow g1"></div><div class="glow g2"></div>
   <span class="fl f1">🚀</span><span class="fl f2">💎</span><span class="fl f3">🔥</span><span class="fl f4">💰</span>
-  <div class="hbadge"><i class="dot"></i> PAPER TRADING · REAL PRICES</div>
-  <h1>Trade the next <span>100x</span>.<br>Risk nothing.</h1>
-  <p class="hsub">Get 1 demo SOL free, trade real Solana memecoins at live prices, and win demo SOL every day on the leaderboard.</p>
+  <div class="hbadge"><i class="dot"></i> PAPER TRADING · LIVE MARKET DATA</div>
+  <h1>Practice the market.<br><span>One trade at a time.</span></h1>
+  <p class="hsub">Start with 1 demo SOL, place simulated trades against live Solana market quotes, and compare your paper-trading results on the leaderboard.</p>
   <div class="hbtns">
-    <button class="cta2 main" id="heroStart">Start with 1 SOL</button>
+    <button class="cta2 main" id="heroStart">Start with 1 demo SOL</button>
     <a class="cta2" href="/discover">Browse coins</a>
   </div>
   <form class="hsearch" id="homeSearch" autocomplete="off">
@@ -17,14 +17,14 @@
   </form>
   <div class="err" id="homeErr"></div>
   <div class="hfeat">
-    <div class="hf"><b>⚡ Live</b><span>Real prices, charts, liquidity and buy/sell pressure.</span></div>
-    <div class="hf"><b>🎁 Daily</b><span>Top 5 eligible traders share 2 demo SOL at every UTC reset.</span></div>
-    <div class="hf"><b>📈 Track</b><span>Watch your profit move with the market cap, live.</span></div>
+    <div class="hf"><b>Live market data</b><span>Follow quotes, charts, liquidity and buy/sell activity from Solana pools.</span></div>
+    <div class="hf"><b>Daily demo rewards</b><span>Top 5 eligible traders share 2 demo SOL at every UTC reset.</span></div>
+    <div class="hf"><b>Review your trades</b><span>Track simulated positions and see how they move with the market.</span></div>
   </div>
 </section>
 
 <!-- logged in -->
-<section class="welcome" id="homeUser" hidden>
+<section class="welcome" id="homeUser" {% if not session.get('uid') %}hidden{% endif %}>
   <div class="wl-top">
     <div><small>Welcome back</small><h2 id="wName"></h2></div>
     <a class="cta2 main sm" href="/discover">Find a coin</a>
@@ -44,6 +44,7 @@
 
 <section class="blk">
   <div class="blk-h"><h2>🔥 Trending now</h2><a href="/discover">See all →</a></div>
+  <div class="feed-status" id="homeFeedState" role="status" hidden></div>
   <div class="hscroll" id="homeTrend">
     <div class="card skel"></div><div class="card skel"></div><div class="card skel"></div><div class="card skel"></div>
   </div>
@@ -54,7 +55,7 @@
   <div class="trades" id="homeLb"><div class="empty">Loading…</div></div>
 </section>
 
-<section class="blk" id="howBlock" hidden>
+<section class="blk" id="howBlock" {% if session.get('uid') %}hidden{% endif %}>
   <div class="blk-h"><h2>How it works</h2></div>
   <div class="steps3">
     <div class="s3"><i>1</i><b>Sign up free</b><span>Create an account and get 1 demo SOL instantly.</span></div>
@@ -63,10 +64,10 @@
   </div>
 </section>
 
-<section class="cta-end" id="endCta" hidden>
-  <h2>Ready to find your first 100x?</h2>
-  <p>Your 1 demo SOL is waiting.</p>
-  <button class="cta2 main" id="endStart">Create free account</button>
+<section class="cta-end" id="endCta" {% if session.get('uid') %}hidden{% endif %}>
+  <h2>Ready to make your first practice trade?</h2>
+  <p>Your demo balance is ready when you are.</p>
+  <button class="cta2 main" id="endStart">Create a free account</button>
 </section>
 {% endblock %}
-{% block scripts %}<script src="{{ url_for('static', filename='js/home.js', v=19) }}"></script>{% endblock %}
+{% block scripts %}<script src="{{ url_for('static', filename='js/home.js', v=20) }}"></script>{% endblock %}

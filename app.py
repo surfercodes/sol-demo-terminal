@@ -7,6 +7,7 @@ import secrets
 import sqlite3
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
 
 import requests
@@ -32,6 +33,10 @@ _cache = {}  # key -> (timestamp, data)
 
 
 _backoff = {}
+_background_refreshes = set()
+_background_refresh_lock = threading.Lock()
+_traction_scan_lock = threading.Lock()
+_last_traction_scan = 0
 
 
 def cached(key, ttl, fn):
@@ -51,6 +56,55 @@ def cached(key, ttl, fn):
         raise
     _cache[key] = (now, data)
     return data
+
+
+def cached_background(key, ttl, fn, default=None, empty_ttl=None):
+    """Return fresh/stale cached data immediately and refresh expired data off-request."""
+    now = time.time()
+    hit = _cache.get(key)
+    if hit:
+        value = hit[1]
+        age = now - hit[0]
+        effective_ttl = empty_ttl if empty_ttl is not None and not value else ttl
+        if age < effective_ttl:
+            return value, False, True, hit[0]
+
+    if now >= _backoff.get(key, 0):
+        with _background_refresh_lock:
+            if key not in _background_refreshes:
+                _background_refreshes.add(key)
+
+                def refresh():
+                    try:
+                        value = fn()
+                    except Exception:
+                        _backoff[key] = time.time() + 3
+                    else:
+                        _cache[key] = (time.time(), value)
+                        _backoff.pop(key, None)
+                    finally:
+                        with _background_refresh_lock:
+                            _background_refreshes.discard(key)
+
+                threading.Thread(target=refresh, name="cache-refresh", daemon=True).start()
+
+    if hit:
+        return hit[1], True, True, hit[0]
+    return default, True, False, None
+
+
+def scan_traction_background(tokens):
+    """Record a feed snapshot occasionally without making discovery wait on SQLite."""
+    global _last_traction_scan
+    if not tokens:
+        return
+    now = time.time()
+    with _traction_scan_lock:
+        if now - _last_traction_scan < 30:
+            return
+        _last_traction_scan = now
+        threading.Thread(target=scan_traction, args=(tokens,),
+                         name="traction-scan", daemon=True).start()
 
 
 def dex_get(path):
@@ -207,13 +261,25 @@ def get_token(ca):
 
 def collect_candidates():
     addrs = []
-    for path in ("/token-boosts/top/v1", "/token-boosts/latest/v1", "/token-profiles/latest/v1"):
+    paths = ("/token-boosts/top/v1", "/token-boosts/latest/v1", "/token-profiles/latest/v1")
+    def fetch(path):
         try:
-            for item in dex_get(path):
-                if item.get("chainId") == "solana" and item["tokenAddress"] not in addrs:
-                    addrs.append(item["tokenAddress"])
+            return dex_get(path)
         except Exception:
-            pass
+            return []
+    # These independent discovery feeds used to run one after another, multiplying
+    # their network timeout on a cold start. Fetch them together instead.
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        feeds = list(pool.map(fetch, paths))
+    for feed in feeds:
+        if not isinstance(feed, list):
+            continue
+        for item in feed:
+            if not isinstance(item, dict):
+                continue
+            address = item.get("tokenAddress")
+            if item.get("chainId") == "solana" and address and address not in addrs:
+                addrs.append(address)
     return addrs[:30]  # DexScreener allows up to 30 addresses per request
 
 
@@ -283,10 +349,9 @@ def build_trending():
     tokens = [t for t in tokens if t["vol6"] > 0]
     tokens.sort(key=lambda t: t["vol6"], reverse=True)
     tokens = tokens[:24]
-    try:
-        sp = sol_price()
-    except Exception:
-        sp = None
+    sp = _sp_cached()
+    if sp is None:
+        cached_background("sol", 3, lambda: get_token(WSOL))
     for t in tokens:
         t["grad"] = graduation(t["ca"], t, sp)   # pump.fun curve progress for the coin tiles
     return tokens
@@ -295,43 +360,60 @@ def build_trending():
 # ---------- API ----------
 @app.route("/api/sol")
 def api_sol():
-    t = cached("sol", 3, lambda: get_token(WSOL))
+    t, _, _, _ = cached_background("sol", 3, lambda: get_token(WSOL))
     return jsonify({"price": t["price"] if t else None})
 
 
 @app.route("/api/trending")
 def api_trending():
-    tokens = cached("trending", 45, build_trending)
-    scan_traction(tokens)
-    return jsonify(tokens)
+    tokens, warming, _, _ = cached_background("trending", 45, build_trending, default=[], empty_ttl=5)
+    scan_traction_background(tokens)
+    response = jsonify(tokens)
+    response.headers["X-Feed-Warming"] = "1" if warming else "0"
+    response.headers["Cache-Control"] = "no-store, max-age=0"
+    return response
 
 
 @app.get("/api/traction-alerts")
 def api_traction_alerts():
     # The same cached discovery scan powers cards and alerts; this avoids an API call per user.
-    tokens = cached("trending", 45, build_trending)
-    scan_traction(tokens)
+    tokens, warming, _, _ = cached_background("trending", 45, build_trending, default=[], empty_ttl=5)
+    scan_traction_background(tokens)
     con = db()
     try:
         rows = con.execute("SELECT id,ca,symbol,image,score,reason,ts FROM traction_alerts "
                            "WHERE ts>? ORDER BY id DESC LIMIT 20", (int(time.time()) - 86400,)).fetchall()
     finally:
         con.close()
-    return jsonify(alerts=[dict(r) for r in rows])
+    response = jsonify(alerts=[dict(r) for r in rows], warming=warming)
+    response.headers["Cache-Control"] = "no-store, max-age=0"
+    return response
 
 
 @app.route("/api/token/<ca>")
 def api_token(ca):
     if not CA_RE.match(ca):
         return jsonify({"error": "Invalid contract address"}), 400
-    t = cached("tok:" + ca, 2.2, lambda: get_token(ca))
+    key = "tok:" + ca
+    t, warming, has_cache, quote_ts = cached_background(key, 2.2, lambda: get_token(ca))
+    if not has_cache:
+        response = jsonify({"loading": True, "retry_after_ms": 1500})
+        response.status_code = 202
+        response.headers["Cache-Control"] = "no-store, max-age=0"
+        return response
+    if not t and warming:
+        response = jsonify({"loading": True, "retry_after_ms": 1500})
+        response.status_code = 202
+        response.headers["Cache-Control"] = "no-store, max-age=0"
+        return response
     if not t:
         return jsonify({"error": "Token not found on Solana"}), 404
     t = dict(t)
-    t["ts"] = _cache["tok:" + ca][0] if ("tok:" + ca) in _cache else time.time()
+    t["ts"] = quote_ts if quote_ts is not None else time.time()
     quote_age = max(0.0, time.time() - t["ts"])
     t["quote_age_ms"] = int(quote_age * 1000)
     t["quote_stale"] = quote_age > 12
+    t["refreshing"] = warming
     t["data_source"] = "DexScreener"
     t["max_buy_usd"] = (t["liq"] * MAX_BUY_LIQ_PCT) if t.get("liq") else None
     try:
@@ -1081,7 +1163,9 @@ def graduation(ca, t, sp):
 
 
 def add_extras(t, ca):
-    sp = sol_price()
+    sp = _sp_cached()
+    if sp is None:
+        cached_background("sol", 3, lambda: get_token(WSOL))
     price = t["price"]
     supply = (t["mcap"] / price) if (t.get("mcap") and price) else None
     ath = ath_value(ca, t.get("pair"), price, t.get("created"))
@@ -1522,9 +1606,7 @@ def api_trader(username):
         task_rows = con2.execute("SELECT task,completed_at FROM community_tasks WHERE user_id=? ORDER BY completed_at", (u["id"],)).fetchall()
         streak_row = con2.execute("SELECT streak_days,active_seconds FROM users WHERE id=?", (u["id"],)).fetchone()
     finally: con2.close()
-    achievement_data = [{"id":r["achievement"],"name":ACHIEVEMENTS.get(r["achievement"],(r["achievement"],))[0],
-                         "description":ACHIEVEMENTS.get(r["achievement"],("","Milestone unlocked"))[1],
-                         "unlocked_at":r["unlocked_at"]} for r in unlocked_rows]
+    achievement_data = [{"id":r["achievement"],"name":ACHIEVEMENTS.get(r["achievement"],(r["achievement"],))[0],"unlocked_at":r["unlocked_at"]} for r in unlocked_rows]
     task_data = [{"id":r["task"],"name":SOCIAL_TASKS.get(r["task"],r["task"]),"completed_at":r["completed_at"]} for r in task_rows]
     return jsonify(username=u["username"], display_name=u["display_name"] or u["username"],
                    bio=u["bio"] or "", avatar=u["avatar"], joined=u["created_at"],
@@ -1614,7 +1696,8 @@ def api_replay(trade_id):
         return jsonify(error="Closed trade replay not found"), 404
     entry = t["entry_price_usd"]
     estimated = False
-    if not entry and t["pnl_pct"] is not None and t["pnl_pct"] > -99.9:
+    if (not entry and t["price_usd"] and t["price_usd"] > 0
+            and t["pnl_pct"] is not None and t["pnl_pct"] > -99.9):
         entry = t["price_usd"] / (1 + t["pnl_pct"] / 100.0)
         estimated = True
     return jsonify(id=t["id"], username=t["username"], display_name=t["display_name"] or t["username"],
