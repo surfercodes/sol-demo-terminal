@@ -63,3 +63,10 @@ STAGE 13 DEPLOYMENT NOTES
 - The app supports SQLite for local testing and PostgreSQL when DATABASE_URL is present.
 - For Render + Supabase, set DATABASE_URL to the Supabase Transaction Pooler URI, SECRET_KEY to a long random secret, and SESSION_COOKIE_SECURE=1. Do not commit credentials or .env files.
 - The PostgreSQL tables are initialized by the app when it starts. Supabase is the persistent data store; Render's ephemeral filesystem is not used for production account/trade persistence when DATABASE_URL is configured.
+
+STAGE 15 — SCROLL & FINISHING POLISH
+- Added one-time reveal motion as content enters the viewport.
+- Added a subtle scroll progress indicator and refined sticky header state.
+- Smoothed touch scrolling and horizontal card rails.
+- Added consistent keyboard focus feedback and restrained hover polish.
+- Honors prefers-reduced-motion accessibility settings.
