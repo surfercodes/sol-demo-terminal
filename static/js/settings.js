@@ -30,8 +30,18 @@ function render() {
     $("stChips").innerHTML = '<button data-v="default" class="on">Default (1 SOL)</button>' +
       PRESETS.map(v => `<button data-v="${v}">$${v.toLocaleString("en-US")}</button>`).join("");
   }
-  $("stWait").textContent = S.reset_wait > 0 ? "You can start over again in " + Math.ceil(S.reset_wait / 60) + " min." : "";
-  $("rstBtn").disabled = S.reset_wait > 0;
+  const remaining = Number(S.resets_remaining ?? 2);
+  const used = Number(S.resets_used ?? (2 - remaining));
+  if (remaining > 0) {
+    $("stWait").textContent = used + " of 2 resets used in the last 7 days · " + remaining + " remaining.";
+    $("rstBtn").disabled = false;
+  } else {
+    const seconds = Math.max(0, Number(S.reset_wait || 0));
+    const days = Math.floor(seconds / 86400), hours = Math.floor((seconds % 86400) / 3600), mins = Math.ceil((seconds % 3600) / 60);
+    const waitText = [days ? days + "d" : "", hours ? hours + "h" : "", mins ? mins + "m" : ""].filter(Boolean).join(" ") || "soon";
+    $("stWait").textContent = "You've used both resets. One becomes available in about " + waitText + ".";
+    $("rstBtn").disabled = true;
+  }
   renderPreview();
 }
 
@@ -78,7 +88,8 @@ $("rstBtn").addEventListener("click", () => {
   const usd = currentUsd();
   if (usd != null && (usd < S.min_usd || usd > S.max_usd)) { toast("Pick between $" + S.min_usd + " and $" + S.max_usd); return; }
   $("rstText").textContent = "This deletes your positions, trades and win rate and gives you a fresh start with " +
-    (usd == null ? S.default_sol + " SOL" : "$" + usd.toLocaleString("en-US") + " worth of SOL") + ". It can't be undone.";
+    (usd == null ? S.default_sol + " SOL" : "$" + usd.toLocaleString("en-US") + " worth of SOL") +
+    ". You have " + S.resets_remaining + " of 2 resets left in this rolling 7-day period. It can't be undone.";
   $("rstType").value = ""; $("rstGo").disabled = true; $("rstErr").textContent = "";
   $("rstModal").hidden = false;
 });
@@ -90,7 +101,7 @@ $("rstGo").addEventListener("click", async () => {
   if (!res.ok) { $("rstErr").textContent = res.data.error || "Couldn't reset"; return; }
   $("rstModal").hidden = true;
   window.ME.sol = res.data.balance_sol; paintBal();
-  toast("Fresh start! You have " + res.data.balance_sol.toFixed(4) + " SOL 🚀");
+  toast("Fresh start! You have " + res.data.balance_sol.toFixed(4) + " SOL · " + res.data.resets_remaining + " reset(s) left");
   confetti(window.innerWidth / 2, window.innerHeight / 3, 70);
   load();
 });

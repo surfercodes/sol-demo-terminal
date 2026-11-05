@@ -1,0 +1,41 @@
+{% extends "base.html" %}
+{% block title %}{{ username }} · SOL Demo Profile{% endblock %}
+{% block content %}
+<div class="public-profile" id="publicProfile" data-user="{{ username }}">
+  <div class="profile-hero">
+    <div class="profile-hero-glow"></div>
+    <div class="profile-hero-top"><span class="profile-eyebrow">TRADER PROFILE</span><span class="profile-online" id="prOnline">● Offline</span></div>
+    <div class="profile-identity">
+      <div class="profile-avatar" id="prAvatar">?</div>
+      <div class="profile-name-wrap"><h1 id="prName">Loading profile…</h1><div class="profile-handle" id="prHandle"></div><p id="prBio"></p></div>
+    </div>
+    <div class="profile-actions"><button class="cta2" id="prShare" type="button">↗ Share profile</button><a class="cta2 main" id="prEdit" href="/profile/edit" hidden>Edit profile</a></div>
+  </div>
+
+  <div class="profile-stat-grid" id="prStats"><div class="profile-stat skel"></div><div class="profile-stat skel"></div><div class="profile-stat skel"></div><div class="profile-stat skel"></div></div>
+
+  <section class="profile-section profile-chart-card">
+    <div class="profile-section-head"><div><span class="profile-eyebrow">PERFORMANCE</span><h2>Portfolio analytics</h2></div><span class="profile-period">Last 30 days</span></div>
+    <div class="profile-chart-meta"><b id="prRoi">—</b><span>Realised P&amp;L · demo SOL</span></div>
+    <div class="profile-equity-chart" id="prEquity"><div class="notice-empty">Building performance history…</div></div>
+    <div class="profile-chart-foot"><span>Realised performance curve</span><span id="prJoined">—</span></div>
+  </section>
+
+  <section class="profile-section profile-achievements">
+    <div class="profile-section-head"><div><span class="profile-eyebrow">COLLECTION</span><h2>Achievements & badges</h2></div><span class="profile-count" id="prAchievementCount">— unlocked</span></div>
+    <div class="achievement-grid" id="prAchievements"><div class="notice-empty">Loading achievements…</div></div>
+    <div class="community-badge-row" id="prCommunityBadges"></div>
+  </section>
+  <section class="profile-section">
+    <div class="profile-section-head"><div><span class="profile-eyebrow">OPEN PORTFOLIO</span><h2>Current positions</h2></div><span class="profile-count" id="prPosCount">0 positions</span></div>
+    <div class="profile-position-grid" id="prPositions"><div class="notice-empty">Loading positions…</div></div>
+  </section>
+
+  <section class="profile-section">
+    <div class="profile-section-head"><div><span class="profile-eyebrow">TRADE HISTORY</span><h2>Recent closed trades</h2></div><span class="profile-count">Replay available</span></div>
+    <div class="profile-trade-list" id="prTrades"><div class="notice-empty">Loading trades…</div></div>
+  </section>
+  <div class="profile-disclaimer">Public demo statistics · Values are simulated and use live market quotes where available.</div>
+</div>
+{% endblock %}
+{% block scripts %}<script src="{{ url_for('static', filename='js/profile.js', v=20) }}"></script>{% endblock %}

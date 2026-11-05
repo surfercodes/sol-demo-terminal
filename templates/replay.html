@@ -1,0 +1,16 @@
+{% extends "base.html" %}
+{% block title %}Trade replay · SOL Demo{% endblock %}
+{% block content %}
+<div class="replay-page" id="tradeReplay" data-trade="{{ trade_id }}">
+  <a href="javascript:history.back()" class="back replay-back">‹ Back</a>
+  <section class="replay-hero"><span class="profile-eyebrow">TRADE REPLAY</span><h1 id="rpTitle">Loading trade…</h1><p id="rpBy">Recorded simulated trade recap</p></section>
+  <section class="replay-card">
+    <div class="replay-chart-head"><div><small>ENTRY → EXIT</small><b id="rpOutcome">—</b></div><button class="cta2 main" id="rpPlay" type="button">▶ Replay move</button></div>
+    <div class="replay-graph" id="rpGraph"><div class="notice-empty">Preparing replay…</div></div>
+    <div class="replay-points"><div><span>ENTRY</span><b id="rpEntry">—</b><small id="rpEntryMc">—</small></div><div><span>EXIT</span><b id="rpExit">—</b><small id="rpExitMc">—</small></div></div>
+  </section>
+  <section class="replay-stats" id="rpStats"></section>
+  <div class="replay-disclaimer" id="rpDisclaimer">Recorded simulated fills. This is a trade recap, not tick-by-tick historical market playback.</div>
+</div>
+{% endblock %}
+{% block scripts %}<script src="{{ url_for('static', filename='js/replay.js', v=19) }}"></script>{% endblock %}

@@ -1,28 +1,41 @@
 const $ = id => document.getElementById(id);
 const ca = $("tk").dataset.ca;
 
+// Navigate back to the page the user actually came from; use Discover only for direct visits.
+document.querySelectorAll(".back").forEach(back => {
+  back.addEventListener("click", e => {
+    let sameOrigin = false;
+    try { sameOrigin = !!document.referrer && new URL(document.referrer).origin === location.origin; } catch (_) {}
+    if (sameOrigin && history.length > 1) { e.preventDefault(); history.back(); }
+  });
+});
+
 let T = null;            // latest token data from the server
 let tf = "h1";           // selected timeframe for the stats
 let mode = "buy";        // "buy" or "sell"
-let lastPair = null, lastPrice = null, busy = false;
+let lastPair = null, lastPrice = null, lastMcap = null, busy = false;
 
-let chartMode = "pro", pro = null, myTrades = [];
+let chartMode = "live", pro = null, myTrades = [];
 let HOLD = 0, POS = null;   // POS = {tokens, cost_sol, cost_usd} of the logged-in user
 
 // ---------- live data (refreshes every 2 seconds) ----------
 async function poll() {
   try {
-    const r = await fetch("/api/token/" + encodeURIComponent(ca));
+    // One quote stream for the whole screen: DexScreener is the source of truth.
+    const r = await fetch("/api/token/" + encodeURIComponent(ca), { cache: "no-store" });
     const d = await r.json();
-    if (!r.ok) { $("tkErr").textContent = d.error || "Token not found"; }
-    else {
-      const keep = (T && (T._ts || 0) > (d.ts || 0)) ? { price: T.price, mcap: T.mcap, liq: T.liq } : null;
-      T = d; T._ts = d.ts || 0;
-      if (keep) { Object.assign(T, keep); T._ts = d.ts; }
-      $("tkErr").textContent = ""; render();
+    if (!r.ok) {
+      $("tkErr").textContent = d.error || "Token not found";
+    } else if (!T || Number(d.ts || 0) >= Number(T._ts || 0)) {
+      T = { ...d, _ts: Number(d.ts || Date.now() / 1000) };
+      $("tkErr").textContent = d.quote_stale ? "DexScreener quote is delayed. Trading is paused until a fresh quote arrives." : "";
+      render();
     }
-  } catch (e) { /* keep showing the last data */ }
-  setTimeout(poll, 3000);
+  } catch (e) {
+    // Keep the last verified quote visible; never fabricate a new one locally.
+    if (T) $("tkErr").textContent = "Live quote temporarily unavailable · showing last update";
+  }
+  setTimeout(poll, 1800);
 }
 
 function pct(v) {
@@ -32,9 +45,11 @@ function pct(v) {
 
 function renderSnapshot() {
   if (!T) return;
-  $("snapMc").textContent = T.mcap ? "$" + compact(T.mcap) : "–";
-  $("snapLiq").textContent = (T.liq_est ? "~" : "") + "$" + compact(T.liq);
-  $("snapVol").textContent = "$" + compact((T.vol || {}).h24);
+  $("snapMc").textContent = T.mcap != null ? "$" + compact(T.mcap) : "N/A";
+  $("snapLiq").textContent = T.liq != null ? "$" + compact(T.liq) : "N/A";
+  const liqSource = $("snapLiqSource");
+  if (liqSource) liqSource.textContent = T.liq_source ? T.liq_source.toUpperCase() : "NOT REPORTED";
+  $("snapVol").textContent = T.vol && T.vol.h24 != null ? "$" + compact(T.vol.h24) : "–";
   const ch = pct((T.chg || {}).h24);
   $("snapChg").textContent = ch.txt;
   $("snapChg").className = "snap-value " + ch.cls;
@@ -57,16 +72,24 @@ function render() {
     }
   }
 
-  // price + flash
+  // Header values only move when the server supplies a new DexScreener snapshot.
   $("tkPrice").textContent = fmtPrice(T.price);
   const pe = $("tkMc");
-  pe.textContent = T.mcap ? "$" + compact(T.mcap) + " MC" : "–";
+  pe.textContent = T.mcap != null ? "$" + compact(T.mcap) + " MC" : "— MC";
   if (lastPrice != null && T.price != null && T.price !== lastPrice) {
-    pe.classList.remove("fu", "fd"); void pe.offsetWidth;
-    pe.classList.add(T.price > lastPrice ? "fu" : "fd");
+    const direction = T.price > lastPrice ? "quote-up" : "quote-down";
+    const priceEl = $("tkPrice");
+    priceEl.classList.remove("quote-up", "quote-down"); void priceEl.offsetWidth; priceEl.classList.add(direction);
+  }
+  if (lastMcap != null && T.mcap != null && T.mcap !== lastMcap) {
+    const direction = T.mcap > lastMcap ? "quote-up" : "quote-down";
+    pe.classList.remove("quote-up", "quote-down"); void pe.offsetWidth; pe.classList.add(direction);
   }
   lastPrice = T.price;
-  const c24 = pct(T.chg.h24);
+  lastMcap = T.mcap;
+  $("quoteSource").textContent = T.quote_stale ? "DELAYED · DEXSCREENER" : "LIVE · DEXSCREENER";
+  $("quoteSource").classList.toggle("delayed", !!T.quote_stale);
+  const c24 = pct((T.chg || {}).h24);
   $("tkChg").className = "chg " + c24.cls;
   $("tkChg").textContent = c24.txt + " (24h)";
 
@@ -78,14 +101,14 @@ function render() {
   }
 
   // stats for the chosen timeframe
-  $("sMc").textContent = "$" + compact(T.mcap);
-  $("sLiq").textContent = (T.liq_est ? "~$" : "$") + compact(T.liq);
-  $("sVol").textContent = "$" + compact(T.vol[tf]);
-  const c = pct(T.chg[tf]);
+  $("sMc").textContent = T.mcap != null ? "$" + compact(T.mcap) : "N/A";
+  $("sLiq").textContent = T.liq != null ? "$" + compact(T.liq) : "N/A";
+  $("sVol").textContent = T.vol && T.vol[tf] != null ? "$" + compact(T.vol[tf]) : "–";
+  const c = pct((T.chg || {})[tf]);
   $("sChg").textContent = c.txt; $("sChg").className = c.cls;
 
   // buy / sell pressure (number of buy vs sell transactions)
-  const x = T.txns[tf] || { buys: 0, sells: 0 };
+  const x = (T.txns || {})[tf] || { buys: 0, sells: 0 };
   const total = x.buys + x.sells;
   const bp = total ? (x.buys / total) * 100 : 50;
   $("pBuy").style.width = bp + "%";
@@ -114,6 +137,7 @@ function render() {
   syncBond();
   renderTop();
   renderPosition();
+  proTick();
 }
 
 // ---------- timeframe tabs ----------
@@ -151,7 +175,8 @@ function setQuick(html) {
 function updateTrade() {
   const sp = window.SOL_PRICE;
   $("maxHint").textContent = mode === "buy" && T && T.max_buy_usd != null && sp
-    ? "Max buy right now ≈ " + (T.liq_est ? "~" : "") + money(T.max_buy_usd) + " (10% of the pool)" : "";
+    ? "Max buy right now ≈ " + money(T.max_buy_usd) + " (10% of reported pool liquidity)" :
+      (mode === "buy" && T && T.liq == null ? "Pool liquidity not reported by DexScreener" : "");
   // balance (switches with the USD/SOL button)
   $("balTxt").textContent = !window.ME_LOADED ? "–" : !window.ME ? "Log in to trade"
     : (sp ? money(window.ME.sol * sp) : "–");
@@ -297,7 +322,14 @@ async function doTrade(body, btn, host) {
   window.ME.sol = d.balance_sol;
   paintBal();
   HOLD = d.holding;
-  POS = d.holding > 0 ? { tokens: d.holding, cost_sol: d.cost_sol, cost_usd: d.cost_usd } : null;
+  POS = d.holding > 0 ? { tokens: d.holding, cost_sol: d.cost_sol, cost_usd: d.cost_usd,
+    sl_pct: d.sl_pct, tp_pct: d.tp_pct } : null;
+  // Paint the exact DexScreener quote used for this simulated fill immediately.
+  if (T && d.price != null) {
+    T = { ...T, price: d.price, mcap: d.mcap, liq: d.liq, fdv: d.fdv, pair: d.pair || T.pair,
+      _ts: Number(d.quote_ts || Date.now() / 1000) };
+    render();
+  }
   $("amt").value = "";
   updateTrade();
   renderPosition(true);
@@ -370,11 +402,17 @@ $("sheetClose").addEventListener("click", closeSheet);
 document.addEventListener("keydown", e => { if (e.key === "Escape") closeSheet(); });
 
 // ---------- chart timeframe buttons (1s 1m 5m ...) ----------
-let chInt = "1";
+let chInt = "1"; // DexScreener default: 1-minute candles
 function setChart() {
   if (!T || !T.pair || chartMode === "pro") return;
-  $("chart").src = "https://dexscreener.com/solana/" + T.pair +
-    "?embed=1&theme=dark&trades=0&info=0&interval=" + chInt + "&chartType=marketCap";
+  // Force DexScreener's native market-cap candlesticks. Keep 1m as the default;
+  // the embed streams its own candle updates while the app quote refreshes below.
+  const params = new URLSearchParams({
+    embed: "1", loadChartSettings: "0", theme: "dark", chartTheme: "dark",
+    trades: "0", info: "0", chartLeftToolbar: "0",
+    interval: chInt, chartType: "marketCap", chartStyle: "1"
+  });
+  $("chart").src = "https://dexscreener.com/solana/" + T.pair + "?" + params.toString();
 }
 $("ctf").addEventListener("click", e => {
   const b = e.target.closest("button[data-i]");
@@ -436,9 +474,24 @@ $("tkName").addEventListener("click", () => {
 // ---------- ATH + graduation progress ----------
 function renderMilestones() {
   if (!T) return;
-  $("mAth").textContent = T.ath_mcap ? "$" + compact(T.ath_mcap) + " MC" : "–";
-  $("mAthSub").textContent = T.from_ath == null ? ""
-    : (T.from_ath > -0.5 ? "At the all-time high 🔥" : T.from_ath.toFixed(1) + "% from ATH");
+  $("mAth").textContent = T.ath ? fmtPrice(T.ath) : "–";
+  const athBits = [];
+  if (T.ath_mcap != null) athBits.push("est. MC $" + compact(T.ath_mcap));
+  if (T.from_ath != null) {
+    const highLabel = T.ath_history_rows > 0 ? "indexed pool high" : "observed high";
+    athBits.push(T.from_ath > -0.5 ? "At " + highLabel : T.from_ath.toFixed(1) + "% from " + highLabel);
+  }
+  if (!T.ath_history_ready) athBits.push("loading indexed pool history…");
+  else if (!T.ath_history_rows) athBits.push("no indexed candles · observed high only");
+  else athBits.push(T.ath_history_complete ? "complete indexed pool history" : "partial indexed history");
+  $("mAthSub").textContent = athBits.join(" · ");
+  const athPanel = $("mAth").closest(".mile");
+  const nearAth = !!(T.ath_history_ready && T.ath_history_rows > 0 && T.from_ath != null && T.from_ath >= -1.0);
+  const atAth = !!(nearAth && T.from_ath >= -0.25);
+  athPanel.classList.toggle("ath-near", nearAth);
+  athPanel.classList.toggle("ath-record", atAth);
+  athPanel.setAttribute("aria-label", atAth ? "At indexed pool all-time high" : nearAth ? "Within one percent of indexed pool high" : "Indexed pool all-time high");
+  $("snapLiq").title = "Liquidity source: " + (T.liq_source || "not reported");
   const g = T.grad || { state: "na" };
   if (g.state === "curve") {
     $("mGradBar").style.width = (g.pct == null ? 0 : g.pct) + "%";
@@ -463,7 +516,9 @@ function syncBond() {
 
 function renderPosition(pulse) {
   const box = $("posBox");
-  if (!POS || !(POS.tokens > 0) || !T || !T.price || !window.SOL_PRICE) { box.hidden = true; drawAvg(); return; }
+  if (!POS || !(POS.tokens > 0) || !T || !T.price || !window.SOL_PRICE) {
+    box.hidden = true; drawAvg(); return;
+  }
   box.hidden = false;
   const sp = window.SOL_PRICE;
   const inSol = window.CUR === "SOL";
@@ -494,10 +549,41 @@ function renderPosition(pulse) {
   $("posInv").textContent = money(invUsdLike);
   $("posTok").textContent = compact(POS.tokens) + " " + T.symbol +
     (supply ? " (" + (POS.tokens / supply * 100).toFixed(2) + "%)" : "");
+  const slInput = $("slPct"), tpInput = $("tpPct");
+  if (slInput && document.activeElement !== slInput) slInput.value = POS.sl_pct == null ? "" : POS.sl_pct;
+  if (tpInput && document.activeElement !== tpInput) tpInput.value = POS.tp_pct == null ? "" : POS.tp_pct;
+  const slPrice = avg && POS.sl_pct != null ? avg * (1 - POS.sl_pct / 100) : null;
+  const tpPrice = avg && POS.tp_pct != null ? avg * (1 + POS.tp_pct / 100) : null;
+  const levels = [];
+  if (slPrice) levels.push("SL " + fmtPrice(slPrice) + " (−" + POS.sl_pct + "%)");
+  if (tpPrice) levels.push("TP " + fmtPrice(tpPrice) + " (+" + POS.tp_pct + "%)");
+  $("riskSummary").textContent = levels.length ? levels.join(" · ") : "No exit levels set";
 
   if (pulse) { box.classList.remove("pulse"); void box.offsetWidth; box.classList.add("pulse"); }
   drawAvg();
 }
+
+async function saveRiskLevels(clear = false) {
+  if (!window.ME) { openAuth("login"); return; }
+  const sl = clear ? null : $("slPct").value.trim();
+  const tp = clear ? null : $("tpPct").value.trim();
+  const result = await api("/api/risk", { ca, sl_pct: sl === "" ? null : sl, tp_pct: tp === "" ? null : tp });
+  if (!result.ok) { toast(result.data.error || "Couldn't save risk levels"); return; }
+  if (!POS) return;
+  POS.sl_pct = result.data.sl_pct; POS.tp_pct = result.data.tp_pct;
+  renderPosition();
+  toast(clear ? "Stop loss and take profit cleared" : "Risk levels saved · automatic paper exits enabled");
+}
+$("riskSave").addEventListener("click", () => saveRiskLevels(false));
+$("riskClear").addEventListener("click", () => saveRiskLevels(true));
+document.addEventListener("riskexit", async e => {
+  const exits = e.detail || [];
+  const hit = exits.find(x => x.ca === ca);
+  if (hit) {
+    POS = null; HOLD = 0; updateTrade(); renderPosition();
+  }
+  await loadHolding();
+});
 document.addEventListener("curchange", () => renderPosition());
 document.addEventListener("solprice", () => renderPosition());
 
@@ -508,7 +594,7 @@ document.addEventListener("solprice", () => renderPosition());
 const LWC_URL = "https://cdn.jsdelivr.net/npm/lightweight-charts@4.2.0/dist/lightweight-charts.standalone.production.js";
 const BUCKET = { "1S": 1, "1": 60, "5": 300, "15": 900, "60": 3600, "240": 14400 };
 
-function getSupply() { return T && T.mcap && T.price ? T.mcap / T.price : 1e9; }   // we draw MARKET CAP, like pump.fun
+// Pro candles are shown in USD per token, not a locally inferred market-cap series.
 function loadLWC() {
   return new Promise((ok, fail) => {
     if (window.LightweightCharts) return ok();
@@ -550,11 +636,11 @@ function createPro() {
     rightPriceScale: { borderColor: "#222633", scaleMargins: { top: 0.12, bottom: 0.1 } },
     timeScale: { borderColor: "#222633", timeVisible: true, secondsVisible: false, rightOffset: 4 },
     crosshair: { mode: 0 },
-    localization: { priceFormatter: v => "$" + compact(v) },
+    localization: { priceFormatter: v => fmtPrice(v) },
   });
   const series = chart.addCandlestickSeries({
     upColor: "#3df08a", downColor: "#ff5c7a", wickUpColor: "#3df08a", wickDownColor: "#ff5c7a",
-    borderVisible: false, priceFormat: { type: "custom", formatter: v => "$" + compact(v), minMove: 0.01 },
+    borderVisible: false, priceFormat: { type: "custom", formatter: v => fmtPrice(v), minMove: 0.0000000000000001 },
   });
   pro = { chart, series, bars: [], bucket: 60, avg: null, avgKey: null, loadedTf: null };
 }
@@ -590,9 +676,8 @@ async function loadBars(prefetched) {
   if (key !== "1S") {
     try {
       const d = prefetched ? await prefetched : await fetchBarsFast(key);
-      const sup = getSupply();
       if (d && d.bars && d.bars.length && key === chInt)
-        pro.bars = d.bars.map(b => ({ time: b.t, open: b.o * sup, high: b.h * sup, low: b.l * sup, close: b.c * sup }));
+        pro.bars = d.bars.map(b => ({ time: b.t, open: b.o, high: b.h, low: b.l, close: b.c }));
     } catch (e) { /* build live candles instead */ }
   }
   if (key !== chInt) return;                       // you switched timeframe while this loaded
@@ -613,7 +698,7 @@ async function loadBars(prefetched) {
 // every price tick updates (or starts) the newest candle
 function proTick() {
   if (chartMode !== "pro" || !pro || !T || !T.price) return;
-  const v = T.price * getSupply();
+  const v = T.price;
   const now = Math.floor(Date.now() / 1000);
   const last = pro.bars[pro.bars.length - 1];
   let t = now - (now % pro.bucket);
@@ -640,7 +725,7 @@ function drawAvg() {
   if (pro.avg) { pro.series.removePriceLine(pro.avg); pro.avg = null; }
   if (!ok) return;
   pro.avg = pro.series.createPriceLine({
-    price: (POS.cost_usd / POS.tokens) * getSupply(), color: "#38bdf8", lineWidth: 1, lineStyle: 2,
+    price: POS.cost_usd / POS.tokens, color: "#38bdf8", lineWidth: 1, lineStyle: 2,
     axisLabelVisible: true, title: "Avg",
   });
 }
@@ -664,39 +749,7 @@ function drawMarkers() {
 }
 document.addEventListener("me", refreshMarkers);
 
-// ---------- fast price loop: the position card & header update twice a second ----------
-function renderLive() {
-  if (!T || !T.price) return;
-  $("tkPrice").textContent = fmtPrice(T.price);
-  const pe = $("tkMc");
-  pe.textContent = T.mcap ? "$" + compact(T.mcap) + " MC" : "–";
-  if (lastPrice != null && T.price !== lastPrice) {
-    pe.classList.remove("fu", "fd"); void pe.offsetWidth;
-    pe.classList.add(T.price > lastPrice ? "fu" : "fd");
-    const dot = document.querySelector("#posBox .live i");
-    if (dot) { dot.classList.remove("tk"); void dot.offsetWidth; dot.classList.add("tk"); }
-  }
-  lastPrice = T.price;
-  renderSnapshot();
-  proTick();
-  renderPosition();
-  updateTrade();
-}
-async function pxLoop() {
-  try {
-    const r = await fetch("/api/px/" + encodeURIComponent(ca));
-    if (r.ok && T) {
-      const d = await r.json();
-      if (d.price && d.ts >= (T._ts || 0)) {
-        T.price = d.price; if (d.mcap) T.mcap = d.mcap; if (d.liq != null) T.liq = d.liq; T._ts = d.ts;
-        renderLive();
-      }
-    }
-  } catch (e) { /* try again in half a second */ }
-  setTimeout(pxLoop, 2200);
-}
 
 setMode("buy");
-setChartMode("pro");
+setChartMode("live");
 poll();
-pxLoop();

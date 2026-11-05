@@ -113,8 +113,8 @@ function paintAuth() {
     document.getElementById("openAuth").onclick = () => openAuth("login");
     return;
   }
-  a.innerHTML = '<a class="bal-chip" href="/portfolio"><span class="u"><i class="pdot on"></i>' + esc(window.ME.username) +
-                '</span><b id="hdrBal">–</b></a><a class="gear" href="/settings" aria-label="Settings">⚙</a>';
+  const avatar = window.ME.avatar ? `<img class="hdr-avatar" src="${esc(window.ME.avatar)}" alt="">` : `<span class="hdr-avatar hdr-avatar-fallback">${esc((window.ME.display_name || window.ME.username).slice(0,1).toUpperCase())}</span>`;
+  a.innerHTML = `<a class="bal-chip" href="/profile/${encodeURIComponent(window.ME.username)}">${avatar}<span class="u">${esc(window.ME.display_name || window.ME.username)}</span><b id="hdrBal">–</b></a><a class="gear" href="/settings" aria-label="Settings">⚙</a>`;
   paintBal();
 }
 async function loadMe() {
@@ -129,8 +129,45 @@ async function loadMe() {
     if (window.ME.celebrate && window.ME.celebrate.length) showCelebration(window.ME.celebrate);
     window.ME.celebrate = null;
     ping();
+    activityHeartbeat(0);
   }
 }
+
+let heartbeatBusy=false;
+async function activityHeartbeat(){if(!window.ME||heartbeatBusy||document.visibilityState!=="visible")return;heartbeatBusy=true;try{await fetch("/api/activity/heartbeat",{method:"POST",headers:{"Content-Type":"application/json"},body:"{}"});}catch(e){}finally{heartbeatBusy=false;}}
+setInterval(activityHeartbeat,60000);
+document.addEventListener("visibilitychange",()=>{if(document.visibilityState==="visible")activityHeartbeat();});
+
+let riskMonitor = null, riskMonitorBusy = false;
+async function checkPaperRisk() {
+  if (!window.ME || riskMonitorBusy || document.visibilityState !== "visible") return;
+  riskMonitorBusy = true;
+  try {
+    const result = await api("/api/risk/check");
+    const closed = result.ok && Array.isArray(result.data.closed) ? result.data.closed : [];
+    if (closed.length) {
+      if (result.data.balance_sol != null) window.ME.sol = result.data.balance_sol;
+      paintBal();
+      document.dispatchEvent(new CustomEvent("riskexit", { detail: closed }));
+      toast(closed.length === 1
+        ? closed[0].reason + " triggered · simulated position closed"
+        : closed.length + " simulated positions auto-closed");
+    }
+  } catch (e) { /* next visible check retries */ }
+  finally { riskMonitorBusy = false; }
+}
+function syncPaperRiskMonitor() {
+  if (window.ME && !riskMonitor) {
+    checkPaperRisk();
+    riskMonitor = setInterval(checkPaperRisk, 10000);
+  } else if (!window.ME && riskMonitor) {
+    clearInterval(riskMonitor); riskMonitor = null;
+  }
+}
+document.addEventListener("me", syncPaperRiskMonitor);
+document.addEventListener("visibilitychange", () => {
+  if (document.visibilityState === "visible" && window.ME) checkPaperRisk();
+});
 document.addEventListener("solprice", paintBal);
 document.addEventListener("curchange", paintBal);
 
@@ -302,7 +339,7 @@ function tokenCard(t, i, animate) {
       <span class="pill ${cls}">${txt}</span></div>
     <div class="mc"><small>MC</small> $${compact(t.mcap)}</div>
     ${bar}
-    <div class="mini"><span>Vol 6h $${compact(t.vol6)}</span><span>Liq ${t.liq_est ? "~" : ""}$${compact(t.liq)}</span></div>
+    <div class="mini"><span>Vol 6h $${compact(t.vol6)}</span><span>Liq ${t.liq != null ? "$" + compact(t.liq) : "N/A"}</span></div>
   </div>`;
 }
 
@@ -431,9 +468,9 @@ function tradeRow(t, cls) {
     <div class="${cls}">${solMoney(t.pnl_sol, true)}<small class="${cls}">${pc}</small></div></div>`;
 }
 async function openProfile(name) {
-  const modal = document.getElementById("profModal"), body = document.getElementById("profBody");
-  body.innerHTML = '<div class="empty">Loading…</div>';
-  modal.hidden = false;
+  if (!name) return;
+  location.href = "/profile/" + encodeURIComponent(name);
+  return;
   try {
     const r = await fetch("/api/trader/" + encodeURIComponent(name));
     const d = await r.json();
@@ -465,27 +502,36 @@ document.getElementById("profModal").addEventListener("click", e => { if (e.targ
 function bindSearch(form, input, sug, onDone) {
   const errBox = {};
   Object.defineProperty(errBox, "textContent", { set(v) { if (v) toast(v); } });
-  const hide = () => { sug.classList.remove("on"); sug.innerHTML = ""; };
+  const hide = () => {
+    sug.classList.remove("on");
+    form.classList.remove("search-active", "search-loading");
+    input.setAttribute("aria-expanded", "false");
+    sug.innerHTML = "";
+  };
   let timer = null;
 
   async function suggest() {
     const q = input.value.trim();
     if (!q) { hide(); return; }
+    form.classList.add("search-active");
     let html;
     if (CA_TEST.test(q)) {
-      html = `<div class="gs-item" data-ca="${esc(q)}"><span class="gs-ic">🔎</span><div><b>Open this token</b><small>${esc(q.slice(0, 6))}…${esc(q.slice(-6))}</small></div></div>`;
+      html = `<div class="gs-item" data-ca="${esc(q)}"><span class="gs-ic">⌕</span><div><b>Open this token</b><small>${esc(q.slice(0, 6))}…${esc(q.slice(-6))}</small></div></div>`;
     } else if (/^[A-Za-z0-9_]{1,16}$/.test(q)) {
       let users = [];
+      form.classList.add("search-loading");
       try { users = (await (await fetch("/api/search?q=" + encodeURIComponent(q))).json()).users || []; } catch (e) {}
-      if (input.value.trim() !== q) return;            // you kept typing
+      finally { form.classList.remove("search-loading"); }
+      if (input.value.trim() !== q) return;
       html = users.length
-        ? users.map(u => `<div class="gs-item" data-user="${esc(u.username)}"><span class="gs-ic">👤</span><div><b>${dotHTML(u.online)}${esc(u.username)}</b><small>${u.online ? "Online now" : "Offline"} · tap to see their stats</small></div></div>`).join("")
-        : `<div class="gs-item none"><span class="gs-ic">🤷</span><div><b>No trader found</b><small>Paste a contract address to find a coin</small></div></div>`;
+        ? users.map(u => `<div class="gs-item" data-user="${esc(u.username)}"><span class="gs-ic">◉</span><div><b>${dotHTML(u.online)}${esc(u.username)}</b><small>${u.online ? "Online now" : "Offline"} · tap to see their stats</small></div></div>`).join("")
+        : `<div class="gs-item none"><span class="gs-ic">⌁</span><div><b>No trader found</b><small>Paste a contract address to find a coin</small></div></div>`;
     } else {
-      html = `<div class="gs-item none"><span class="gs-ic">🤷</span><div><b>Try a contract address or a username</b></div></div>`;
+      html = `<div class="gs-item none"><span class="gs-ic">⌁</span><div><b>Try a contract address or a username</b></div></div>`;
     }
     sug.innerHTML = html;
     sug.classList.add("on");
+    input.setAttribute("aria-expanded", "true");
   }
   function go(el) {
     if (!el || (!el.dataset.ca && !el.dataset.user)) return false;
@@ -494,8 +540,17 @@ function bindSearch(form, input, sug, onDone) {
     if (ca) searchCA(ca, errBox); else openProfile(user);
     return true;
   }
-  input.addEventListener("input", () => { clearTimeout(timer); timer = setTimeout(suggest, 180); });
-  input.addEventListener("focus", () => { if (input.value.trim()) suggest(); });
+  input.setAttribute("aria-expanded", "false");
+  input.addEventListener("input", () => {
+    clearTimeout(timer);
+    form.classList.add("search-active");
+    timer = setTimeout(suggest, 160);
+  });
+  input.addEventListener("focus", () => {
+    form.classList.add("search-active");
+    if (input.value.trim()) suggest();
+  });
+  input.addEventListener("keydown", e => { if (e.key === "Escape") hide(); });
   sug.addEventListener("click", e => go(e.target.closest(".gs-item")));
   form.addEventListener("submit", async e => {
     e.preventDefault();
@@ -505,6 +560,7 @@ function bindSearch(form, input, sug, onDone) {
   });
   document.addEventListener("click", e => { if (!form.contains(e.target)) hide(); });
 }
+
 function openSearch() {
   document.getElementById("gsov").hidden = false;
   setTimeout(() => document.getElementById("gInput2").focus(), 40);
@@ -553,6 +609,7 @@ function showCelebration(list) {
   $c("celeModal").hidden = false;
   setTimeout(() => confetti(window.innerWidth / 2, window.innerHeight / 3, 80), 250);
   setTimeout(() => confetti(window.innerWidth / 3, window.innerHeight / 2, 40), 650);
+  setTimeout(() => { const modal=$c("celeModal"); if(modal && !modal.hidden) modal.hidden=true; }, 9000);
 }
 document.getElementById("celeClose").addEventListener("click", () => { document.getElementById("celeModal").hidden = true; });
 document.getElementById("celeClaim").addEventListener("click", async () => {
@@ -566,195 +623,59 @@ document.getElementById("celeClaim").addEventListener("click", async () => {
 });
 
 
-// ---- live community activity ----
+// ---- live community activity + measured traction alerts ----
 (function activityNotifications(){
   const btn=document.getElementById('noticeBtn'), panel=document.getElementById('noticePanel');
   if(!btn || !panel) return;
-  const list=document.getElementById('noticeList'), badge=document.getElementById('noticeCount');
-  let newest=0, unread=0, busy=false;
+  const list=document.getElementById('noticeList'), traction=document.getElementById('tractionList'), badge=document.getElementById('noticeCount');
+  let newestActivity=0, newestTraction=0, unread=0, busy=false, mode='activity';
   const fmtAgo=ts=>{const s=Math.max(0,Math.floor(Date.now()/1000-ts));return s<60?s+'s ago':s<3600?Math.floor(s/60)+'m ago':Math.floor(s/3600)+'h ago'};
-  async function refresh(){if(busy)return;busy=true;try{
-    const r=await fetch('/api/activity',{cache:'no-store'}); if(!r.ok) return; const rows=await r.json();
+  const paintBadge=()=>{badge.textContent=unread>99?'99+':String(unread);badge.hidden=!unread;};
+  async function refreshActivity(){
+    const r=await fetch('/api/activity',{cache:'no-store'}); if(!r.ok)return; const rows=await r.json();
     if(!Array.isArray(rows))return;
-    const fresh=rows.filter(x=>Number(x.id)>newest);
-    if(newest && fresh.length) unread=Math.min(99,unread+fresh.length);
-    newest=Math.max(newest,...rows.map(x=>Number(x.id)||0));
-    badge.textContent=unread>99?'99+':String(unread); badge.hidden=!unread;
-    list.innerHTML=rows.length?rows.map(x=>`<div class="notice-item"><span class="notice-dot ${x.side==='buy'?'buy':'sell'}"></span><div><b>${esc(x.username)}</b> ${x.side==='buy'?'bought':'sold'} <b>${esc(x.symbol||'TOKEN')}</b><small>${Number(x.sol||0).toFixed(4)} SOL · ${fmtAgo(x.ts)}</small></div></div>`).join(''):'<div class="notice-empty">No trades yet. Be the first!</div>';
-  }catch(e){}finally{busy=false}}
-  btn.addEventListener('click',()=>{panel.hidden=!panel.hidden;if(!panel.hidden){unread=0;badge.hidden=true;}});
-  document.getElementById('noticeRead').addEventListener('click',()=>{unread=0;badge.hidden=true;});
+    const fresh=rows.filter(x=>Number(x.id)>newestActivity);
+    if(newestActivity && fresh.length) unread=Math.min(99,unread+fresh.length);
+    newestActivity=Math.max(newestActivity,...rows.map(x=>Number(x.id)||0));
+    list.innerHTML=rows.length?rows.map(x=>`<div class="notice-item"><span class="notice-dot ${x.side==='buy'?'buy':'sell'}"></span><div><b>${esc(x.username)}</b> ${x.side==='buy'?'bought':'sold'} <b>${esc(x.symbol||'TOKEN')}</b><small>${Number(x.sol||0).toFixed(4)} demo SOL · ${fmtAgo(x.ts)}</small></div></div>`).join(''):'<div class="notice-empty">No trades yet. Be the first!</div>';
+    paintBadge();
+  }
+  async function refreshTraction(){
+    const r=await fetch('/api/traction-alerts',{cache:'no-store'}); if(!r.ok)return; const d=await r.json(); const rows=d.alerts||[];
+    const fresh=rows.filter(x=>Number(x.id)>newestTraction);
+    if(newestTraction && fresh.length){ unread=Math.min(99,unread+fresh.length); fresh.slice(0,2).forEach(x=>toast('⚡ '+x.symbol+' is gaining traction')); }
+    newestTraction=Math.max(newestTraction,...rows.map(x=>Number(x.id)||0));
+    traction.innerHTML=rows.length?rows.map(x=>`<a class="traction-item" href="/token/${encodeURIComponent(x.ca)}"><span class="traction-pulse">↗</span><span class="traction-copy"><b>${esc(x.symbol||'TOKEN')} <small>· ${x.score}/100</small></b><span>${esc(x.reason)}</span><small>${fmtAgo(x.ts)}</small></span><span class="traction-arrow">›</span></a>`).join(''):'<div class="notice-empty">Watching for tokens gaining traction…</div>';
+    paintBadge();
+  }
+  function setMode(next){mode=next;document.querySelectorAll('[data-notice-tab]').forEach(b=>b.classList.toggle('on',b.dataset.noticeTab===mode));list.hidden=mode!=='activity';traction.hidden=mode!=='traction';}
+  btn.addEventListener('click',()=>{panel.hidden=!panel.hidden;if(!panel.hidden){unread=0;paintBadge();refreshActivity();refreshTraction();}});
+  document.getElementById('noticeRead').addEventListener('click',()=>{unread=0;paintBadge();});
+  document.querySelectorAll('[data-notice-tab]').forEach(b=>b.addEventListener('click',()=>setMode(b.dataset.noticeTab)));
   document.addEventListener('click',e=>{if(!e.target.closest('.notice-wrap'))panel.hidden=true;});
-  refresh(); setInterval(refresh,12000);
+  async function refresh(){if(busy)return;busy=true;try{await Promise.all([refreshActivity(),refreshTraction()]);}catch(e){}finally{busy=false;}}
+  refresh(); setInterval(refresh,30000);
 })();
 
-// A shareable PNG receipt for completed sells. Preview first; the user chooses whether to save it.
-let pnlPreviewUrl = "";
-let pnlDownloadName = "sol-demo-trade-receipt.png";
-
-function ensurePnlModal() {
-  let modal = document.getElementById("pnlModal");
-  if (modal) return modal;
-  modal = document.createElement("div");
-  modal.id = "pnlModal";
-  modal.className = "pnl-modal-layer";
-  modal.hidden = true;
-  modal.setAttribute("role", "dialog");
-  modal.setAttribute("aria-modal", "true");
-  modal.setAttribute("aria-labelledby", "pnlModalTitle");
-  modal.innerHTML = `
-    <section class="pnl-dialog">
-      <header class="pnl-dialog-head">
-        <div><span class="pnl-eyebrow">TRADE COMPLETE</span><h2 id="pnlModalTitle">Your P&amp;L card is ready</h2><p>Preview it first. Download only when you're happy with it.</p></div>
-        <button class="pnl-close" type="button" aria-label="Close preview">×</button>
-      </header>
-      <div class="pnl-preview-frame"><img class="pnl-preview-img" alt="Preview of your simulated trade P&amp;L card"></div>
-      <footer class="pnl-dialog-foot"><span class="pnl-disclaimer">SIMULATED TRADE · NO REAL FUNDS</span><div class="pnl-actions"><button type="button" class="pnl-cancel">Close</button><button type="button" class="pnl-save">↓ Download PNG</button></div></footer>
-    </section>`;
-  document.body.appendChild(modal);
-  const close = () => {
-    modal.hidden = true;
-    document.body.classList.remove("pnl-open");
-  };
-  modal.querySelector(".pnl-close").addEventListener("click", close);
-  modal.querySelector(".pnl-cancel").addEventListener("click", close);
-  modal.addEventListener("click", e => { if (e.target === modal) close(); });
-  modal.querySelector(".pnl-save").addEventListener("click", () => {
-    if (!pnlPreviewUrl) return;
-    const a = document.createElement("a");
-    a.href = pnlPreviewUrl;
-    a.download = pnlDownloadName;
-    document.body.appendChild(a);
-    a.click();
-    a.remove();
-    if (typeof toast === "function") toast("P&L card downloaded");
+// Stage 19: installable mobile web app (no APK or store dependency).
+(() => {
+  const mobile = /Android|iPhone|iPad|iPod/i.test(navigator.userAgent) || (navigator.maxTouchPoints > 1 && /Mac/i.test(navigator.platform));
+  const standalone = window.matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
+  const btn = document.getElementById('appInstall');
+  if ('serviceWorker' in navigator) window.addEventListener('load', () => navigator.serviceWorker.register('/sw.js').catch(() => {}));
+  if (!mobile || standalone || !btn) return;
+  let promptEvent = null;
+  const show = () => { btn.hidden = false; };
+  window.addEventListener('beforeinstallprompt', e => { e.preventDefault(); promptEvent = e; show(); });
+  // iOS Safari has no beforeinstallprompt event; show the manual install path.
+  if (/iPhone|iPad|iPod/i.test(navigator.userAgent)) show();
+  btn.addEventListener('click', async () => {
+    if (promptEvent) {
+      promptEvent.prompt();
+      try { await promptEvent.userChoice; } catch (_) {}
+      promptEvent = null; btn.hidden = true;
+    } else if (/iPhone|iPad|iPod/i.test(navigator.userAgent)) {
+      toast('To install: tap Share, then “Add to Home Screen”.');
+    }
   });
-  document.addEventListener("keydown", e => {
-    if (e.key === "Escape" && !modal.hidden) close();
-  });
-  return modal;
-}
-
-function drawPnlCard(trade) {
-  const canvas = document.createElement("canvas");
-  canvas.width = 1600;
-  canvas.height = 900;
-  const ctx = canvas.getContext("2d");
-  if (!ctx) throw new Error("Canvas is unavailable");
-
-  const pnlSol = Number(trade.pnl_sol || 0);
-  const roi = Number(trade.pnl_pct || 0);
-  const positive = pnlSol >= 0;
-  const accent = positive ? "#42ed9a" : "#ff7189";
-  const solPrice = Number(trade.sol_price || window.SOL_PRICE || 0);
-  const pnlUsd = pnlSol * solPrice;
-  const exitSol = Number(trade.sol || 0);
-  const exitUsd = Number(trade.usd || (exitSol * solPrice));
-  const token = String(trade.symbol || "TOKEN").toUpperCase().slice(0, 18);
-  const sold = Number(trade.tokens || 0);
-  const date = new Date((Number(trade.ts) || Date.now() / 1000) * 1000);
-  const dateText = date.toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
-  const usd = n => (n < 0 ? "-" : "") + "$" + Math.abs(Number(n || 0)).toLocaleString("en-US", { maximumFractionDigits: 2 });
-  const compactTokens = sold.toLocaleString("en-US", { maximumFractionDigits: 3 });
-
-  function rounded(x, y, w, h, r, fill, stroke) {
-    ctx.beginPath();
-    ctx.moveTo(x + r, y); ctx.lineTo(x + w - r, y); ctx.quadraticCurveTo(x + w, y, x + w, y + r);
-    ctx.lineTo(x + w, y + h - r); ctx.quadraticCurveTo(x + w, y + h, x + w - r, y + h);
-    ctx.lineTo(x + r, y + h); ctx.quadraticCurveTo(x, y + h, x, y + h - r);
-    ctx.lineTo(x, y + r); ctx.quadraticCurveTo(x, y, x + r, y); ctx.closePath();
-    if (fill) { ctx.fillStyle = fill; ctx.fill(); }
-    if (stroke) { ctx.strokeStyle = stroke; ctx.lineWidth = 2; ctx.stroke(); }
-  }
-  function textFit(text, x, y, maxWidth, size, weight, color, family) {
-    let fontSize = size;
-    ctx.textAlign = "left";
-    do { ctx.font = `${weight} ${fontSize}px ${family || "Arial, sans-serif"}`; fontSize -= 2; }
-    while (ctx.measureText(String(text)).width > maxWidth && fontSize > 18);
-    ctx.fillStyle = color;
-    ctx.fillText(String(text), x, y);
-  }
-  function label(text, x, y) {
-    ctx.font = "800 19px Arial, sans-serif";
-    ctx.fillStyle = "#8492a4";
-    ctx.fillText(text.toUpperCase(), x, y);
-  }
-
-  // Background, soft light and decorative grid.
-  const bg = ctx.createLinearGradient(0, 0, 1600, 900);
-  bg.addColorStop(0, "#111b25"); bg.addColorStop(.52, "#0b1119"); bg.addColorStop(1, "#080d13");
-  ctx.fillStyle = bg; ctx.fillRect(0, 0, 1600, 900);
-  const glow = ctx.createRadialGradient(1340, 100, 20, 1340, 100, 600);
-  glow.addColorStop(0, positive ? "#42ed9a2b" : "#ff71892b"); glow.addColorStop(1, "#42ed9a00");
-  ctx.fillStyle = glow; ctx.fillRect(700, 0, 900, 600);
-  ctx.strokeStyle = "#ffffff08"; ctx.lineWidth = 1;
-  for (let x = 0; x <= 1600; x += 80) { ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, 900); ctx.stroke(); }
-  for (let y = 0; y <= 900; y += 80) { ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(1600, y); ctx.stroke(); }
-  ctx.fillStyle = accent; ctx.fillRect(0, 0, 1600, 10);
-  ctx.fillStyle = accent; ctx.fillRect(76, 70, 8, 72);
-
-  // Brand and receipt status.
-  ctx.textAlign = "left";
-  ctx.font = "900 39px Arial, sans-serif"; ctx.fillStyle = "#f5f8fb"; ctx.fillText("SOL DEMO", 108, 104);
-  ctx.font = "700 17px Arial, sans-serif"; ctx.fillStyle = "#91a0b1"; ctx.fillText("TERMINAL  /  PERFORMANCE RECEIPT", 108, 137);
-  rounded(1270, 76, 250, 54, 27, positive ? "#123225" : "#391b25", positive ? "#42ed9a66" : "#ff718966");
-  ctx.font = "900 17px Arial, sans-serif"; ctx.fillStyle = accent; ctx.textAlign = "center";
-  ctx.fillText(positive ? "PROFITABLE EXIT" : "LOSS REALIZED", 1395, 110);
-  ctx.textAlign = "left";
-
-  // Main result panel.
-  rounded(76, 190, 900, 570, 30, "#111923e8", "#ffffff16");
-  label("Closed position", 120, 250);
-  textFit("$" + token, 120, 328, 790, 72, 900, "#f4f7fb");
-  ctx.font = "800 19px Arial, sans-serif"; ctx.fillStyle = "#8f9daf"; ctx.fillText("REALIZED P&L", 122, 397);
-  textFit((positive ? "+" : "") + pnlSol.toFixed(5) + " SOL", 118, 505, 820, 106, 900, accent);
-  rounded(120, 545, 290, 68, 18, positive ? "#123326" : "#3b1c26", positive ? "#42ed9a55" : "#ff718955");
-  ctx.font = "900 29px Arial, sans-serif"; ctx.fillStyle = accent; ctx.fillText((roi >= 0 ? "+" : "") + roi.toFixed(2) + "% ROI", 146, 588);
-  ctx.font = "700 20px Arial, sans-serif"; ctx.fillStyle = "#8f9daf"; ctx.fillText("Estimated USD result", 122, 670);
-  ctx.font = "900 39px Arial, sans-serif"; ctx.fillStyle = "#f2f6f9"; ctx.fillText(usd(pnlUsd), 122, 720);
-
-  // Detail panel.
-  rounded(1010, 190, 510, 570, 30, "#101720e8", "#ffffff16");
-  label("Trade details", 1054, 250);
-  const details = [
-    ["Tokens sold", compactTokens],
-    ["Exit value", exitSol.toFixed(5) + " SOL"],
-    ["Exit value (USD)", usd(exitUsd)],
-    ["Exit price", trade.price_usd ? usd(trade.price_usd) : "—"],
-    ["Entry market cap", trade.entry_mcap ? usd(trade.entry_mcap) : "—"],
-    ["Exit market cap", trade.mcap ? usd(trade.mcap) : "—"],
-  ];
-  let y = 318;
-  details.forEach((row, index) => {
-    if (index) { ctx.strokeStyle = "#ffffff14"; ctx.beginPath(); ctx.moveTo(1054, y - 25); ctx.lineTo(1476, y - 25); ctx.stroke(); }
-    ctx.font = "700 17px Arial, sans-serif"; ctx.fillStyle = "#8391a2"; ctx.fillText(row[0], 1054, y);
-    textFit(row[1], 1054, y + 34, 420, 24, 800, "#edf2f6");
-    y += 73;
-  });
-
-  // Footer.
-  ctx.strokeStyle = "#ffffff20"; ctx.beginPath(); ctx.moveTo(76, 802); ctx.lineTo(1520, 802); ctx.stroke();
-  ctx.font = "700 17px Arial, sans-serif"; ctx.fillStyle = "#8190a1";
-  ctx.fillText(dateText + (trade.username ? "  ·  " + String(trade.username).slice(0, 20) : ""), 78, 844);
-  ctx.textAlign = "right"; ctx.fillStyle = "#657486";
-  ctx.fillText("PAPER TRADING ONLY  ·  NO REAL FUNDS OR TRANSACTIONS", 1520, 844);
-  ctx.textAlign = "left";
-  return canvas.toDataURL("image/png");
-}
-
-window.downloadPnlCard = function(trade) {
-  const modal = ensurePnlModal();
-  try {
-    pnlPreviewUrl = drawPnlCard(trade || {});
-    const symbol = String((trade && trade.symbol) || "trade").replace(/[^a-z0-9_-]/gi, "_");
-    const stamp = Math.floor(Number((trade && trade.ts) || Date.now() / 1000));
-    pnlDownloadName = `sol-demo-${symbol}-${stamp}-pnl.png`;
-    modal.querySelector(".pnl-preview-img").src = pnlPreviewUrl;
-    modal.hidden = false;
-    document.body.classList.add("pnl-open");
-    modal.querySelector(".pnl-save").focus({ preventScroll: true });
-  } catch (err) {
-    console.error("Could not render PNL card", err);
-    if (typeof toast === "function") toast("Couldn't create the P&L preview");
-  }
-};
+})();

@@ -27,13 +27,14 @@
     <div class="tk-price">
       <div class="px" id="tkMc">–</div>
       <div class="px2"><span id="tkPrice">–</span><span id="tkChg"></span></div>
+      <div class="quote-source" id="quoteSource">LIVE · DEXSCREENER</div>
     </div>
   </div>
   <div class="err" id="tkErr"></div>
 
   <div class="tk-snapshot" aria-label="Live token metrics">
     <div class="tk-snap"><span>Market cap</span><b id="snapMc">–</b></div>
-    <div class="tk-snap"><span>Liquidity</span><b id="snapLiq">–</b></div>
+    <div class="tk-snap"><span>Liquidity</span><b id="snapLiq">–</b><small id="snapLiqSource">LIVE POOL</small></div>
     <div class="tk-snap"><span>24h volume</span><b id="snapVol">–</b></div>
     <div class="tk-snap"><span>24h change</span><b id="snapChg">–</b></div>
   </div>
@@ -41,15 +42,15 @@
   <div class="tk-grid">
     <section class="tk-left">
       <div class="chartbox">
-        <iframe id="chart" title="Price chart" allow="clipboard-write"></iframe>
+        <iframe id="chart" title="Live market-cap candlestick chart" loading="eager" allow="clipboard-write"></iframe>
         <div class="pro" id="proChart" hidden></div>
         <div class="pro-note" id="proNote" hidden></div>
         <div class="trade-stage" id="tradeStage" aria-live="polite" aria-atomic="true"></div>
         <a class="lwc-credit" id="lwcCredit" href="https://www.tradingview.com/" target="_blank" rel="noopener noreferrer" hidden>Charts by TradingView</a>
       </div>
       <div class="ctf" id="ctf">
-        <span class="cmode" id="cmode"><button data-m="live">Live</button><button data-m="pro" class="on">Pro</button></span>
-        <button data-i="1S">1s</button><button data-i="1" class="on">1m</button><button data-i="5">5m</button>
+        <span class="cmode" id="cmode"><button data-m="live" class="on">Live MC</button><button data-m="pro">Pro price candles</button></span>
+        <button data-i="1" class="on">1m</button><button data-i="5">5m</button>
         <button data-i="15">15m</button><button data-i="60">1h</button><button data-i="240">4h</button>
       </div>
 
@@ -63,9 +64,18 @@
         <div class="pos-hold"><span id="posTok">–</span><span class="mult" id="posMult">–</span></div>
         <div class="pos-track"><div id="posTrack"></div><i></i></div>
         <div class="pos-grid">
-          <div><span>Bought at</span><b id="posEntry">–</b></div>
-          <div><span>Now</span><b id="posNow">–</b></div>
+          <div><span>Entry MC</span><b id="posEntry">–</b></div>
+          <div><span>Current MC</span><b id="posNow">–</b></div>
           <div><span>Invested</span><b id="posInv">–</b></div>
+        </div>
+        <div class="risk-panel" id="riskPanel">
+          <div class="risk-title"><b>Exit protection</b><small>Paper position · auto-checks while you're online</small></div>
+          <div class="risk-fields">
+            <label>Stop loss <span>%</span><input id="slPct" type="number" inputmode="decimal" min="0.5" max="99" step="0.1" placeholder="e.g. 15"></label>
+            <label>Take profit <span>%</span><input id="tpPct" type="number" inputmode="decimal" min="0.5" max="10000" step="0.1" placeholder="e.g. 50"></label>
+          </div>
+          <div class="risk-actions"><button class="risk-save" id="riskSave" type="button">Save levels</button><button class="risk-clear" id="riskClear" type="button">Clear</button></div>
+          <div class="risk-summary" id="riskSummary">No exit levels set</div>
         </div>
       </div>
 
@@ -90,7 +100,7 @@
           <div class="press-bot"><span class="up" id="pBuyTxt">–</span><span class="dn" id="pSellTxt">–</span></div>
         </div>
         <div class="miles">
-          <div class="mile"><span>All-time high</span><b id="mAth">–</b><small id="mAthSub"></small></div>
+          <div class="mile"><span>Indexed pool ATH price</span><b id="mAth">–</b><small id="mAthSub"></small></div>
           <div class="mile">
             <div class="press-top"><span>Graduation progress</span><b class="inl" id="mGradPct">–</b></div>
             <div class="grad"><div id="mGradBar" style="width:0"></div></div>
@@ -160,4 +170,4 @@
 </div>
 <div class="sheet-bg" id="sheetBg"></div>
 {% endblock %}
-{% block scripts %}<script src="{{ url_for('static', filename='js/token.js', v=14) }}"></script>{% endblock %}
+{% block scripts %}<script src="{{ url_for('static', filename='js/token.js', v=22) }}"></script>{% endblock %}

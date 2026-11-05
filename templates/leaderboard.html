@@ -5,11 +5,17 @@
   <div class="lb-reset">Resets in <b id="lbReset">--:--:--</b> (UTC midnight)</div>
 </div>
 <p class="lb-info" id="lbInfo"></p>
+<div class="tabs lb-mode-tabs" id="lbModeTabs">
+  <button data-mode="performance" class="on">Performance</button>
+  <button data-mode="community">Community</button>
+</div>
 <div class="tabs" id="lbTabs">
   <button data-tab="today" class="on">Today</button>
+  <button data-tab="week">7 days</button>
   <button data-tab="alltime">All-time</button>
-  <button data-tab="winners">Yesterday's winners</button>
+  <button data-tab="winners">Winners</button>
 </div>
+<div class="lb-prize-strip" id="lbPrizeStrip">🥇 0.80 · 🥈 0.50 · 🥉 0.35 · #4 0.20 · #5 0.15 demo SOL</div>
 <div class="trades" id="lbList"><div class="empty">Loading…</div></div>
 {% endblock %}
-{% block scripts %}<script src="{{ url_for('static', filename='js/leaderboard.js', v=14) }}"></script>{% endblock %}
+{% block scripts %}<script src="{{ url_for('static', filename='js/leaderboard.js', v=22) }}"></script>{% endblock %}

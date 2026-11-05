@@ -1,4 +1,6 @@
 import math
+import base64
+import binascii
 import os
 import re
 import secrets
@@ -8,7 +10,7 @@ import time
 from datetime import timedelta
 
 import requests
-from flask import Flask, jsonify, render_template, abort, request, session
+from flask import Flask, jsonify, render_template, abort, request, session, send_from_directory
 from werkzeug.security import check_password_hash, generate_password_hash
 
 try:
@@ -57,8 +59,22 @@ def dex_get(path):
     return r.json()
 
 
+def _number(value):
+    """Convert an upstream numeric field safely; missing/invalid values stay None."""
+    try:
+        n = float(value)
+        return n if math.isfinite(n) and n >= 0 else None
+    except (TypeError, ValueError):
+        return None
+
+
 def liq(p):
-    return (p.get("liquidity") or {}).get("usd") or 0
+    value = _number((p.get("liquidity") or {}).get("usd"))
+    return value if value and value > 0 else None
+
+
+def pair_volume(p, window="h24"):
+    return _number((p.get("volume") or {}).get(window)) or 0.0
 
 
 def _sp_cached():
@@ -70,59 +86,124 @@ def _sp_cached():
         return None
 
 
+def _pair_score(p):
+    """Prefer the deepest real pool, then real 24h activity; never score estimates."""
+    liquidity = liq(p)
+    return (
+        1 if liquidity is not None else 0,
+        liquidity or 0.0,
+        pair_volume(p),
+        _number(p.get("pairCreatedAt")) or 0.0,
+    )
+
+
+def gecko_pool_liquidity(pair):
+    """Fallback pool reserve from GeckoTerminal when DexScreener omits liquidity.
+
+    GeckoTerminal's public API is slower/cached, so this is only requested on a
+    missing DexScreener liquidity field and cached for 55 seconds.
+    """
+    if not pair:
+        return None
+    def fetch():
+        url = f"https://api.geckoterminal.com/api/v2/networks/solana/pools/{pair}"
+        r = requests.get(url, headers={"Accept": "application/json;version=20230203",
+                                      "User-Agent": "sol-demo/1.0"}, timeout=5)
+        r.raise_for_status()
+        attrs = (r.json().get("data") or {}).get("attributes") or {}
+        return _number(attrs.get("reserve_in_usd"))
+    try:
+        return cached("gecko-liq:" + pair, 55, fetch)
+    except Exception:
+        app.logger.debug("GeckoTerminal reserve fallback unavailable for %s", pair, exc_info=True)
+        return None
+
+
+def _pairs_for_token(ca):
+    """DexScreener's current token-pairs endpoint, scoped to Solana."""
+    data = dex_get(f"/token-pairs/v1/solana/{ca}")
+    if isinstance(data, dict):
+        data = data.get("pairs") or []
+    return [
+        p for p in (data or [])
+        if p.get("chainId") == "solana"
+        and (p.get("baseToken") or {}).get("address") == ca
+        and p.get("pairAddress")
+    ]
+
+
 def slim(p):
-    """Keep only the fields our frontend needs."""
-    liq_usd, liq_est = liq(p), False
-    if not liq_usd:
-        # DexScreener sends no liquidity for many brand-new / bonding-curve coins. Estimate it.
-        mc = p.get("marketCap") or p.get("fdv") or 0
-        dex = (p.get("dexId") or "").replace(".", "").replace("-", "").lower()
-        sp0 = _sp_cached() or 150.0
-        if mc and dex == "pumpfun":                       # pump.fun curve: reserves follow from the market cap
-            liq_usd, liq_est = 2 * math.sqrt((mc / sp0) * 32.19) * sp0, True
-        elif mc:
-            liq_usd, liq_est = mc * 0.08, True            # otherwise assume the pool is ~8% of the market cap
+    """Keep DexScreener's reported values; do not invent MC or liquidity."""
     tx = p.get("txns") or {}
     h6 = tx.get("h6") or {}
     info = p.get("info") or {}
+    base = p.get("baseToken") or {}
+    price = _number(p.get("priceUsd"))
+    market_cap = _number(p.get("marketCap"))
+    fdv = _number(p.get("fdv"))
+    liquidity = liq(p)
     return {
-        "ca": p["baseToken"]["address"],
+        "ca": base.get("address"),
         "pair": p.get("pairAddress"),
-        "symbol": p["baseToken"].get("symbol", "?"),
-        "name": p["baseToken"].get("name", ""),
+        "pair_url": p.get("url"),
+        "symbol": base.get("symbol", "?"),
+        "name": base.get("name", ""),
         "image": info.get("imageUrl"),
-        "price": float(p["priceUsd"]) if p.get("priceUsd") else None,
-        "mcap": p.get("marketCap") or p.get("fdv"),
-        "fdv": p.get("fdv"),
-        "liq": liq_usd,
-        "liq_est": liq_est,
-        "vol6": (p.get("volume") or {}).get("h6") or 0,
-        "chg6": (p.get("priceChange") or {}).get("h6"),
-        "buys6": h6.get("buys", 0),
-        "sells6": h6.get("sells", 0),
+        "price": price if price and price > 0 else None,
+        "mcap": market_cap if market_cap and market_cap > 0 else None,
+        "fdv": fdv if fdv and fdv > 0 else None,
+        "liq": liquidity,
+        "liq_source": "DexScreener" if liquidity is not None else None,
+        "liq_est": False,
+        "vol6": pair_volume(p, "h6"),
+        "chg6": _number((p.get("priceChange") or {}).get("h6")),
+        "buys6": int(_number(h6.get("buys")) or 0),
+        "sells6": int(_number(h6.get("sells")) or 0),
         "chg": p.get("priceChange") or {},
         "vol": p.get("volume") or {},
-        "txns": {k: {"buys": (v or {}).get("buys", 0), "sells": (v or {}).get("sells", 0)}
+        "txns": {k: {"buys": int(_number((v or {}).get("buys")) or 0),
+                      "sells": int(_number((v or {}).get("sells")) or 0)}
                  for k, v in tx.items()},
-        "created": p.get("pairCreatedAt"),
+        "created": _number(p.get("pairCreatedAt")),
         "dex": p.get("dexId"),
         "websites": [w.get("url") for w in (info.get("websites") or []) if w.get("url")],
-        "socials": [{"type": s.get("type"), "url": s.get("url")}
+        "socials": [{"type": s.get("type") or s.get("platform"), "url": s.get("url")}
                     for s in (info.get("socials") or []) if s.get("url")],
     }
 
 
+_liq_fallback_inflight = set()
+_liq_fallback_lock = threading.Lock()
+
+
+def _load_gecko_liquidity(pair):
+    try:
+        gecko_pool_liquidity(pair)
+    finally:
+        with _liq_fallback_lock:
+            _liq_fallback_inflight.discard(pair)
+
+
 def get_token(ca):
-    """Best Solana pair (highest liquidity) for a token address, or None."""
-    data = dex_get(f"/latest/dex/tokens/{ca}")
-    pairs = [
-        p for p in (data.get("pairs") or [])
-        if p.get("chainId") == "solana" and p["baseToken"]["address"] == ca
-    ]
+    """Select the deepest Solana pool and return its freshest primary quote."""
+    pairs = _pairs_for_token(ca)
     if not pairs:
         return None
-    return slim(max(pairs, key=lambda p: (liq(p), p.get("marketCap") or p.get("fdv") or 0)))
-
+    token = slim(max(pairs, key=_pair_score))
+    # Keep the fast DexScreener response non-blocking. GeckoTerminal is only a
+    # reserve fallback when DexScreener omits liquidity; its result is cached.
+    if token.get("liq") is None and token.get("pair"):
+        key = "gecko-liq:" + token["pair"]
+        hit = _cache.get(key)
+        if hit and hit[1] is not None and hit[1] > 0:
+            token["liq"] = hit[1]
+            token["liq_source"] = "GeckoTerminal"
+        elif not hit:
+            with _liq_fallback_lock:
+                if token["pair"] not in _liq_fallback_inflight:
+                    _liq_fallback_inflight.add(token["pair"])
+                    threading.Thread(target=_load_gecko_liquidity, args=(token["pair"],), daemon=True).start()
+    return token
 
 def collect_candidates():
     addrs = []
@@ -136,17 +217,67 @@ def collect_candidates():
     return addrs[:30]  # DexScreener allows up to 30 addresses per request
 
 
+def scan_traction(tokens):
+    """Compare rolling DexScreener 5m snapshots and store measured traction alerts."""
+    now = int(time.time())
+    con = db()
+    try:
+        for t in tokens or []:
+            ca = t.get("ca")
+            if not ca or not CA_RE.match(ca):
+                continue
+            vol5 = _number((t.get("vol") or {}).get("m5")) or 0.0
+            tx5 = (t.get("txns") or {}).get("m5") or {}
+            buys5 = int(_number(tx5.get("buys")) or 0)
+            sells5 = int(_number(tx5.get("sells")) or 0)
+            previous = con.execute("SELECT * FROM traction_snapshots WHERE ca=?", (ca,)).fetchone()
+            alerted_at = int(previous["alerted_at"] or 0) if previous else 0
+            if previous and now - int(previous["ts"] or 0) <= 300:
+                old_vol = float(previous["vol5"] or 0)
+                old_buys = int(previous["buys5"] or 0)
+                growth = ((vol5 - old_vol) / max(old_vol, 25.0)) if vol5 > old_vol else 0.0
+                buy_growth = buys5 - old_buys
+                ratio = buys5 / max(sells5, 1)
+                # Require both growing activity and meaningful current participation.
+                qualifies = (vol5 >= 150 and buys5 >= 8 and buy_growth >= 3
+                             and growth >= 0.55 and ratio >= 1.25)
+                if qualifies and now - alerted_at >= 900:
+                    score = min(99, max(50, int(50 + growth * 28 + min(buy_growth, 20))))
+                    reason = "%d%% 5m volume growth · %d buys / %d sells" % (round(growth * 100), buys5, sells5)
+                    con.execute("INSERT INTO traction_alerts(ca,symbol,image,score,reason,ts) VALUES(?,?,?,?,?,?)",
+                                (ca, t.get("symbol") or "TOKEN", t.get("image"), score, reason, now))
+                    alerted_at = now
+            if previous:
+                con.execute("""UPDATE traction_snapshots SET symbol=?,name=?,image=?,vol5=?,buys5=?,
+                              sells5=?,mcap=?,ts=?,alerted_at=? WHERE ca=?""",
+                            (t.get("symbol"), t.get("name"), t.get("image"), vol5, buys5, sells5,
+                             t.get("mcap"), now, alerted_at, ca))
+            else:
+                con.execute("""INSERT INTO traction_snapshots(ca,symbol,name,image,vol5,buys5,sells5,mcap,ts,alerted_at)
+                              VALUES(?,?,?,?,?,?,?,?,?,?)""",
+                            (ca, t.get("symbol"), t.get("name"), t.get("image"), vol5, buys5,
+                             sells5, t.get("mcap"), now, 0))
+        con.execute("DELETE FROM traction_alerts WHERE ts<?", (now - 7 * 86400,))
+    except Exception:
+        app.logger.exception("Traction snapshot update failed")
+    finally:
+        con.close()
+
+
 def build_trending():
     addrs = collect_candidates()
     if not addrs:
         return []
-    data = dex_get("/latest/dex/tokens/" + ",".join(addrs))
+    data = dex_get("/tokens/v1/solana/" + ",".join(addrs))
+    pairs = data.get("pairs") or [] if isinstance(data, dict) else (data or [])
     best = {}
-    for p in data.get("pairs") or []:
+    for p in pairs:
         if p.get("chainId") != "solana":
             continue
-        ca = p["baseToken"]["address"]
-        if ca not in best or liq(p) > liq(best[ca]):
+        ca = (p.get("baseToken") or {}).get("address")
+        if not ca:
+            continue
+        if ca not in best or _pair_score(p) > _pair_score(best[ca]):
             best[ca] = p
     tokens = [slim(p) for p in best.values()]
     tokens = [t for t in tokens if t["vol6"] > 0]
@@ -170,24 +301,46 @@ def api_sol():
 
 @app.route("/api/trending")
 def api_trending():
-    return jsonify(cached("trending", 60, build_trending))
+    tokens = cached("trending", 45, build_trending)
+    scan_traction(tokens)
+    return jsonify(tokens)
+
+
+@app.get("/api/traction-alerts")
+def api_traction_alerts():
+    # The same cached discovery scan powers cards and alerts; this avoids an API call per user.
+    tokens = cached("trending", 45, build_trending)
+    scan_traction(tokens)
+    con = db()
+    try:
+        rows = con.execute("SELECT id,ca,symbol,image,score,reason,ts FROM traction_alerts "
+                           "WHERE ts>? ORDER BY id DESC LIMIT 20", (int(time.time()) - 86400,)).fetchall()
+    finally:
+        con.close()
+    return jsonify(alerts=[dict(r) for r in rows])
 
 
 @app.route("/api/token/<ca>")
 def api_token(ca):
     if not CA_RE.match(ca):
         return jsonify({"error": "Invalid contract address"}), 400
-    t = cached("tok:" + ca, 1.5, lambda: get_token(ca))
+    t = cached("tok:" + ca, 2.2, lambda: get_token(ca))
     if not t:
         return jsonify({"error": "Token not found on Solana"}), 404
     t = dict(t)
     t["ts"] = _cache["tok:" + ca][0] if ("tok:" + ca) in _cache else time.time()
-    t["max_buy_usd"] = (t.get("liq") or 0) * MAX_BUY_LIQ_PCT
+    quote_age = max(0.0, time.time() - t["ts"])
+    t["quote_age_ms"] = int(quote_age * 1000)
+    t["quote_stale"] = quote_age > 12
+    t["data_source"] = "DexScreener"
+    t["max_buy_usd"] = (t["liq"] * MAX_BUY_LIQ_PCT) if t.get("liq") else None
     try:
         add_extras(t, ca)
     except Exception:
-        pass
-    return jsonify(t)
+        app.logger.exception("Could not add token history for %s", ca)
+    response = jsonify(t)
+    response.headers["Cache-Control"] = "no-store, max-age=0"
+    return response
 
 
 # ---------- Database & accounts ----------
@@ -260,7 +413,8 @@ def init_db():
             con.execute("""CREATE TABLE IF NOT EXISTS positions(
                 user_id BIGINT NOT NULL, ca TEXT NOT NULL, symbol TEXT, name TEXT, image TEXT,
                 tokens DOUBLE PRECISION NOT NULL, cost_sol DOUBLE PRECISION NOT NULL,
-                cost_usd DOUBLE PRECISION NOT NULL DEFAULT 0, PRIMARY KEY(user_id, ca))""")
+                cost_usd DOUBLE PRECISION NOT NULL DEFAULT 0, sl_pct DOUBLE PRECISION, tp_pct DOUBLE PRECISION,
+                PRIMARY KEY(user_id, ca))""")
             con.execute("""CREATE TABLE IF NOT EXISTS trades(
                 id BIGSERIAL PRIMARY KEY, user_id BIGINT NOT NULL, ca TEXT NOT NULL, symbol TEXT, image TEXT,
                 side TEXT NOT NULL, tokens DOUBLE PRECISION NOT NULL, price_usd DOUBLE PRECISION NOT NULL,
@@ -274,6 +428,43 @@ def init_db():
                 sol DOUBLE PRECISION NOT NULL, profit_sol DOUBLE PRECISION NOT NULL,
                 claimed INTEGER NOT NULL DEFAULT 1, seen INTEGER NOT NULL DEFAULT 1)""")
             con.execute("CREATE TABLE IF NOT EXISTS token_ath(ca TEXT PRIMARY KEY, price DOUBLE PRECISION NOT NULL, ts BIGINT NOT NULL)")
+            # New verified-history cache: old token_ath values came from a single incomplete candle page.
+            con.execute("CREATE TABLE IF NOT EXISTS token_ath_v2(ca TEXT PRIMARY KEY, price DOUBLE PRECISION NOT NULL, ts BIGINT NOT NULL, pair_address TEXT)")
+            con.execute("CREATE TABLE IF NOT EXISTS account_resets(id BIGSERIAL PRIMARY KEY, user_id BIGINT NOT NULL, ts BIGINT NOT NULL)")
+            con.execute("CREATE INDEX IF NOT EXISTS idx_account_resets_user_ts ON account_resets(user_id, ts)")
+            con.execute("ALTER TABLE positions ADD COLUMN IF NOT EXISTS cost_usd DOUBLE PRECISION NOT NULL DEFAULT 0")
+            con.execute("ALTER TABLE trades ADD COLUMN IF NOT EXISTS mcap DOUBLE PRECISION")
+            con.execute("ALTER TABLE trades ADD COLUMN IF NOT EXISTS entry_mcap DOUBLE PRECISION")
+            con.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS auto_claim INTEGER NOT NULL DEFAULT 1")
+            con.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS start_sol DOUBLE PRECISION NOT NULL DEFAULT 1.0")
+            con.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS last_reset BIGINT NOT NULL DEFAULT 0")
+            con.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS last_seen BIGINT NOT NULL DEFAULT 0")
+            con.execute("ALTER TABLE rewards ADD COLUMN IF NOT EXISTS claimed INTEGER NOT NULL DEFAULT 1")
+            con.execute("ALTER TABLE rewards ADD COLUMN IF NOT EXISTS seen INTEGER NOT NULL DEFAULT 1")
+            con.execute("ALTER TABLE positions ADD COLUMN IF NOT EXISTS sl_pct DOUBLE PRECISION")
+            con.execute("ALTER TABLE positions ADD COLUMN IF NOT EXISTS tp_pct DOUBLE PRECISION")
+            con.execute("ALTER TABLE trades ADD COLUMN IF NOT EXISTS exit_reason TEXT")
+            con.execute("ALTER TABLE trades ADD COLUMN IF NOT EXISTS entry_price_usd DOUBLE PRECISION")
+            con.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS display_name TEXT")
+            con.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS bio TEXT")
+            con.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS avatar TEXT")
+            con.execute("""CREATE TABLE IF NOT EXISTS traction_snapshots(
+                ca TEXT PRIMARY KEY, symbol TEXT, name TEXT, image TEXT,
+                vol5 DOUBLE PRECISION NOT NULL DEFAULT 0, buys5 BIGINT NOT NULL DEFAULT 0,
+                sells5 BIGINT NOT NULL DEFAULT 0, mcap DOUBLE PRECISION, ts BIGINT NOT NULL,
+                alerted_at BIGINT NOT NULL DEFAULT 0)""")
+            con.execute("""CREATE TABLE IF NOT EXISTS traction_alerts(
+                id BIGSERIAL PRIMARY KEY, ca TEXT NOT NULL, symbol TEXT, image TEXT,
+                score INTEGER NOT NULL DEFAULT 0, reason TEXT NOT NULL, ts BIGINT NOT NULL)""")
+            con.execute("CREATE INDEX IF NOT EXISTS idx_traction_alerts_ts ON traction_alerts(ts)")
+            con.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS active_seconds BIGINT NOT NULL DEFAULT 0")
+            con.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS streak_days INTEGER NOT NULL DEFAULT 0")
+            con.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS last_active_day TEXT")
+            con.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS last_active_ping BIGINT NOT NULL DEFAULT 0")
+            con.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS profile_theme TEXT NOT NULL DEFAULT 'theme_slate'")
+            con.execute("CREATE TABLE IF NOT EXISTS achievement_unlocks(user_id BIGINT NOT NULL, achievement TEXT NOT NULL, unlocked_at BIGINT NOT NULL, PRIMARY KEY(user_id,achievement))")
+            con.execute("CREATE TABLE IF NOT EXISTS community_tasks(user_id BIGINT NOT NULL, task TEXT NOT NULL, completed_at BIGINT NOT NULL, PRIMARY KEY(user_id,task))")
+            con.execute("CREATE INDEX IF NOT EXISTS idx_achievement_user ON achievement_unlocks(user_id)")
         finally:
             con.close()
         return
@@ -291,14 +482,14 @@ def init_db():
     CREATE TABLE IF NOT EXISTS positions(
         user_id INTEGER NOT NULL, ca TEXT NOT NULL,
         symbol TEXT, name TEXT, image TEXT,
-        tokens REAL NOT NULL, cost_sol REAL NOT NULL,
+        tokens REAL NOT NULL, cost_sol REAL NOT NULL, sl_pct REAL, tp_pct REAL,
         PRIMARY KEY(user_id, ca));
     CREATE TABLE IF NOT EXISTS trades(
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         user_id INTEGER NOT NULL, ca TEXT NOT NULL, symbol TEXT, image TEXT,
         side TEXT NOT NULL, tokens REAL NOT NULL, price_usd REAL NOT NULL,
         sol REAL NOT NULL, sol_price REAL NOT NULL,
-        pnl_sol REAL, pnl_pct REAL, ts INTEGER NOT NULL);
+        pnl_sol REAL, pnl_pct REAL, ts INTEGER NOT NULL, exit_reason TEXT, entry_price_usd REAL);
     CREATE INDEX IF NOT EXISTS idx_trades_user ON trades(user_id, ts);
     CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value TEXT);
     CREATE TABLE IF NOT EXISTS rewards(
@@ -306,6 +497,19 @@ def init_db():
         day TEXT NOT NULL, user_id INTEGER NOT NULL, place INTEGER NOT NULL,
         sol REAL NOT NULL, profit_sol REAL NOT NULL);
     CREATE TABLE IF NOT EXISTS token_ath(ca TEXT PRIMARY KEY, price REAL NOT NULL, ts INTEGER NOT NULL);
+    CREATE TABLE IF NOT EXISTS token_ath_v2(ca TEXT PRIMARY KEY, price REAL NOT NULL, ts INTEGER NOT NULL, pair_address TEXT);
+    CREATE TABLE IF NOT EXISTS account_resets(
+        id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER NOT NULL, ts INTEGER NOT NULL);
+    CREATE INDEX IF NOT EXISTS idx_account_resets_user_ts ON account_resets(user_id, ts);
+    CREATE TABLE IF NOT EXISTS traction_snapshots(
+        ca TEXT PRIMARY KEY, symbol TEXT, name TEXT, image TEXT,
+        vol5 REAL NOT NULL DEFAULT 0, buys5 INTEGER NOT NULL DEFAULT 0,
+        sells5 INTEGER NOT NULL DEFAULT 0, mcap REAL, ts INTEGER NOT NULL,
+        alerted_at INTEGER NOT NULL DEFAULT 0);
+    CREATE TABLE IF NOT EXISTS traction_alerts(
+        id INTEGER PRIMARY KEY AUTOINCREMENT, ca TEXT NOT NULL, symbol TEXT, image TEXT,
+        score INTEGER NOT NULL DEFAULT 0, reason TEXT NOT NULL, ts INTEGER NOT NULL);
+    CREATE INDEX IF NOT EXISTS idx_traction_alerts_ts ON traction_alerts(ts);
     """)
     # add new columns to databases created by older stages
     for table, col, decl in (("positions", "cost_usd", "REAL NOT NULL DEFAULT 0"),
@@ -316,10 +520,25 @@ def init_db():
                              ("users", "last_reset", "INTEGER NOT NULL DEFAULT 0"),
                              ("users", "last_seen", "INTEGER NOT NULL DEFAULT 0"),
                              ("rewards", "claimed", "INTEGER NOT NULL DEFAULT 1"),
-                             ("rewards", "seen", "INTEGER NOT NULL DEFAULT 1")):
+                             ("rewards", "seen", "INTEGER NOT NULL DEFAULT 1"),
+                             ("positions", "sl_pct", "REAL"),
+                             ("positions", "tp_pct", "REAL"),
+                             ("trades", "exit_reason", "TEXT"),
+                             ("trades", "entry_price_usd", "REAL"),
+                             ("users", "display_name", "TEXT"),
+                             ("users", "bio", "TEXT"),
+                             ("users", "avatar", "TEXT"),
+                             ("users", "active_seconds", "INTEGER NOT NULL DEFAULT 0"),
+                             ("users", "streak_days", "INTEGER NOT NULL DEFAULT 0"),
+                             ("users", "last_active_day", "TEXT"),
+                             ("users", "last_active_ping", "INTEGER NOT NULL DEFAULT 0"),
+                             ("users", "profile_theme", "TEXT NOT NULL DEFAULT 'theme_slate'")):
         have = [r["name"] for r in con.execute("PRAGMA table_info(%s)" % table)]
         if col not in have:
             con.execute("ALTER TABLE %s ADD COLUMN %s %s" % (table, col, decl))
+    con.execute("CREATE TABLE IF NOT EXISTS achievement_unlocks(user_id INTEGER NOT NULL, achievement TEXT NOT NULL, unlocked_at INTEGER NOT NULL, PRIMARY KEY(user_id,achievement))")
+    con.execute("CREATE TABLE IF NOT EXISTS community_tasks(user_id INTEGER NOT NULL, task TEXT NOT NULL, completed_at INTEGER NOT NULL, PRIMARY KEY(user_id,task))")
+    con.execute("CREATE INDEX IF NOT EXISTS idx_achievement_user ON achievement_unlocks(user_id)")
     # old positions: estimate what they cost in USD from the buy trades
     for r in con.execute("SELECT user_id, ca, tokens FROM positions WHERE cost_usd=0 AND tokens>0").fetchall():
         b = con.execute("SELECT SUM(tokens*price_usd) AS v, SUM(tokens) AS q FROM trades "
@@ -358,13 +577,14 @@ def get_prices(cas):
         chunk = cas[i:i + 30]
 
         def fetch(chunk=chunk):
-            data = dex_get("/latest/dex/tokens/" + ",".join(chunk))
+            data = dex_get("/tokens/v1/solana/" + ",".join(chunk))
+            pairs = data.get("pairs") or [] if isinstance(data, dict) else (data or [])
             best = {}
-            for p in data.get("pairs") or []:
+            for p in pairs:
                 if p.get("chainId") != "solana":
                     continue
-                a = p["baseToken"]["address"]
-                if a in chunk and (a not in best or liq(p) > liq(best[a])):
+                a = (p.get("baseToken") or {}).get("address")
+                if a in chunk and (a not in best or _pair_score(p) > _pair_score(best[a])):
                     best[a] = p
             return {a: slim(p) for a, p in best.items()}
 
@@ -391,6 +611,7 @@ def snapshot(con, uid):
         positions.append({
             "ca": r["ca"], "symbol": r["symbol"], "name": r["name"], "image": r["image"],
             "tokens": r["tokens"], "cost_sol": r["cost_sol"], "cost_usd": r["cost_usd"], "price": price,
+            "sl_pct": r["sl_pct"], "tp_pct": r["tp_pct"],
             "value_sol": value, "pnl_sol": value - r["cost_sol"],
             "pnl_pct": (value / r["cost_sol"] - 1) * 100 if r["cost_sol"] > 0 else 0.0,
         })
@@ -459,13 +680,174 @@ def api_holding(ca):
         return jsonify(tokens=0)
     con = db()
     try:
-        r = con.execute("SELECT tokens, cost_sol, cost_usd FROM positions WHERE user_id=? AND ca=?",
+        r = con.execute("SELECT tokens, cost_sol, cost_usd, sl_pct, tp_pct FROM positions WHERE user_id=? AND ca=?",
                         (uid, ca)).fetchone()
     finally:
         con.close()
     if not r:
         return jsonify(tokens=0)
-    return jsonify(tokens=r["tokens"], cost_sol=r["cost_sol"], cost_usd=r["cost_usd"])
+    return jsonify(tokens=r["tokens"], cost_sol=r["cost_sol"], cost_usd=r["cost_usd"],
+                   sl_pct=r["sl_pct"], tp_pct=r["tp_pct"])
+
+
+@app.post("/api/risk")
+def api_risk_set():
+    """Set percentage-based stop-loss/take-profit levels for one simulated position."""
+    uid = session.get("uid")
+    if not uid:
+        return jsonify(error="Log in first"), 401
+    d = request.get_json(silent=True) or {}
+    ca = str(d.get("ca", ""))
+    if not CA_RE.match(ca):
+        return jsonify(error="Invalid contract address"), 400
+
+    def parse_level(key, minimum, maximum):
+        raw = d.get(key)
+        if raw is None or raw == "":
+            return None, None
+        try:
+            value = float(raw)
+        except (TypeError, ValueError):
+            return None, "Enter a valid %s percentage" % key.replace("_pct", "").upper()
+        if not math.isfinite(value) or value < minimum or value > maximum:
+            return None, "%s must be between %.1f%% and %.0f%%" % (key.replace("_pct", "").upper(), minimum, maximum)
+        return value, None
+
+    sl_pct, err = parse_level("sl_pct", 0.5, 99.0)
+    if err:
+        return jsonify(error=err), 400
+    tp_pct, err = parse_level("tp_pct", 0.5, 10000.0)
+    if err:
+        return jsonify(error=err), 400
+
+    con = db()
+    try:
+        cur = con.execute("UPDATE positions SET sl_pct=?, tp_pct=? WHERE user_id=? AND ca=?",
+                          (sl_pct, tp_pct, uid, ca))
+        if getattr(cur, "rowcount", 0) == 0:
+            return jsonify(error="Buy this token first to set risk levels"), 404
+        row = con.execute("SELECT tokens, cost_usd, sl_pct, tp_pct FROM positions WHERE user_id=? AND ca=?",
+                          (uid, ca)).fetchone()
+    finally:
+        con.close()
+    entry = (row["cost_usd"] / row["tokens"]) if row and row["tokens"] > 0 else None
+    return jsonify(ok=True, sl_pct=sl_pct, tp_pct=tp_pct,
+                   sl_price=entry * (1 - sl_pct / 100) if entry and sl_pct is not None else None,
+                   tp_price=entry * (1 + tp_pct / 100) if entry and tp_pct is not None else None)
+
+
+_risk_check_last = {}
+_risk_check_lock = threading.Lock()
+
+
+def _auto_close_position(uid, ca, token, sp):
+    """Close a whole paper position once its configured threshold is crossed."""
+    price = _number(token.get("price"))
+    if not price or not sp or sp <= 0:
+        return None
+    con = db()
+    try:
+        con.execute("BEGIN")
+        user_sql = "SELECT * FROM users WHERE id=?"
+        pos_sql = "SELECT * FROM positions WHERE user_id=? AND ca=?"
+        if isinstance(con, PostgresConnection):
+            user_sql += " FOR UPDATE"
+            pos_sql += " FOR UPDATE"
+        user = con.execute(user_sql, (uid,)).fetchone()
+        pos = con.execute(pos_sql, (uid, ca)).fetchone()
+        if not user or not pos or pos["tokens"] <= 0:
+            con.execute("ROLLBACK")
+            return None
+        if pos["cost_usd"] <= 0:
+            con.execute("ROLLBACK")
+            return None
+        entry_price = pos["cost_usd"] / pos["tokens"]
+        sl_price = entry_price * (1 - pos["sl_pct"] / 100) if pos["sl_pct"] is not None else None
+        tp_price = entry_price * (1 + pos["tp_pct"] / 100) if pos["tp_pct"] is not None else None
+        reason = "STOP LOSS" if sl_price is not None and price <= sl_price else (
+                 "TAKE PROFIT" if tp_price is not None and price >= tp_price else None)
+        if not reason:
+            con.execute("ROLLBACK")
+            return None
+
+        tokens = pos["tokens"]
+        usd = tokens * price
+        sol_amount = usd / sp
+        cost_sol = pos["cost_sol"]
+        pnl = sol_amount - cost_sol
+        pnl_pct = (pnl / cost_sol * 100) if cost_sol > 0 else 0.0
+        supply = (token.get("mcap") / price) if token.get("mcap") else None
+        entry_mc = entry_price * supply if supply else None
+        now = int(time.time())
+        con.execute("DELETE FROM positions WHERE user_id=? AND ca=?", (uid, ca))
+        con.execute("UPDATE users SET sol=sol+? WHERE id=?", (sol_amount, uid))
+        con.execute("""INSERT INTO trades(user_id, ca, symbol, image, side, tokens, price_usd,
+                       sol, sol_price, pnl_sol, pnl_pct, ts, mcap, entry_mcap, exit_reason)
+                       VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                    (uid, ca, token.get("symbol") or pos["symbol"], token.get("image") or pos["image"],
+                     "sell", tokens, price, sol_amount, sp, pnl, pnl_pct, now,
+                     token.get("mcap"), entry_mc, reason))
+        balance = con.execute("SELECT sol FROM users WHERE id=?", (uid,)).fetchone()["sol"]
+        con.execute("COMMIT")
+        return {"ca": ca, "symbol": token.get("symbol") or pos["symbol"], "reason": reason,
+                "price": price, "pnl_pct": pnl_pct, "pnl_sol": pnl, "balance_sol": balance}
+    except Exception:
+        try:
+            con.execute("ROLLBACK")
+        except Exception:
+            pass
+        app.logger.exception("Automatic paper exit failed for %s", ca)
+        return None
+    finally:
+        con.close()
+
+
+@app.post("/api/risk/check")
+def api_risk_check():
+    """Check configured risk levels against current DexScreener snapshots."""
+    uid = session.get("uid")
+    if not uid:
+        return jsonify(error="Log in first"), 401
+    now = time.time()
+    with _risk_check_lock:
+        if now - _risk_check_last.get(uid, 0) < 3:
+            return jsonify(closed=[])
+        _risk_check_last[uid] = now
+
+    con = db()
+    try:
+        rows = con.execute("SELECT ca FROM positions WHERE user_id=? AND tokens>0 "
+                           "AND (sl_pct IS NOT NULL OR tp_pct IS NOT NULL)", (uid,)).fetchall()
+    finally:
+        con.close()
+    if not rows:
+        return jsonify(closed=[])
+
+    prices = get_prices([r["ca"] for r in rows])
+    try:
+        sp = sol_price()
+    except Exception:
+        sp = None
+    if not sp:
+        return jsonify(closed=[])
+
+    closed = []
+    for row in rows:
+        token = prices.get(row["ca"])
+        if not token:
+            continue
+        result = _auto_close_position(uid, row["ca"], token, sp)
+        if result:
+            closed.append(result)
+    balance = None
+    if closed:
+        con = db()
+        try:
+            u = con.execute("SELECT sol FROM users WHERE id=?", (uid,)).fetchone()
+            balance = u["sol"] if u else None
+        finally:
+            con.close()
+    return jsonify(closed=closed, balance_sol=balance)
 
 
 @app.get("/api/portfolio")
@@ -506,7 +888,8 @@ def api_trade_history():
 
 
 # ---------- Rewards, ATH, graduation ----------
-REWARD_SOL = 1.0          # paid to each of the top 10 at every UTC reset
+REWARD_BY_PLACE = {1: 0.80, 2: 0.50, 3: 0.35, 4: 0.20, 5: 0.15}
+REWARD_SOL = 0.80         # legacy display fallback; actual payout is position-based
 MIN_REWARD_PROFIT = 0.01  # you need at least this much realized profit (in SOL) to win
 BOARD_SIZE = 50
 _last_settle_check = {"day": None}
@@ -517,7 +900,7 @@ def day_str(ts):
 
 
 def settle_rewards(now=None):
-    """Pay the top 10 of every finished UTC day (runs once per day, on the first request)."""
+    """Pay the top 5 of every finished UTC day (runs once per day, on the first request)."""
     now = now or time.time()
     today = day_str(now)
     if _last_settle_check["day"] == today:
@@ -541,14 +924,17 @@ def settle_rewards(now=None):
                    FROM trades t JOIN users u ON u.id = t.user_id
                    WHERE t.side='sell' AND t.ts>=? AND t.ts<?
                    GROUP BY t.user_id HAVING SUM(t.pnl_sol) >= ?
-                   ORDER BY roi DESC LIMIT 10""", (d, d + 86400, MIN_REWARD_PROFIT)).fetchall()
+                   ORDER BY roi DESC, p DESC, t.user_id ASC LIMIT 5""", (d, d + 86400, MIN_REWARD_PROFIT)).fetchall()
             for place, w in enumerate(winners, 1):
-                claimed = 1 if w["ac"] else 0          # auto-claim ON: the SOL lands in the balance now
+                prize = REWARD_BY_PLACE.get(place, 0.0)
+                if prize <= 0:
+                    continue
+                claimed = 1 if w["ac"] else 0          # demo reward only; auto-claim ON credits the balance
                 if claimed:
-                    con.execute("UPDATE users SET sol = sol + ? WHERE id=?", (REWARD_SOL, w["user_id"]))
+                    con.execute("UPDATE users SET sol = sol + ? WHERE id=?", (prize, w["user_id"]))
                 con.execute("INSERT INTO rewards(day, user_id, place, sol, profit_sol, claimed, seen) "
                             "VALUES(?,?,?,?,?,?,0)",
-                            (day_str(d), w["user_id"], place, REWARD_SOL, w["p"], claimed))
+                            (day_str(d), w["user_id"], place, prize, w["p"], claimed))
             last = d
             d += 86400
             guard += 1
@@ -570,61 +956,112 @@ def _settle_hook():
         settle_rewards()
 
 
-# ---- ATH (all-time high) ----
+# ---- Pool ATH from indexed daily history ----
+# DexScreener exposes live snapshots, not a token ATH field. We use the selected pool's
+# indexed OHLC history and separately retain prices observed by this app. The old
+# token_ath table is intentionally not read: it was populated from one truncated page.
 _ath_mem = {}
+_ath_meta = {}
 _ath_inflight = set()
+_ath_lock = threading.Lock()
 
 
 def _ath_stored(ca):
     if ca not in _ath_mem:
         con = db()
         try:
-            r = con.execute("SELECT price FROM token_ath WHERE ca=?", (ca,)).fetchone()
+            r = con.execute("SELECT price, pair_address FROM token_ath_v2 WHERE ca=?", (ca,)).fetchone()
         finally:
             con.close()
-        _ath_mem[ca] = r["price"] if r else 0.0
-    return _ath_mem[ca]
+        _ath_mem[ca] = (r["price"], r["pair_address"]) if r else (0.0, None)
+    return _ath_mem[ca][0]
 
 
-def _ath_save(ca, price):
-    if not price or price <= _ath_stored(ca):
+def _ath_save(ca, price, pair=None):
+    """Persist the high for the currently selected pool, never carry another pool's ATH forward."""
+    price = _number(price)
+    if not price or price <= 0:
         return
-    _ath_mem[ca] = price
+    old_price = _ath_stored(ca)
+    old_pair = _ath_mem.get(ca, (old_price, None))[1]
+    pair_changed = bool(pair and old_pair and pair != old_pair)
+    if price <= old_price and not pair_changed:
+        # Attach the selected pair to a legacy/incomplete cache row without lowering its high.
+        if pair and not old_pair:
+            _ath_mem[ca] = (old_price, pair)
+            con = db()
+            try:
+                con.execute("UPDATE token_ath_v2 SET pair_address=? WHERE ca=? AND pair_address IS NULL", (pair, ca))
+            finally:
+                con.close()
+        return
+    value = price if pair_changed or price > old_price else old_price
+    _ath_mem[ca] = (value, pair or old_pair)
     con = db()
     try:
-        con.execute("""INSERT INTO token_ath(ca, price, ts) VALUES(?,?,?)
-                       ON CONFLICT(ca) DO UPDATE SET price=excluded.price, ts=excluded.ts
-                       WHERE excluded.price > token_ath.price""", (ca, price, int(time.time())))
+        if pair_changed:
+            con.execute("""INSERT INTO token_ath_v2(ca, price, ts, pair_address) VALUES(?,?,?,?)
+                           ON CONFLICT(ca) DO UPDATE SET price=excluded.price, ts=excluded.ts,
+                           pair_address=excluded.pair_address""",
+                        (ca, value, int(time.time()), pair))
+        else:
+            con.execute("""INSERT INTO token_ath_v2(ca, price, ts, pair_address) VALUES(?,?,?,?)
+                           ON CONFLICT(ca) DO UPDATE SET price=excluded.price, ts=excluded.ts,
+                           pair_address=COALESCE(excluded.pair_address, token_ath_v2.pair_address)
+                           WHERE excluded.price > token_ath_v2.price""",
+                        (ca, value, int(time.time()), pair))
     finally:
         con.close()
 
 
-def _fetch_ohlcv_ath(ca, pair):
-    """Look at the token's full daily candle history (GeckoTerminal) for its highest price."""
+def _fetch_ohlcv_ath(ca, pair, created_ms=None):
+    """Read the largest public daily-history page for the selected pool.
+
+    GeckoTerminal's public API is cached and rate-limited. One 1,000-candle
+    request is the best balance: it covers roughly 2.7 years of daily history
+    without hammering the public endpoint. Older pools are explicitly marked
+    partial rather than pretending the first page is a verified lifetime high.
+    """
+    highest = 0.0
+    complete = False
     try:
+        params = {"aggregate": 1, "limit": 1000, "currency": "usd"}
         r = requests.get(
             f"https://api.geckoterminal.com/api/v2/networks/solana/pools/{pair}/ohlcv/day",
-            params={"aggregate": 1, "limit": 1000, "currency": "usd"},
-            headers={"Accept": "application/json", "User-Agent": "sol-demo/1.0"}, timeout=6)
+            params=params,
+            headers={"Accept": "application/json;version=20230203", "User-Agent": "sol-demo/1.0"},
+            timeout=7)
         r.raise_for_status()
-        rows = r.json()["data"]["attributes"]["ohlcv_list"]
-        hi = max((float(x[2]) for x in rows), default=0)
-        if hi > 0:
-            _ath_save(ca, hi)
+        rows = r.json().get("data", {}).get("attributes", {}).get("ohlcv_list", [])
+        for candle in rows:
+            if len(candle) >= 3:
+                highest = max(highest, _number(candle[2]) or 0.0)
+        if rows:
+            oldest = min(int(candle[0]) for candle in rows)
+            created_sec = int(created_ms / 1000) if created_ms else 0
+            complete = len(rows) < 1000 or (created_sec and oldest <= created_sec + 86400)
+        else:
+            # Empty history is not a successful lifetime-high scan.
+            complete = False
+        if highest > 0:
+            _ath_save(ca, highest, pair)
+        _ath_meta[ca] = {"pair": pair, "complete": bool(complete),
+                         "checked_at": time.time(), "rows": len(rows)}
     except Exception:
-        pass
+        app.logger.debug("Pool ATH history temporarily unavailable for %s", ca, exc_info=True)
     finally:
         _ath_inflight.discard(ca)
 
 
-def ath_value(ca, pair, price):
-    # history lookup runs in the background (at most once per 10 min per token)
-    if pair and ca not in _ath_inflight and cache_age("athchk:" + ca) > 600:
+def ath_value(ca, pair, price, created_ms=None):
+    meta = _ath_meta.get(ca) or {}
+    pair_changed = pair and meta.get("pair") and meta.get("pair") != pair
+    if pair and ca not in _ath_inflight and (pair_changed or cache_age("athchk:" + ca) > 3600):
         _cache["athchk:" + ca] = (time.time(), True)
         _ath_inflight.add(ca)
-        threading.Thread(target=_fetch_ohlcv_ath, args=(ca, pair), daemon=True).start()
-    _ath_save(ca, price)   # we also remember every price we ever see
-    return max(_ath_stored(ca), price or 0)
+        threading.Thread(target=_fetch_ohlcv_ath, args=(ca, pair, created_ms), daemon=True).start()
+    _ath_save(ca, price, pair)
+    return _ath_stored(ca)
 
 
 # ---- pump.fun graduation progress ----
@@ -647,9 +1084,14 @@ def add_extras(t, ca):
     sp = sol_price()
     price = t["price"]
     supply = (t["mcap"] / price) if (t.get("mcap") and price) else None
-    ath = ath_value(ca, t.get("pair"), price)
-    t["ath"] = ath
+    ath = ath_value(ca, t.get("pair"), price, t.get("created"))
+    t["ath"] = ath or None
     t["ath_mcap"] = ath * supply if (ath and supply) else None
+    ath_meta = _ath_meta.get(ca) or {}
+    t["ath_history_ready"] = bool(ath_meta.get("checked_at"))
+    t["ath_history_complete"] = bool(ath_meta.get("complete"))
+    t["ath_history_rows"] = int(ath_meta.get("rows") or 0)
+    t["ath_source"] = "GeckoTerminal pool OHLCV + prices observed by this app"
     t["from_ath"] = (price / ath - 1) * 100 if (ath and price) else None
     t["grad"] = graduation(ca, t, sp)
 
@@ -673,7 +1115,17 @@ def api_trade():
     # The SERVER decides the price. Never trust a price sent from the browser.
     try:
         sp = sol_price()
-        t = cached("tok:" + ca, 1.5, lambda: get_token(ca))
+        # A trade gets its own fresh upstream quote. Never fill from the chart's
+        # last-rendered value or a stale cache entry.
+        t = get_token(ca)
+        if t and t.get("liq") is None and t.get("pair"):
+            fallback_liq = gecko_pool_liquidity(t["pair"])
+            if fallback_liq is not None and fallback_liq > 0:
+                t["liq"] = fallback_liq
+                t["liq_source"] = "GeckoTerminal"
+        quote_ts = time.time()
+        if t:
+            _cache["tok:" + ca] = (quote_ts, t)
     except Exception:
         return jsonify(error="Price feed unavailable, try again"), 503
     if not sp or not t or not t["price"]:
@@ -703,7 +1155,9 @@ def api_trade():
                 raise TradeError("Not enough demo SOL")
             sol_amount = min(sol_amount, user["sol"])
             usd = sol_amount * sp
-            max_usd = (t["liq"] or 0) * MAX_BUY_LIQ_PCT
+            if t.get("liq") is None or t["liq"] <= 0:
+                raise TradeError("No verified liquidity is available for this pool yet. Try again when the data feed reports it.")
+            max_usd = t["liq"] * MAX_BUY_LIQ_PCT
             if usd > max_usd:
                 raise TradeError("Too big for this pool's liquidity. Max buy is about $%d" % int(max_usd))
             tokens = usd / price
@@ -769,13 +1223,14 @@ def api_trade():
             con.execute("UPDATE users SET sol = sol + ? WHERE id=?", (sol_amount, user["id"]))
 
         trade_ts = int(time.time())
+        entry_price = (avg_entry if side == "sell" else price)
         con.execute("""INSERT INTO trades(user_id, ca, symbol, image, side, tokens, price_usd,
-                       sol, sol_price, pnl_sol, pnl_pct, ts, mcap, entry_mcap)
-                       VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                       sol, sol_price, pnl_sol, pnl_pct, ts, mcap, entry_mcap, entry_price_usd)
+                       VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
                     (user["id"], ca, t["symbol"], t["image"], side, tokens, price,
-                     sol_amount, sp, pnl, pnl_pct, trade_ts, mcap, entry_mc))
+                     sol_amount, sp, pnl, pnl_pct, trade_ts, mcap, entry_mc, entry_price))
         bal = con.execute("SELECT sol FROM users WHERE id=?", (user["id"],)).fetchone()["sol"]
-        left = con.execute("SELECT tokens, cost_sol, cost_usd FROM positions WHERE user_id=? AND ca=?",
+        left = con.execute("SELECT tokens, cost_sol, cost_usd, sl_pct, tp_pct FROM positions WHERE user_id=? AND ca=?",
                            (user["id"], ca)).fetchone()
         con.execute("COMMIT")
         return jsonify(ok=True, side=side, symbol=t["symbol"], tokens=tokens, price=price,
@@ -784,6 +1239,8 @@ def api_trade():
                        holding=left["tokens"] if left else 0,
                        cost_sol=left["cost_sol"] if left else 0,
                        cost_usd=left["cost_usd"] if left else 0,
+                       sl_pct=left["sl_pct"] if left else None, tp_pct=left["tp_pct"] if left else None,
+                       liq=t.get("liq"), fdv=t.get("fdv"), pair=t.get("pair"), quote_ts=quote_ts,
                        entry_mcap=entry_mc, sol_price=sp, trade_ts=trade_ts)
     except TradeError as e:
         con.execute("ROLLBACK")
@@ -857,11 +1314,41 @@ def api_leaderboard():
                       COALESCE(SUM(CASE WHEN t.pnl_sol<0 THEN t.pnl_sol END),0) AS ls
                FROM trades t JOIN users u ON u.id = t.user_id
                WHERE t.side='sell' AND t.ts >= ?
-               GROUP BY t.user_id, u.username, u.last_seen, u.start_sol ORDER BY (SUM(t.pnl_sol) / u.start_sol) DESC LIMIT ?""", (ts0, BOARD_SIZE)).fetchall()
+               GROUP BY t.user_id, u.username, u.last_seen, u.start_sol
+               HAVING SUM(t.pnl_sol) >= ?
+               ORDER BY (SUM(t.pnl_sol) / u.start_sol) DESC, SUM(t.pnl_sol) DESC, t.user_id ASC LIMIT ?""", (ts0, MIN_REWARD_PROFIT, BOARD_SIZE)).fetchall()
         today = [{"rank": i + 1, "username": r["username"], "profit_sol": r["p"], "roi": r["p"] / r["st"] * 100,
                   "gain_sol": r["g"], "loss_sol": r["ls"], "wins": r["w"] or 0, "losses": r["l"] or 0,
                   "win_rate": win_rate(r["w"], r["l"]), "sells": r["n"], "online": is_online(r["seen"])}
                  for i, r in enumerate(rows)]
+        week_start = int(now) - 7 * 86400
+        wrows = con.execute(
+            """SELECT u.username, u.last_seen AS seen, u.start_sol AS st,
+                      SUM(t.pnl_sol) AS p, COUNT(*) AS n,
+                      SUM(CASE WHEN t.pnl_sol>0 THEN 1 ELSE 0 END) AS w,
+                      SUM(CASE WHEN t.pnl_sol<0 THEN 1 ELSE 0 END) AS l,
+                      COALESCE(SUM(CASE WHEN t.pnl_sol>0 THEN t.pnl_sol END),0) AS g,
+                      COALESCE(SUM(CASE WHEN t.pnl_sol<0 THEN t.pnl_sol END),0) AS ls
+               FROM trades t JOIN users u ON u.id=t.user_id
+               WHERE t.side='sell' AND t.ts>=?
+               GROUP BY t.user_id,u.username,u.last_seen,u.start_sol
+               ORDER BY (SUM(t.pnl_sol)/u.start_sol) DESC LIMIT ?""", (week_start, BOARD_SIZE)).fetchall()
+        week = [{"rank": i + 1, "username": r["username"], "profit_sol": r["p"], "roi": r["p"] / r["st"] * 100,
+                 "gain_sol": r["g"], "loss_sol": r["ls"], "wins": r["w"] or 0, "losses": r["l"] or 0,
+                 "win_rate": win_rate(r["w"], r["l"]), "sells": r["n"], "online": is_online(r["seen"])}
+                for i, r in enumerate(wrows)]
+        community_rows = con.execute(
+            """SELECT u.username,u.display_name,u.last_seen AS seen,
+                      COUNT(DISTINCT a.achievement)+COUNT(DISTINCT c.task) AS achievements,
+                      COALESCE(u.streak_days,0) AS streak_days,COALESCE(u.active_seconds,0) AS active_seconds
+               FROM users u LEFT JOIN achievement_unlocks a ON a.user_id=u.id
+               LEFT JOIN community_tasks c ON c.user_id=u.id
+               GROUP BY u.id,u.username,u.display_name,u.last_seen,u.streak_days,u.active_seconds,u.created_at
+               ORDER BY achievements DESC, streak_days DESC, active_seconds DESC, u.created_at ASC LIMIT ?""", (BOARD_SIZE,)).fetchall()
+        community = [{"rank":i+1,"username":r["username"],"display_name":r["display_name"] or r["username"],
+                      "achievements":r["achievements"],"streak_days":r["streak_days"],
+                      "active_seconds":r["active_seconds"],"online":is_online(r["seen"])}
+                     for i,r in enumerate(community_rows)]
         wday = con.execute("SELECT MAX(day) AS d FROM rewards").fetchone()["d"]
         winners = []
         if wday:
@@ -873,47 +1360,268 @@ def api_leaderboard():
         con.close()
     for x in winners:
         x["online"] = is_online(x.pop("seen", 0))
-    return jsonify(today=today, alltime=cached("board:all", 15, alltime_board),
-                   winners=winners, winners_day=wday, reset_in=int(ts0 + 86400 - now),
-                   reward_sol=REWARD_SOL, min_profit=MIN_REWARD_PROFIT)
+    return jsonify(today=today, week=week, alltime=cached("board:all", 15, alltime_board),
+                   winners=winners, winners_day=wday, community=community, reset_in=int(ts0 + 86400 - now),
+                   reward_sol=REWARD_SOL, reward_by_place=REWARD_BY_PLACE, min_profit=MIN_REWARD_PROFIT)
 
+
+ACHIEVEMENTS = {
+    "new_arrival": ("New Arrival", "Joined the terminal", "theme_slate"),
+    "regular": ("Regular", "Account is 7 days old", "theme_ocean"),
+    "veteran": ("Veteran", "Account is 30 days old", "theme_ember"),
+    "og": ("OG", "Account is 90 days old", "theme_gold"),
+    "legend": ("Legend", "Account is 180 days old", "theme_legend"),
+    "streak_3": ("Getting Consistent", "3 active days in a row", "frame_spark"),
+    "streak_7": ("One Week Strong", "7 active days in a row", "theme_ocean"),
+    "streak_14": ("Two Week Run", "14 active days in a row", "frame_flame"),
+    "streak_30": ("Monthly Regular", "30 active days in a row", "theme_ember"),
+    "streak_100": ("Century Streak", "100 active days in a row", "frame_flame"),
+    "first_trade": ("First Trade", "Complete your first demo trade", "frame_spark"),
+    "trades_10": ("Getting Active", "Complete 10 demo trades", "theme_ocean"),
+    "trades_100": ("Century", "Complete 100 demo trades", "theme_gold"),
+    "first_profit": ("First Green Trade", "Close a profitable demo trade", "frame_flame"),
+    "profits_10": ("Consistent Closer", "Close 10 profitable demo trades", "theme_legend"),
+    "time_1h": ("One Hour In", "Spend 1 active hour in the terminal", "theme_slate"),
+    "time_5h": ("Regular Screen Time", "Spend 5 active hours in the terminal", "theme_ocean"),
+    "time_25h": ("Dedicated", "Spend 25 active hours in the terminal", "theme_gold"),
+    "time_50h": ("Terminal Veteran", "Spend 50 active hours in the terminal", "theme_legend"),
+}
+SOCIAL_TASKS = {"x":"Follow @KRYPTO1NG on X", "tg":"Join the trading Telegram", "share":"Share SOL Demo Terminal"}
+
+def refresh_achievements(con, uid):
+    u = con.execute("SELECT created_at,active_seconds,streak_days FROM users WHERE id=?", (uid,)).fetchone()
+    if not u: return
+    age = max(0, int((time.time()-u["created_at"])/86400))
+    n = con.execute("SELECT COUNT(*) AS n FROM trades WHERE user_id=?", (uid,)).fetchone()["n"]
+    wins = con.execute("SELECT COUNT(*) AS n FROM trades WHERE user_id=? AND side='sell' AND pnl_sol>0", (uid,)).fetchone()["n"]
+    candidates = ["new_arrival"]
+    if age >= 7: candidates.append("regular")
+    if age >= 30: candidates.append("veteran")
+    if age >= 90: candidates.append("og")
+    if age >= 180: candidates.append("legend")
+    if u["streak_days"] >= 3: candidates.append("streak_3")
+    if u["streak_days"] >= 7: candidates.append("streak_7")
+    if u["streak_days"] >= 14: candidates.append("streak_14")
+    if u["streak_days"] >= 30: candidates.append("streak_30")
+    if u["streak_days"] >= 100: candidates.append("streak_100")
+    if n >= 1: candidates.append("first_trade")
+    if n >= 10: candidates.append("trades_10")
+    if n >= 100: candidates.append("trades_100")
+    if wins >= 1: candidates.append("first_profit")
+    if wins >= 10: candidates.append("profits_10")
+    for seconds, key in ((3600,"time_1h"),(18000,"time_5h"),(90000,"time_25h"),(180000,"time_50h")):
+        if int(u["active_seconds"] or 0) >= seconds: candidates.append(key)
+    for key in candidates:
+        con.execute("INSERT INTO achievement_unlocks(user_id,achievement,unlocked_at) VALUES(?,?,?) ON CONFLICT(user_id,achievement) DO NOTHING", (uid,key,int(time.time())))
+
+@app.get("/api/achievements")
+def api_achievements():
+    uid=session.get("uid")
+    if not uid: return jsonify(error="Log in first"),401
+    con=db()
+    try:
+        refresh_achievements(con,uid)
+        unlocked={r["achievement"]:r["unlocked_at"] for r in con.execute("SELECT achievement,unlocked_at FROM achievement_unlocks WHERE user_id=?",(uid,)).fetchall()}
+        tasks={r["task"]:r["completed_at"] for r in con.execute("SELECT task,completed_at FROM community_tasks WHERE user_id=?",(uid,)).fetchall()}
+    finally: con.close()
+    items=[{"id":k,"name":v[0],"description":v[1],"theme":v[2],"unlocked_at":unlocked.get(k),"unlocked":k in unlocked} for k,v in ACHIEVEMENTS.items()]
+    task_items=[{"id":k,"name":v,"completed":k in tasks,"completed_at":tasks.get(k)} for k,v in SOCIAL_TASKS.items()]
+    return jsonify(achievements=items,tasks=task_items,unlocked_count=len(unlocked))
+
+@app.post("/api/community-task/<task>")
+def api_community_task(task):
+    uid=session.get("uid")
+    if not uid: return jsonify(error="Log in first"),401
+    if task not in SOCIAL_TASKS: return jsonify(error="Unknown task"),404
+    # X/TG completion is user-confirmed because external follow/join status is not publicly verifiable.
+    con=db()
+    try:
+        con.execute("INSERT INTO community_tasks(user_id,task,completed_at) VALUES(?,?,?) ON CONFLICT(user_id,task) DO NOTHING",(uid,task,int(time.time())))
+    finally: con.close()
+    return jsonify(ok=True,task=task,verified=(task=="share"))
+
+@app.post("/api/activity/heartbeat")
+def api_activity_heartbeat():
+    uid=session.get("uid")
+    if not uid: return jsonify(ok=False),401
+    now=int(time.time())
+    today=day_str(now)
+    con=db()
+    try:
+        u=con.execute("SELECT last_active_day,streak_days,last_active_ping FROM users WHERE id=?",(uid,)).fetchone()
+        if not u: return jsonify(ok=False),404
+        last=u["last_active_day"]
+        if last != today:
+            yesterday=day_str(now-86400)
+            streak=(int(u["streak_days"] or 0)+1) if last==yesterday else 1
+            con.execute("UPDATE users SET last_active_day=?,streak_days=?,last_active_ping=? WHERE id=?",(today,streak,now,uid))
+        else:
+            last_ping=int(u["last_active_ping"] or 0)
+            elapsed=now-last_ping
+            if last_ping and elapsed>=50:
+                # Server-side rate limit: at most one minute of active time per 50 seconds.
+                con.execute("UPDATE users SET active_seconds=COALESCE(active_seconds,0)+?,last_active_ping=? WHERE id=?",(min(60,elapsed),now,uid))
+            elif not last_ping:
+                con.execute("UPDATE users SET last_active_ping=? WHERE id=?",(now,uid))
+        refresh_achievements(con,uid)
+    finally: con.close()
+    return jsonify(ok=True)
 
 @app.get("/api/trader/<username>")
 def api_trader(username):
     if not USER_RE.match(username):
         return jsonify(error="Trader not found"), 404
-    ts0 = int(time.time() // 86400 * 86400)
-    cols = "symbol, image, ca, pnl_sol, pnl_pct, entry_mcap, mcap, ts"
+    now = int(time.time())
+    ts0 = int(now // 86400 * 86400)
     con = db()
     try:
-        u = con.execute("SELECT id, username, created_at, last_seen, start_sol FROM users WHERE username=?",
-                        (username,)).fetchone()
+        u = con.execute("SELECT id,username,created_at,last_seen,start_sol,display_name,bio,avatar,profile_theme "
+                        "FROM users WHERE username=?", (username,)).fetchone()
         if not u:
             return jsonify(error="Trader not found"), 404
+        refresh_achievements(con, u["id"])
         snap = snapshot(con, u["id"])
-        s = con.execute(
-            """SELECT SUM(CASE WHEN pnl_sol>0 THEN 1 ELSE 0 END) AS w,
-                      SUM(CASE WHEN pnl_sol<0 THEN 1 ELSE 0 END) AS l,
-                      COALESCE(SUM(pnl_sol),0) AS net
-               FROM trades WHERE user_id=? AND side='sell' AND pnl_sol IS NOT NULL""", (u["id"],)).fetchone()
+        s = con.execute("""SELECT SUM(CASE WHEN pnl_sol>0 THEN 1 ELSE 0 END) AS w,
+                          SUM(CASE WHEN pnl_sol<0 THEN 1 ELSE 0 END) AS l,
+                          COALESCE(SUM(pnl_sol),0) AS net
+                   FROM trades WHERE user_id=? AND side='sell' AND pnl_sol IS NOT NULL""", (u["id"],)).fetchone()
         wins = [dict(r) for r in con.execute(
-            "SELECT %s FROM trades WHERE user_id=? AND side='sell' AND pnl_sol>0 "
-            "ORDER BY pnl_sol DESC LIMIT 5" % cols, (u["id"],)).fetchall()]
+            "SELECT id,symbol,image,ca,pnl_sol,pnl_pct,entry_mcap,mcap,ts,entry_price_usd,price_usd "
+            "FROM trades WHERE user_id=? AND side='sell' AND pnl_sol>0 ORDER BY pnl_sol DESC LIMIT 5",
+            (u["id"],)).fetchall()]
         losses = [dict(r) for r in con.execute(
-            "SELECT %s FROM trades WHERE user_id=? AND side='sell' AND pnl_sol<0 "
-            "ORDER BY pnl_sol ASC LIMIT 5" % cols, (u["id"],)).fetchall()]
+            "SELECT id,symbol,image,ca,pnl_sol,pnl_pct,entry_mcap,mcap,ts,entry_price_usd,price_usd "
+            "FROM trades WHERE user_id=? AND side='sell' AND pnl_sol<0 ORDER BY pnl_sol ASC LIMIT 5",
+            (u["id"],)).fetchall()]
+        recent = [dict(r) for r in con.execute(
+            "SELECT id,symbol,image,ca,pnl_sol,pnl_pct,entry_mcap,mcap,ts,entry_price_usd,price_usd,exit_reason "
+            "FROM trades WHERE user_id=? AND side='sell' ORDER BY id DESC LIMIT 24", (u["id"],)).fetchall()]
         n = con.execute("SELECT COUNT(*) AS c FROM trades WHERE user_id=?", (u["id"],)).fetchone()["c"]
         day = con.execute("SELECT COALESCE(SUM(pnl_sol),0) AS p FROM trades "
                           "WHERE user_id=? AND side='sell' AND ts>=?", (u["id"], ts0)).fetchone()["p"]
         won = con.execute("SELECT COUNT(*) AS c FROM rewards WHERE user_id=?", (u["id"],)).fetchone()["c"]
+        curve_rows = con.execute("SELECT ts,pnl_sol FROM trades WHERE user_id=? AND side='sell' "
+                                 "AND pnl_sol IS NOT NULL AND ts>=? ORDER BY ts ASC",
+                                 (u["id"], now - 30 * 86400)).fetchall()
     finally:
         con.close()
     w, l = (s["w"] or 0), (s["l"] or 0)
-    return jsonify(username=u["username"], joined=u["created_at"], total_sol=snap["total_sol"],
-                   cash_sol=snap["sol"], today_profit_sol=day, trades=n, rewards=won,
-                   wins=w, losses=l, win_rate=win_rate(w, l), net_sol=s["net"] or 0,
-                   top_wins=wins, top_losses=losses,
-                   online=is_online(u["last_seen"]), last_seen=u["last_seen"], start_sol=u["start_sol"])
+    daily = {}
+    for r in curve_rows:
+        key = time.strftime("%b %d", time.gmtime(r["ts"]))
+        daily[key] = daily.get(key, 0.0) + float(r["pnl_sol"] or 0)
+    cumulative, curve = 0.0, [{"label": "Start", "value": 0.0}]
+    for label, value in daily.items():
+        cumulative += value
+        curve.append({"label": label, "value": round(cumulative, 8)})
+    unrealized = sum(float(p["pnl_sol"] or 0) for p in snap["positions"])
+    roi = ((snap["total_sol"] / u["start_sol"] - 1) * 100) if u["start_sol"] else 0.0
+    con2 = db()
+    try:
+        unlocked_rows = con2.execute("SELECT achievement,unlocked_at FROM achievement_unlocks WHERE user_id=? ORDER BY unlocked_at", (u["id"],)).fetchall()
+        task_rows = con2.execute("SELECT task,completed_at FROM community_tasks WHERE user_id=? ORDER BY completed_at", (u["id"],)).fetchall()
+        streak_row = con2.execute("SELECT streak_days,active_seconds FROM users WHERE id=?", (u["id"],)).fetchone()
+    finally: con2.close()
+    achievement_data = [{"id":r["achievement"],"name":ACHIEVEMENTS.get(r["achievement"],(r["achievement"],))[0],"unlocked_at":r["unlocked_at"]} for r in unlocked_rows]
+    task_data = [{"id":r["task"],"name":SOCIAL_TASKS.get(r["task"],r["task"]),"completed_at":r["completed_at"]} for r in task_rows]
+    return jsonify(username=u["username"], display_name=u["display_name"] or u["username"],
+                   bio=u["bio"] or "", avatar=u["avatar"], joined=u["created_at"],
+                   total_sol=snap["total_sol"], cash_sol=snap["sol"], start_sol=u["start_sol"],
+                   today_profit_sol=day, trades=n, rewards=won, wins=w, losses=l,
+                   win_rate=win_rate(w, l), net_sol=s["net"] or 0,
+                   unrealized_sol=unrealized, roi_pct=roi,
+                   positions=snap["positions"], top_wins=wins, top_losses=losses,
+                   recent_trades=recent, equity_curve=curve,
+                   online=is_online(u["last_seen"]), last_seen=u["last_seen"], achievements=achievement_data,
+                   community_badges=task_data, streak_days=streak_row["streak_days"],
+                   active_seconds=streak_row["active_seconds"], profile_theme=u["profile_theme"] or "theme_slate")
+
+
+@app.get("/api/profile/me")
+def api_profile_me():
+    uid = session.get("uid")
+    if not uid:
+        return jsonify(error="Log in first"), 401
+    con = db()
+    try:
+        refresh_achievements(con, uid)
+        u = con.execute("SELECT username,display_name,bio,avatar,profile_theme FROM users WHERE id=?", (uid,)).fetchone()
+        unlocked = [r["achievement"] for r in con.execute("SELECT achievement FROM achievement_unlocks WHERE user_id=?", (uid,)).fetchall()]
+    finally:
+        con.close()
+    if not u:
+        return jsonify(error="Account not found"), 404
+    available = sorted({ACHIEVEMENTS[k][2] for k in unlocked if k in ACHIEVEMENTS and ACHIEVEMENTS[k][2].startswith("theme_")} | {"theme_slate"})
+    return jsonify(username=u["username"], display_name=u["display_name"] or u["username"],
+                   bio=u["bio"] or "", avatar=u["avatar"], profile_theme=u["profile_theme"] or "theme_slate",
+                   available_themes=available)
+
+
+@app.post("/api/profile/me")
+def api_profile_save():
+    uid = session.get("uid")
+    if not uid:
+        return jsonify(error="Log in first"), 401
+    d = request.get_json(silent=True) or {}
+    display_name = str(d.get("display_name", "")).strip()[:32]
+    bio = str(d.get("bio", "")).strip()[:180]
+    avatar = d.get("avatar")
+    profile_theme = str(d.get("profile_theme", "theme_slate"))[:32]
+    if not display_name:
+        return jsonify(error="Display name can't be empty"), 400
+    if avatar is not None:
+        if avatar == "":
+            avatar = None
+        elif not isinstance(avatar, str) or len(avatar) > 190000:
+            return jsonify(error="Avatar is too large. Try a smaller image."), 413
+        else:
+            match = re.fullmatch(r"data:image/(png|jpeg|webp);base64,([A-Za-z0-9+/=]+)", avatar)
+            if not match:
+                return jsonify(error="Use a PNG, JPG or WebP image"), 400
+            try:
+                raw = base64.b64decode(match.group(2), validate=True)
+            except (binascii.Error, ValueError):
+                return jsonify(error="Invalid image data"), 400
+            if not raw or len(raw) > 140000:
+                return jsonify(error="Avatar must be under 140 KB"), 413
+    con = db()
+    try:
+        unlocked = [r["achievement"] for r in con.execute("SELECT achievement FROM achievement_unlocks WHERE user_id=?", (uid,)).fetchall()]
+        allowed = {"theme_slate"} | {ACHIEVEMENTS[k][2] for k in unlocked if k in ACHIEVEMENTS and ACHIEVEMENTS[k][2].startswith("theme_")}
+        if profile_theme not in allowed:
+            return jsonify(error="That profile theme is still locked"), 403
+        if avatar is None and "avatar" not in d:
+            con.execute("UPDATE users SET display_name=?,bio=?,profile_theme=? WHERE id=?", (display_name, bio, profile_theme, uid))
+        else:
+            con.execute("UPDATE users SET display_name=?,bio=?,avatar=?,profile_theme=? WHERE id=?",
+                        (display_name, bio, avatar, profile_theme, uid))
+    finally:
+        con.close()
+    return jsonify(ok=True, display_name=display_name, bio=bio, avatar=avatar, profile_theme=profile_theme)
+
+
+@app.get("/api/replay/<int:trade_id>")
+def api_replay(trade_id):
+    con = db()
+    try:
+        t = con.execute("""SELECT t.*,u.username,u.display_name,u.avatar FROM trades t
+                           JOIN users u ON u.id=t.user_id WHERE t.id=?""", (trade_id,)).fetchone()
+    finally:
+        con.close()
+    if not t or t["side"] != "sell":
+        return jsonify(error="Closed trade replay not found"), 404
+    entry = t["entry_price_usd"]
+    estimated = False
+    if not entry and t["pnl_pct"] is not None and t["pnl_pct"] > -99.9:
+        entry = t["price_usd"] / (1 + t["pnl_pct"] / 100.0)
+        estimated = True
+    return jsonify(id=t["id"], username=t["username"], display_name=t["display_name"] or t["username"],
+                   avatar=t["avatar"], symbol=t["symbol"], image=t["image"], ca=t["ca"],
+                   tokens=t["tokens"], entry_price_usd=entry, exit_price_usd=t["price_usd"],
+                   entry_mcap=t["entry_mcap"], exit_mcap=t["mcap"],
+                   pnl_sol=t["pnl_sol"], pnl_pct=t["pnl_pct"], sol=t["sol"], ts=t["ts"],
+                   entry_estimated=estimated, exit_reason=t["exit_reason"] or "Manual close",
+                   disclaimer="Recorded simulated entry and exit fills; not tick-by-tick market playback.")
 
 
 @app.get("/api/search")
@@ -936,16 +1644,21 @@ def api_search():
 
 @app.get("/api/px/<ca>")
 def api_px(ca):
-    """Tiny, fast price endpoint for the live position card."""
+    """Small quote endpoint; shares the exact DexScreener snapshot used by token details."""
     if not CA_RE.match(ca):
         return jsonify(error="Invalid contract address"), 400
     try:
-        t = cached("tok:" + ca, 1.0, lambda: get_token(ca))
+        t = cached("tok:" + ca, 2.2, lambda: get_token(ca))
     except Exception:
         return jsonify(error="Price feed unavailable"), 503
     if not t:
         return jsonify(error="Token not found"), 404
-    return jsonify(price=t["price"], mcap=t["mcap"], liq=t["liq"], ts=_cache["tok:" + ca][0])
+    payload = {"price": t["price"], "mcap": t["mcap"], "fdv": t["fdv"],
+               "liq": t["liq"], "pair": t["pair"], "ts": _cache["tok:" + ca][0],
+               "source": "DexScreener", "liquidity_source": t.get("liq_source") or "Unavailable"}
+    response = jsonify(payload)
+    response.headers["Cache-Control"] = "no-store, max-age=0"
+    return response
 
 
 # ---------- Pro chart data ----------
@@ -999,7 +1712,8 @@ def api_mytrades(ca):
 # ---------- Presence, settings, reward claims, account reset ----------
 RESET_MIN_USD = 5.0
 RESET_MAX_USD = 10000.0
-RESET_COOLDOWN = 3600          # one fresh start per hour
+RESET_WINDOW = 7 * 24 * 60 * 60
+RESET_LIMIT = 2                # at most two account resets in any rolling seven-day window
 ONLINE_WINDOW = 75             # seconds without a heartbeat before the dot turns grey
 _seen_written = {}
 
@@ -1032,7 +1746,8 @@ def pending_celebration(con, uid):
 def user_payload(uid):
     con = db()
     try:
-        u = con.execute("SELECT username, sol, auto_claim FROM users WHERE id=?", (uid,)).fetchone()
+        refresh_achievements(con, uid)
+        u = con.execute("SELECT username,sol,auto_claim,display_name,avatar FROM users WHERE id=?", (uid,)).fetchone()
         if not u:
             return None
         cele = pending_celebration(con, uid)
@@ -1042,6 +1757,7 @@ def user_payload(uid):
         con.close()
     touch_seen(uid)
     return {"username": u["username"], "sol": u["sol"], "auto_claim": bool(u["auto_claim"]),
+            "display_name": u["display_name"] or u["username"], "avatar": u["avatar"],
             "unclaimed_sol": unc, "celebrate": cele}
 
 
@@ -1076,12 +1792,18 @@ def api_settings_get():
                         (uid,)).fetchone()
         unc = con.execute("SELECT COALESCE(SUM(sol),0) AS s, COUNT(*) AS n FROM rewards "
                           "WHERE user_id=? AND claimed=0", (uid,)).fetchone()
+        now = int(time.time())
+        recent = con.execute("SELECT ts FROM account_resets WHERE user_id=? AND ts>? ORDER BY ts ASC",
+                             (uid, now - RESET_WINDOW)).fetchall()
     finally:
         con.close()
-    wait = max(0, int(u["last_reset"] + RESET_COOLDOWN - time.time()))
+    used = len(recent)
+    wait = max(0, int(recent[0]["ts"] + RESET_WINDOW - now)) if used >= RESET_LIMIT else 0
     return jsonify(username=u["username"], joined=u["created_at"], sol=u["sol"], start_sol=u["start_sol"],
                    auto_claim=bool(u["auto_claim"]), unclaimed_sol=unc["s"], unclaimed_n=unc["n"],
-                   reset_wait=wait, min_usd=RESET_MIN_USD, max_usd=RESET_MAX_USD, default_sol=START_SOL)
+                   reset_wait=wait, resets_used=used, resets_remaining=max(0, RESET_LIMIT-used),
+                   reset_limit=RESET_LIMIT, reset_window=RESET_WINDOW,
+                   min_usd=RESET_MIN_USD, max_usd=RESET_MAX_USD, default_sol=START_SOL)
 
 
 @app.post("/api/settings")
@@ -1145,21 +1867,32 @@ def api_account_reset():
         if not sp:
             return jsonify(error="SOL price unavailable, try again in a moment"), 503
         new_sol = round(usd / sp, 6)
+
     con = db()
     try:
-        con.execute("BEGIN")
-        reset_sql = "SELECT last_reset FROM users WHERE id=?"
+        con.execute("BEGIN" if isinstance(con, PostgresConnection) else "BEGIN IMMEDIATE")
+        lock_sql = "SELECT id FROM users WHERE id=?"
         if isinstance(con, PostgresConnection):
-            reset_sql += " FOR UPDATE"
-        u = con.execute(reset_sql, (uid,)).fetchone()
-        wait = int(u["last_reset"] + RESET_COOLDOWN - time.time())
-        if wait > 0:
+            lock_sql += " FOR UPDATE"
+        if not con.execute(lock_sql, (uid,)).fetchone():
             con.execute("ROLLBACK")
-            return jsonify(error="You can start over again in %d min" % (wait // 60 + 1)), 429
+            session.clear()
+            return jsonify(error="Account not found. Log in again."), 401
+
+        now = int(time.time())
+        recent = con.execute("SELECT ts FROM account_resets WHERE user_id=? AND ts>? ORDER BY ts ASC",
+                             (uid, now - RESET_WINDOW)).fetchall()
+        if len(recent) >= RESET_LIMIT:
+            wait = max(1, int(recent[0]["ts"] + RESET_WINDOW - now))
+            con.execute("ROLLBACK")
+            return jsonify(error="You've used both account resets for this 7-day period.",
+                           resets_remaining=0, reset_wait=wait), 429
+
         con.execute("DELETE FROM positions WHERE user_id=?", (uid,))
         con.execute("DELETE FROM trades WHERE user_id=?", (uid,))
         con.execute("UPDATE users SET sol=?, start_sol=?, last_reset=? WHERE id=?",
-                    (new_sol, new_sol, int(time.time()), uid))
+                    (new_sol, new_sol, now, uid))
+        con.execute("INSERT INTO account_resets(user_id, ts) VALUES(?,?)", (uid, now))
         con.execute("COMMIT")
     except Exception:
         try:
@@ -1169,10 +1902,19 @@ def api_account_reset():
         raise
     finally:
         con.close()
-    return jsonify(ok=True, balance_sol=new_sol, start_sol=new_sol)
+    return jsonify(ok=True, balance_sol=new_sol, start_sol=new_sol,
+                   resets_remaining=max(0, RESET_LIMIT - len(recent) - 1), resets_used=len(recent) + 1)
 
 
 # ---------- Pages ----------
+@app.get("/sw.js")
+def service_worker():
+    response = send_from_directory(app.static_folder, "sw.js", mimetype="application/javascript")
+    response.headers["Cache-Control"] = "no-cache"
+    response.headers["Service-Worker-Allowed"] = "/"
+    return response
+
+
 @app.route("/")
 def home():
     return render_template("home.html", active="home")
@@ -1203,6 +1945,23 @@ def leaderboard():
 @app.route("/settings")
 def settings_page():
     return render_template("settings.html", active="settings")
+
+
+@app.route("/profile/edit")
+def profile_edit_page():
+    return render_template("profile_edit.html", active="settings")
+
+
+@app.route("/profile/<username>")
+def public_profile(username):
+    if not USER_RE.match(username):
+        abort(404)
+    return render_template("profile.html", active="profile", username=username)
+
+
+@app.route("/replay/<int:trade_id>")
+def trade_replay_page(trade_id):
+    return render_template("replay.html", active="portfolio", trade_id=trade_id)
 
 
 @app.route("/about")

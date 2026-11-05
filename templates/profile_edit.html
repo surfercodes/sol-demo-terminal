@@ -1,0 +1,17 @@
+{% extends "base.html" %}
+{% block title %}Edit profile · SOL Demo{% endblock %}
+{% block content %}
+<div class="profile-edit-wrap" id="profileEditor">
+  <div class="profile-edit-head"><span class="profile-eyebrow">YOUR IDENTITY</span><h1>Edit public profile</h1><p>Give your trading profile a face and a little personality. No following system, just your profile and your stats.</p></div>
+  <section class="profile-edit-card">
+    <div class="profile-edit-avatar-row"><div class="profile-avatar edit-avatar" id="editAvatar">?</div><div><b>Profile picture</b><p>Square PNG, JPG or WebP. It will be resized before saving.</p><label class="cta2" for="avatarFile">Choose image</label><input id="avatarFile" type="file" accept="image/png,image/jpeg,image/webp" hidden><button class="profile-remove-avatar" id="removeAvatar" type="button">Remove</button></div></div>
+    <form id="profileForm">
+      <label class="profile-field">Display name<input id="displayName" maxlength="32" placeholder="How should people see you?"></label>
+      <label class="profile-field">Bio<textarea id="profileBio" maxlength="180" rows="3" placeholder="A little about you…"></textarea><small><span id="bioCount">0</span>/180</small></label>
+      <label class="profile-field">Profile theme<select id="profileTheme"><option value="theme_slate">Slate · Starter</option></select><small>Earn achievements to unlock more themes.</small></label>
+      <div class="profile-save-row"><span id="profileSaveState">Your username cannot be changed.</span><button class="cta2 main" id="saveProfile" type="submit">Save profile</button></div>
+    </form>
+  </section>
+</div>
+{% endblock %}
+{% block scripts %}<script src="{{ url_for('static', filename='js/profile-edit.js', v=20) }}"></script>{% endblock %}

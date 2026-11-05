@@ -81,3 +81,80 @@ STAGE 16 — MOTION & NAVIGATION PEAK POLISH
 - Added subtle hero-glow parallax, horizontal rail scroll polish, and more consistent interaction transitions.
 - All motion respects prefers-reduced-motion; the app remains fully usable without animation support.
 - Bumped static asset versions to prevent stale CSS/JavaScript from being reused by browsers.
+
+
+STAGE 17 — DEXSCREENER SYNC, RISK CONTROLS & PREMIUM MOTION
+- Token quote data now comes from DexScreener's current Solana token-pairs endpoint. The token header, market-cap/liquidity snapshot, chart selection, and simulated trade fill all use the same selected pool. Every simulated order requests a fresh server-side quote; browser prices are never trusted for execution.
+- Market cap uses DexScreener's reported marketCap field only. FDV is kept separate and is never substituted for market cap. Missing market cap or liquidity is shown as unavailable; the app no longer fabricates liquidity estimates. Buys are capped using reported pool liquidity.
+- The DexScreener Live chart is now the default. Optional Pro candles show USD-per-token candles from indexed history and receive live quote ticks from DexScreener; the Pro chart no longer scales price into a locally inferred market-cap number.
+- The quote value flashes green or red when DexScreener reports a price/market-cap move. Stale quotes are identified, and simulated trading is paused when the upstream quote is too old. A successful trade immediately paints the same quote used for its fill.
+- ATH is explicitly labeled as an indexed selected-pool high. It combines indexed pool candle history with prices observed by this app; completeness is indicated in the UI. Estimated ATH market cap is labeled as an estimate because historical circulating supply is not provided by the quote endpoint. Old one-page ATH values are not reused.
+- Open simulated positions now support percentage-based stop loss and take profit. When a level is crossed, the whole paper position is closed against the current DexScreener quote and recorded in the trade history with a STOP LOSS or TAKE PROFIT reason. The browser checks about every 10 seconds while the user is signed in and the app tab is visible; this is not a server-side background guarantee.
+- Account resets are limited to two in any rolling seven-day period. The reset history is stored separately from positions/trades, so clearing a portfolio does not restore reset allowance. The settings page shows remaining resets and the next availability estimate.
+- Token back buttons now return to the same-origin previous page when available. Search suggestions have loading, focus, and staggered entrance motion. A new visual layer adds restrained glass surfaces, spring-like interaction feedback, quote glow, and refined responsive controls while honoring reduced-motion preferences.
+- Static asset versions are bumped to Stage 17. Existing account, trade, reward, and PostgreSQL/SQLite schemas are migrated additively; no database is intentionally wiped by this code update.
+
+IMPORTANT LIMITATIONS
+- This remains a simulated paper-trading site. No real wallet, blockchain transaction, or withdrawal is involved.
+- Stop-loss/take-profit checks run only while a user is signed in with the app open and the tab visible. Browser suspension, network outages, Render sleep, or third-party API delays can delay a simulated exit; do not treat these as guaranteed broker orders.
+- DexScreener can omit market cap or pool liquidity for some pairs. In those cases the app shows N/A and may block simulated buys rather than invent a number.
+- Pool ATH data depends on GeckoTerminal's indexed history for the selected pool and may be incomplete for newly created or unindexed pools.
+
+
+STAGE 18 — MARKET DATA PROVENANCE & ATH POLISH
+- DexScreener remains the primary live quote, MC, FDV and liquidity feed. The app uses its documented Solana token-pairs endpoint and selects the deepest reported pool.
+- If DexScreener has no liquidity value for that pool, GeckoTerminal pool reserve is queried as a cached fallback; missing values remain N/A rather than being fabricated.
+- GeckoTerminal indexed daily OHLCV is used for selected-pool ATH. A 1,000-candle scan is used to respect the public API's caching/rate limits; older pools are marked partial, not falsely described as complete. Prices observed by the app are retained as a lower-bound high.
+- ATH tile glows when a verified indexed high is within 1%, and pulses more strongly within 0.25%.
+- Live quote, market cap and simulated buy fills continue to use the same DexScreener snapshot source. Pro candles remain a separate historical chart source only.
+
+STAGE 19 — COMMUNITY, PROFILES & MOBILE APP EXPERIENCE
+- Added editable public trader profiles with display name, bio and cropped/resized avatar upload. Profiles show public demo portfolio value, realised/unrealised P&L, win rate, open positions, recent closed trades and a 30-day realised performance curve. No follow/follower system is included.
+- Added public trade replay pages for recorded closed demo trades. Replay visualises the recorded entry/exit fill and P&L; it is explicitly not presented as tick-by-tick historical market playback. Legacy trades without stored entry prices estimate entry from recorded P&L percentage and are labelled as estimated.
+- Replaced the leaderboard experience with daily, rolling seven-day and all-time performance tabs, retaining the previous reward-history tab. Rankings link to public trader profiles through the shared profile experience.
+- Added traction alert snapshots based on changes in DexScreener five-minute volume and buy/sell activity. Alerts require measured growth and a minimum activity threshold, are deduplicated for 15 minutes per token, and are surfaced in the in-app activity centre. These are heuristic signals, not recommendations or guarantees.
+- Added the mobile installable PWA shell: manifest, app icons, standalone display mode, Android install prompt and iOS Add to Home Screen guidance. The service worker caches static assets only; account pages, API responses, balances, prices and trade actions remain network-only.
+- Added a responsive mobile layout pass for the home/start hero, profile, profile editor, replay, navigation, notification panel and modal sizing, including safe-area spacing and reduced-motion support.
+- Existing watchlist support is retained. The home page continues to render the user's saved watchlist.
+- Database changes are additive for SQLite and PostgreSQL. Existing account, positions, trades, rewards, reset history and ATH data are not intentionally deleted.
+
+STAGE 19 LIMITATIONS / NOTES
+- Traction alerts are generated when the shared trending feed is refreshed by visitors; the app does not run a dedicated always-on background scanner. Alert detection therefore depends on site traffic and third-party market-data availability.
+- PWA installation is available on supported mobile browsers. iOS users must use Safari's Share → Add to Home Screen flow. This is not an APK or Play Store release.
+- The PWA service worker does not cache dynamic pages or API data, so live quotes, login, trading and leaderboard require connectivity.
+- Public profiles expose demo balances, open positions and demo trade statistics to other visitors, as requested. Users should avoid putting private information in their profile bio.
+- Public trade replay is a visual recap of stored fills, not a historical candle/tick reconstruction.
+- This remains a demo simulator only. No real Solana transactions, wallet custody or withdrawals are involved.
+
+
+Stage 19.1 community additions
+- Performance leaderboard pays only the top 5 positions at UTC daily settlement: 1st 0.80, 2nd 0.50, 3rd 0.35, 4th 0.20, 5th 0.15 demo SOL (2.00 demo SOL total per day). Eligibility requires at least 0.01 demo SOL realised daily profit.
+- Separate community leaderboard ranks earned achievements, social-task badges, active-day streaks and active time.
+- Achievement unlocks and completed community tasks are stored server-side in achievement_unlocks and community_tasks.
+- Social tasks are user-confirmed for X follow and Telegram join because the external services do not expose a reliable public verification endpoint. Share badge is awarded after native share resolves or a link-copy fallback succeeds.
+- Profile themes unlock through achievements; users can equip only themes they have unlocked.
+- Reward celebrations are marked seen server-side once and auto-close in the browser after nine seconds.
+- Active time is counted by visible-page heartbeats; browser tab suspension pauses counting.
+- The original Stage 19.1 embedded chart used token-price mode. Stage 19.3 supersedes that setting with embedded market-cap candlesticks.
+
+STAGE 19.2 — DAILY REWARD CAP
+- Daily performance rewards are limited to the top five eligible traders: 1st 0.80, 2nd 0.50, 3rd 0.35, 4th 0.20 and 5th 0.15 demo SOL (2.00 total per UTC day).
+- The daily leaderboard keeps the wider eligible ranking visible, but only positions 1–5 display and receive a reward.
+- Previously recorded reward payouts remain unchanged; the new schedule applies to future settlements after this update.
+
+
+STAGE 19.3 — MARKET-CAP EMBEDDED CHART SYNC
+- The default token-page chart remains the native DexScreener embedded chart, forced to market-cap mode and candlestick style. The default interval remains 1 minute.
+- Saved DexScreener chart preferences are ignored for the embed so they cannot silently switch the page back to price mode or line style.
+- The chart pair is the same deepest selected Solana pool used by the server quote. The open-position panel refreshes from the same DexScreener token snapshot, so current MC, token price and unrealised P&L move from one quote source.
+- The token page checks for a newer position quote more frequently (about every 1.8 seconds), while the shared server cache remains 2.2 seconds to avoid excessive calls against DexScreener's 300-requests/minute token-pairs API limit. The embedded DexScreener chart controls its own internal update cadence; this app cannot force its iframe to publish candles faster than DexScreener does.
+- Removed the unsupported 1-second option from the embedded chart controls. Other chart intervals remain selectable; 1 minute is selected by default. The optional Pro chart is explicitly labelled as price candles, not MC candles.
+
+
+STAGE 19.3 — MOBILE FIT PASS
+- Reworked token-page mobile metrics into a 2×2 grid so market cap, liquidity, volume and change remain readable on narrow screens.
+- Kept the DexScreener market-cap candlestick embed full-width and responsive, with the default 1-minute interval unchanged.
+- Put Live MC / Pro price-candle mode on its own row and kept all five timeframe buttons visible without horizontal clipping.
+- Tightened position-card and contract/info wrapping for narrow phones, reduced-width devices and landscape orientation.
+- Improved mobile search, settings cards, leaderboard tabs and profile section wrapping.
+- Bumped static asset URLs and the service-worker shell cache to prevent stale mobile CSS/JS from being reused.

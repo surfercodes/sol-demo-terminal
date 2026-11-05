@@ -28,39 +28,23 @@ document.querySelectorAll(".cta, .mini-cta").forEach(btn => btn.addEventListener
   setTimeout(() => s.remove(), 600);
 }));
 
-// ---- "support" checklist (remembered in this browser) ----
-let done = [];
-try { done = JSON.parse(localStorage.getItem("aboutSteps") || "[]"); } catch (e) {}
-
-function paintSteps() {
-  document.querySelectorAll(".step").forEach(s => s.classList.toggle("done", done.includes(s.dataset.step)));
-  const n = STEPS.filter(s => done.includes(s)).length;
-  $("progFill").style.width = (n / STEPS.length * 100) + "%";
-  $("progTxt").textContent = n === STEPS.length ? "All done. You're a legend 🙌" : n + " of 3 done";
+// ---- server-backed community tasks and profile badges ----
+const taskNames = {x:"Follow @KRYPTO1NG on X",tg:"Join the trading Telegram",share:"Share SOL Demo Terminal"};
+let taskState = {};
+async function loadTasks(){
+  const host=$("taskBadges");
+  if(!window.ME){ $("progTxt").textContent="Log in to earn your community badges"; host.innerHTML=""; return; }
+  try{const r=await fetch("/api/achievements",{cache:"no-store"});if(!r.ok)throw new Error("login");const d=await r.json();taskState={};(d.tasks||[]).forEach(t=>taskState[t.id]=t.completed);paintTasks();}
+  catch(e){$("progTxt").textContent="Log in to earn your community badges";}
 }
-function markStep(step) {
-  if (!done.includes(step)) {
-    done.push(step);
-    try { localStorage.setItem("aboutSteps", JSON.stringify(done)); } catch (e) {}
-    paintSteps();
-    if (STEPS.every(s => done.includes(s))) toast("Thank you for the support! 🙌");
-  }
+function paintTasks(){
+  document.querySelectorAll(".step[data-step]").forEach(el=>{const done=!!taskState[el.dataset.step];el.classList.toggle("done",done);const b=el.querySelector(".task-confirm");if(b){b.disabled=done;b.textContent=done?"Badge earned":"Confirm task";}});
+  const n=Object.values(taskState).filter(Boolean).length;$("progFill").style.width=(n/3*100)+"%";$("progTxt").textContent=n===3?"All 3 community badges earned 🙌":n+" of 3 community badges earned";
+  $("taskBadges").innerHTML=Object.keys(taskNames).filter(k=>taskState[k]).map(k=>`<span class="community-badge">✦ ${taskNames[k]}</span>`).join("");
 }
-document.querySelectorAll("a[data-step], button[data-step]").forEach(el =>
-  el.addEventListener("click", () => markStep(el.dataset.step)));
-paintSteps();
-
-// ---- share ----
-$("shareBtn").addEventListener("click", async () => {
-  const url = location.origin;
-  const text = "Paper-trade Solana memecoins with real prices and win demo SOL daily";
-  if (navigator.share) {
-    try { await navigator.share({ title: "SOL Demo Terminal", text, url }); } catch (e) {}
-  } else {
-    try { await navigator.clipboard.writeText(url); toast("Link copied. Send it to a friend!"); }
-    catch (e) { toast("Copy this link: " + url); }
-  }
-});
+document.querySelectorAll(".task-confirm").forEach(btn=>btn.addEventListener("click",async()=>{if(!window.ME){openAuth("login");return;}const task=btn.dataset.task;try{const r=await fetch("/api/community-task/"+task,{method:"POST",headers:{"Content-Type":"application/json"},body:"{}"});const d=await r.json();if(!r.ok)throw new Error(d.error||"Could not save task");taskState[task]=true;paintTasks();toast("Community badge earned! ✨");}catch(e){toast(e.message||"Could not save badge");}}));
+$("shareBtn").addEventListener("click",async()=>{const url=location.origin,text="Try SOL Demo Terminal — practice with live Solana market data.";try{if(navigator.share){await navigator.share({title:"SOL Demo Terminal",text,url});}else{await navigator.clipboard.writeText(url);toast("Link copied — send it to a friend!");}if(window.ME){const r=await fetch("/api/community-task/share",{method:"POST",headers:{"Content-Type":"application/json"},body:"{}"});if(r.ok){taskState.share=true;paintTasks();toast("Share badge earned!");}}}catch(e){if(e.name!=="AbortError")toast("Could not share the link");}});
+document.addEventListener("me",loadTasks);loadTasks();
 
 // ---- live numbers that count up ----
 function countUp(el, to, decimals) {

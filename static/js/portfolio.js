@@ -52,7 +52,7 @@ function render() {
 
 function tradeRow(t) {
   return `<div class="tr">
-    <span class="tag ${t.side}">${t.side === "buy" ? "BUY" : "SELL"}</span>
+    <span class="tag ${t.side}">${t.exit_reason ? esc(t.exit_reason) : (t.side === "buy" ? "BUY" : "SELL")}</span>
     <span><b>${esc(t.symbol)}</b> <span class="mut">${esc(compact(t.tokens))}</span></span>
     <span>${s2(t.sol)}${t.pnl_sol != null ? ` <span class="${t.pnl_sol >= 0 ? "up" : "dn"}">${s2p(t.pnl_sol)}</span>` : ""}</span>
     <span class="tm mut">${ago(t.ts)}</span>
@@ -112,4 +112,5 @@ $("pfLogout").addEventListener("click", async () => { await api("/api/logout"); 
 document.addEventListener("me", start);
 document.addEventListener("solprice", render);
 document.addEventListener("curchange", render);
+document.addEventListener("riskexit", () => { historyInitialized = false; load(); });
 if (window.ME_LOADED) start();

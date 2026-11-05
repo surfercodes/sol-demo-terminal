@@ -29,7 +29,7 @@ function kingHTML(t) {
       <span class="pill ${cls}">${txt}</span></div>
     <div class="k-mc">$${compact(t.mcap)}<small>market cap</small></div>
     ${bar}
-    <div class="mini"><span>Vol 6h $${compact(t.vol6)}</span><span>Liq ${t.liq_est ? "~" : ""}$${compact(t.liq)}</span></div>
+    <div class="mini"><span>Vol 6h $${compact(t.vol6)}</span><span>Liq ${t.liq != null ? "$" + compact(t.liq) : "N/A"}</span></div>
     <div class="k-go"><span class="cta2 main sm">Trade now →</span></div>
   </div>`;
 }

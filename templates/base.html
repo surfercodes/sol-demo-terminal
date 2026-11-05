@@ -4,9 +4,16 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="theme-color" content="#07080b">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="SOL Demo">
+  <link rel="manifest" href="{{ url_for('static', filename='manifest.webmanifest') }}">
+  <link rel="apple-touch-icon" href="{{ url_for('static', filename='icons/icon-192.png') }}">
   <title>{% block title %}SOL Demo Terminal{% endblock %}</title>
-  <link rel="stylesheet" href="{{ url_for('static', filename='css/styles.css', v=16) }}">
-  <link rel="stylesheet" href="{{ url_for('static', filename='css/v2.css', v=16) }}">
+  <link rel="stylesheet" href="{{ url_for('static', filename='css/styles.css', v=22) }}">
+  <link rel="stylesheet" href="{{ url_for('static', filename='css/v2.css', v=22) }}">
+  <link rel="stylesheet" href="{{ url_for('static', filename='css/v3.css', v=22) }}">
 </head>
 <body class="{% block bodyclass %}{% endblock %}">
   <header class="nav">
@@ -27,7 +34,7 @@
       <button data-cur="USD">USD</button><button data-cur="SOL">SOL</button>
     </div>
     <div class="solprice" id="solPrice">SOL $--</div>
-    <div class="notice-wrap"><button class="notice-btn" id="noticeBtn" type="button" aria-label="Activity notifications">♢<i id="noticeCount" hidden>0</i></button><div class="notice-panel" id="noticePanel" hidden><div class="notice-head"><b>Live activity</b><button type="button" id="noticeRead">Mark read</button></div><div id="noticeList"><div class="notice-empty">Loading activity…</div></div></div></div>
+    <div class="notice-wrap"><button class="notice-btn" id="noticeBtn" type="button" aria-label="Activity and traction alerts">♢<i id="noticeCount" hidden>0</i></button><div class="notice-panel" id="noticePanel" hidden><div class="notice-head"><b>Activity centre</b><button type="button" id="noticeRead">Mark read</button></div><div class="notice-tabs"><button type="button" class="on" data-notice-tab="activity">Activity</button><button type="button" data-notice-tab="traction">Traction alerts</button></div><div id="noticeList"><div class="notice-empty">Loading activity…</div></div><div id="tractionList" hidden><div class="notice-empty">Watching for tokens gaining traction…</div></div></div></div>
     <div class="auth" id="auth"></div>
   </header>
   <div class="ticker" id="ticker"><div class="ticker-track" id="tickerTrack"></div></div>
@@ -89,9 +96,10 @@
     </div>
   </div>
 
+  <button class="app-install" id="appInstall" type="button" hidden><span>＋</span> Install SOL Demo</button>
   <div class="toast" id="toast"></div>
-  <script src="{{ url_for('static', filename='js/common.js', v=14) }}"></script>
+  <script src="{{ url_for('static', filename='js/common.js', v=22) }}"></script>
   {% block scripts %}{% endblock %}
-  <script src="{{ url_for('static', filename='js/motion.js', v=16) }}"></script>
+  <script src="{{ url_for('static', filename='js/motion.js', v=22) }}"></script>
 </body>
 </html>
