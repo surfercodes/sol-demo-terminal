@@ -710,15 +710,37 @@ def api_trade():
             pnl = pnl_pct = None
             entry_mc = mcap
             con.execute("UPDATE users SET sol = sol - ? WHERE id=?", (sol_amount, user["id"]))
-            con.execute("""
-                INSERT INTO positions(user_id, ca, symbol, name, image, tokens, cost_sol, cost_usd)
-                VALUES(?,?,?,?,?,?,?,?)
-                ON CONFLICT(user_id, ca) DO UPDATE SET     tokens = positions.tokens + EXCLUDED.tokens,     cost_sol = positions.cost_sol + EXCLUDED.cost_sol,     cost_usd = positions.cost_usd + EXCLUDED.cost_usd,     symbol = EXCLUDED.symbol,     name = EXCLUDED.name,     image = EXCLUDED.image
-                    tokens = positions.tokens + excluded.tokens, cost_sol = positions.cost_sol + excluded.cost_sol, cost_usd = positions.cost_usd + excluded.cost_usd,,
-                    cost_sol = cost_sol + excluded.cost_sol,
-                    cost_usd = cost_usd + excluded.cost_usd,
-                    symbol = excluded.symbol, name = excluded.name, image = excluded.image
-            """, (user["id"], ca, t["symbol"], t["name"], t["image"], tokens, sol_amount, usd))
+                       trade_values = (
+                user["id"], ca, t["symbol"], t["name"],
+                t["image"], tokens, sol_amount, usd
+            )
+
+            if isinstance(con, PostgresConnection):
+                con.execute("""
+                    INSERT INTO positions AS p
+                    (user_id, ca, symbol, name, image, tokens, cost_sol, cost_usd)
+                    VALUES(?,?,?,?,?,?,?,?)
+                    ON CONFLICT(user_id, ca) DO UPDATE SET
+                        tokens = p.tokens + EXCLUDED.tokens,
+                        cost_sol = p.cost_sol + EXCLUDED.cost_sol,
+                        cost_usd = p.cost_usd + EXCLUDED.cost_usd,
+                        symbol = EXCLUDED.symbol,
+                        name = EXCLUDED.name,
+                        image = EXCLUDED.image
+                """, trade_values)
+            else:
+                con.execute("""
+                    INSERT INTO positions
+                    (user_id, ca, symbol, name, image, tokens, cost_sol, cost_usd)
+                    VALUES(?,?,?,?,?,?,?,?)
+                    ON CONFLICT(user_id, ca) DO UPDATE SET
+                        tokens = tokens + excluded.tokens,
+                        cost_sol = cost_sol + excluded.cost_sol,
+                        cost_usd = cost_usd + excluded.cost_usd,
+                        symbol = excluded.symbol,
+                        name = excluded.name,
+                        image = excluded.image
+                """, trade_values)
         else:
             pos = con.execute("SELECT * FROM positions WHERE user_id=? AND ca=?",
                               (user["id"], ca)).fetchone()
