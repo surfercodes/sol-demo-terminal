@@ -1,43 +1,122 @@
-/* SOL Demo Terminal — smooth scroll polish
-   Lightweight, one-time reveal animations and a subtle page progress line.
-   Respects the user's reduced-motion preference. */
+/* SOL Demo Terminal — Stage 16 motion system
+   Scroll-aware navigation, refined reveals, page transitions and touch polish.
+   Lightweight, progressive-enhancement only, and respects reduced-motion. */
 (() => {
   "use strict";
 
-  const reduceMotion = window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-  const revealSelector = [
-    "main > .blk", "main > .welcome", "main > .hero", ".king", ".cta-end",
-    ".card:not(.lb-row):not(.enter)", ".hf", ".s3", ".st-card", ".stat", ".podium",
-    "body.tokpage .tk-head", "body.tokpage .chartbox", "body.tokpage .ctf",
-    "body.tokpage .pos", "body.tokpage .stabs", "body.tokpage .sec:not(.off)",
-    "body.tokpage .mile", "body.tokpage .press", "body.tokpage .info"
-  ].join(",");
+  const body = document.body;
+  const root = document.documentElement;
+  const motionPreference = window.matchMedia
+    ? window.matchMedia("(prefers-reduced-motion: reduce)")
+    : { matches: false };
+  const reduceMotion = motionPreference.matches;
 
-  // Progress indicator: gives a quiet sense of where the reader is on long pages.
+  // --- Scroll progress + direction-aware header --------------------------------
   const progress = document.createElement("div");
   progress.className = "page-scroll-progress";
   progress.setAttribute("aria-hidden", "true");
-  document.body.appendChild(progress);
+  body.appendChild(progress);
 
-  let progressQueued = false;
-  const updateProgress = () => {
-    if (progressQueued) return;
-    progressQueued = true;
-    requestAnimationFrame(() => {
-      const max = document.documentElement.scrollHeight - window.innerHeight;
-      const ratio = max > 0 ? Math.min(1, Math.max(0, window.scrollY / max)) : 0;
-      progress.style.transform = `scaleX(${ratio})`;
-      document.body.classList.toggle("has-scrolled", window.scrollY > 12);
-      progressQueued = false;
-    });
-  };
-  window.addEventListener("scroll", updateProgress, { passive: true });
-  window.addEventListener("resize", updateProgress, { passive: true });
-  updateProgress();
+  const topButton = document.createElement("button");
+  topButton.className = "scroll-top";
+  topButton.type = "button";
+  topButton.setAttribute("aria-label", "Scroll to top");
+  topButton.title = "Back to top";
+  topButton.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 14 6-6 6 6"/></svg><span>Top</span>';
+  body.appendChild(topButton);
+  topButton.addEventListener("click", () => {
+    window.scrollTo({ top: 0, behavior: reduceMotion ? "auto" : "smooth" });
+  });
 
+  let lastY = window.scrollY || 0;
+  let scrollFrame = false;
+  let scrollStopTimer = 0;
+  let parallaxEls = [];
+  if (!reduceMotion) {
+    parallaxEls = Array.from(document.querySelectorAll(".hero .glow, .ab-hero .glow"));
+  }
+
+  function updateScroll() {
+    const y = Math.max(0, window.scrollY || 0);
+    const max = Math.max(0, root.scrollHeight - window.innerHeight);
+    const ratio = max ? Math.min(1, y / max) : 0;
+    const delta = y - lastY;
+
+    progress.style.transform = `scaleX(${ratio})`;
+    body.classList.toggle("has-scrolled", y > 14);
+    body.classList.toggle("scrolling-down", delta > 1 && y > 90);
+    body.classList.toggle("scrolling-up", delta < -1 && y > 90);
+    body.classList.toggle("nav-compact", y > 90);
+    topButton.classList.toggle("visible", y > 520);
+    root.style.setProperty("--page-scroll", `${Math.round(ratio * 1000) / 10}%`);
+
+    if (parallaxEls.length) {
+      const offset = Math.min(58, y * 0.075);
+      parallaxEls.forEach((el, i) => {
+        el.style.setProperty("--parallax-y", `${Math.round(offset * (i % 2 ? -0.55 : 0.45))}px`);
+      });
+    }
+
+    lastY = y;
+    scrollFrame = false;
+    clearTimeout(scrollStopTimer);
+    body.classList.add("is-scrolling");
+    scrollStopTimer = window.setTimeout(() => body.classList.remove("is-scrolling"), 150);
+  }
+
+  function requestScrollUpdate() {
+    if (scrollFrame) return;
+    scrollFrame = true;
+    window.requestAnimationFrame(updateScroll);
+  }
+  window.addEventListener("scroll", requestScrollUpdate, { passive: true });
+  window.addEventListener("resize", requestScrollUpdate, { passive: true });
+  updateScroll();
+
+  // --- Cross-page transitions (supported browsers only) ------------------------
+  // CSS View Transitions handle the actual snapshot; this only marks intentional
+  // same-origin navigation so the new page can use its entrance treatment.
+  if (!reduceMotion) {
+    document.addEventListener("click", event => {
+      const link = event.target.closest("a[href]");
+      if (!link || event.defaultPrevented || event.button !== 0 ||
+          event.metaKey || event.ctrlKey || event.shiftKey || event.altKey ||
+          link.target || link.hasAttribute("download")) return;
+      let destination;
+      try { destination = new URL(link.href, window.location.href); } catch (_) { return; }
+      if (destination.origin !== window.location.origin ||
+          destination.pathname === window.location.pathname && destination.search === window.location.search ||
+          link.href.includes("#")) return;
+      body.classList.add("page-leaving");
+    }, { capture: true });
+  }
+
+  // Add a small, clear interaction response to primary navigation controls.
+  document.querySelectorAll(".nav nav a, .bnav a").forEach(link => {
+    link.addEventListener("pointerdown", () => {
+      link.classList.remove("nav-tap");
+      void link.offsetWidth;
+      link.classList.add("nav-tap");
+      window.setTimeout(() => link.classList.remove("nav-tap"), 520);
+    }, { passive: true });
+  });
+
+  // --- Reveal system -------------------------------------------------------------
+  // Reveal page sections and smaller content groups; dynamic cards are observed too.
   if (reduceMotion || !("IntersectionObserver" in window)) return;
 
-  const seen = new WeakSet();
+  const revealSelector = [
+    "main > .blk", "main > .welcome", "main > .hero", "main > .search",
+    "main > .stub", "main > #pfMain", "main > .lb-head", "main > .ab-hero",
+    "main > .ab-stats", "main > .sec", "main > .cta-end",
+    "#king", ".grid > .card:not(.enter)", ".hscroll > .card:not(.enter)",
+    ".trades > .tr", ".trades > .empty", ".steps3 > .s3", ".hfeat > .hf",
+    ".wl-grid > .stat", ".stats > .stat", ".astat", ".step", ".faq",
+    ".tk-head", ".tk-snapshot > .tk-snap", ".chartbox", ".ctf", ".pos",
+    ".stabs", ".press", ".miles > .mile", ".info", ".trade", ".pnl-dialog"
+  ].join(",");
+
+  const watched = new WeakSet();
   const observer = new IntersectionObserver(entries => {
     entries.forEach(entry => {
       if (!entry.isIntersecting) return;
@@ -46,58 +125,53 @@
     });
   }, {
     root: null,
-    rootMargin: "0px 0px -7% 0px",
-    threshold: 0.08
+    rootMargin: "0px 0px -6% 0px",
+    threshold: 0.07
   });
 
-  function isHidden(el) {
-    return !!el.closest("[hidden], .off");
+  function hiddenByAncestor(el) {
+    return !!el.closest("[hidden], .off, [aria-hidden='true']");
   }
 
   function watch(el) {
-    if (!(el instanceof Element) || seen.has(el) || isHidden(el)) return;
-    seen.add(el);
-
-    // A restrained cascade for grids and repeated cards; no delays on large sections.
-    if (el.matches(".card, .stat, .hf, .s3, .mile")) {
-      const siblings = el.parentElement ? Array.from(el.parentElement.children) : [];
+    if (!(el instanceof Element) || watched.has(el) || hiddenByAncestor(el)) return;
+    watched.add(el);
+    const group = el.parentElement;
+    if (group && el.matches(".card, .stat, .hf, .s3, .mile, .astat, .step, .faq, .tk-snap")) {
+      const siblings = Array.from(group.children).filter(node => node.matches && node.matches(el.tagName.toLowerCase() + (el.classList.length ? "." + Array.from(el.classList).join(".") : "")));
       const index = Math.max(0, siblings.indexOf(el));
-      el.style.setProperty("--sr-delay", `${Math.min(index, 5) * 48}ms`);
+      el.style.setProperty("--sr-delay", `${Math.min(index, 6) * 55}ms`);
     }
-
     el.classList.add("sr-ready");
     observer.observe(el);
   }
 
-  function scan(root) {
-    if (!root) return;
-    if (root instanceof Element && root.matches(revealSelector)) watch(root);
-    if (root.querySelectorAll) root.querySelectorAll(revealSelector).forEach(watch);
+  function scan(node) {
+    if (!node || node.nodeType !== Node.ELEMENT_NODE && node !== document) return;
+    if (node instanceof Element && node.matches(revealSelector)) watch(node);
+    if (node.querySelectorAll) node.querySelectorAll(revealSelector).forEach(watch);
   }
 
   scan(document);
 
-  // Catch token cards loaded later, newly revealed positions, and switched tabs.
+  // Token tabs, account panels and async-loaded lists can appear after page load.
   const mutations = new MutationObserver(records => {
     records.forEach(record => {
       if (record.type === "childList") {
-        record.addedNodes.forEach(node => {
-          if (node.nodeType === Node.ELEMENT_NODE) scan(node);
-        });
-      } else if (record.type === "attributes") {
-        // Only rescan elements whose visibility can change dynamically.
-        // Ignore routine class updates (for example the body scroll state).
-        if (record.attributeName === "hidden" ||
-            (record.attributeName === "class" && record.target.matches(".sec, .pos"))) {
-          scan(record.target);
-        }
+        record.addedNodes.forEach(node => { if (node.nodeType === Node.ELEMENT_NODE) scan(node); });
+      } else if (record.type === "attributes" &&
+          (record.attributeName === "hidden" || record.attributeName === "class")) {
+        scan(record.target);
       }
     });
   });
-  mutations.observe(document.body, {
+  mutations.observe(body, {
     childList: true,
     subtree: true,
     attributes: true,
     attributeFilter: ["hidden", "class"]
   });
+
+  // Refresh the observer's collection after images, fonts and async content settle.
+  window.addEventListener("load", () => scan(document), { once: true });
 })();

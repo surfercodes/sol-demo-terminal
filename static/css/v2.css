@@ -757,3 +757,80 @@ a:focus-visible,button:focus-visible,input:focus-visible,select:focus-visible,te
   .page-scroll-progress{display:none}
   .nav,.hf,.s3,.st-card,.mile,.stat{transition:none!important}
 }
+
+/* =====================================================================
+   STAGE 16 — motion system, scroll rhythm and navigation finish
+   ===================================================================== */
+@view-transition{navigation:auto}
+::view-transition-old(root){animation:sd-page-out .20s ease both}
+::view-transition-new(root){animation:sd-page-in .34s cubic-bezier(.2,.8,.2,1) both}
+@keyframes sd-page-out{to{opacity:.72;filter:blur(2px);transform:scale(.995)}}
+@keyframes sd-page-in{from{opacity:.72;filter:blur(2px);transform:translateY(9px) scale(.995)}to{opacity:1;filter:none;transform:none}}
+
+/* Scroll progress has a clearer signal without taking visual space. */
+.page-scroll-progress{height:3px;z-index:700;background:linear-gradient(90deg,#25c978 0%,#3df08a 42%,#c6f432 78%,#8be9ff 100%);box-shadow:0 0 13px rgba(61,240,138,.48);transform-origin:left center}
+.page-scroll-progress::after{content:"";position:absolute;right:0;top:-2px;width:7px;height:7px;border-radius:50%;background:#eafff2;box-shadow:0 0 12px #3df08a;opacity:var(--progress-tip,1)}
+body.is-scrolling .page-scroll-progress{height:4px;box-shadow:0 0 17px rgba(61,240,138,.65)}
+
+/* Header tightens slightly on scroll; it never vanishes or steals screen space. */
+.nav{will-change:padding,background-color;transition:padding .28s cubic-bezier(.2,.8,.2,1),background .25s ease,border-color .25s ease,box-shadow .25s ease}
+body.nav-compact .nav{padding-top:8px;padding-bottom:8px}
+body.nav-compact .logo{font-size:18px}
+.nav nav a{position:relative;overflow:hidden;transition:color .2s ease,background .22s ease,transform .22s cubic-bezier(.2,.8,.2,1),box-shadow .22s ease}
+.nav nav a::after{content:"";position:absolute;inset:0;background:linear-gradient(110deg,transparent 25%,rgba(255,255,255,.13) 48%,transparent 70%);transform:translateX(-125%);transition:transform .5s ease;pointer-events:none}
+.nav nav a:hover{transform:translateY(-2px);box-shadow:0 7px 18px rgba(0,0,0,.2)}
+.nav nav a:hover::after{transform:translateX(125%)}
+.nav nav a.on{box-shadow:0 5px 18px rgba(61,240,138,.16)}
+.logo{transition:transform .24s ease,letter-spacing .24s ease}
+.logo:hover{transform:translateY(-1px);letter-spacing:.3px}
+body.page-leaving main{opacity:.72;transform:translateY(4px);transition:opacity .16s ease,transform .16s ease}
+
+/* Floating return-to-top control. It stays above the phone's bottom navigation. */
+.scroll-top{position:fixed;right:24px;bottom:24px;z-index:34;display:inline-flex;align-items:center;gap:7px;padding:10px 13px;border:1px solid rgba(61,240,138,.3);border-radius:999px;background:rgba(15,20,25,.9);color:#eafaf1;box-shadow:0 10px 28px rgba(0,0,0,.32),0 0 18px rgba(61,240,138,.08);backdrop-filter:blur(14px);-webkit-backdrop-filter:blur(14px);font-size:12px;font-weight:850;opacity:0;visibility:hidden;pointer-events:none;transform:translateY(12px) scale(.94);transition:opacity .24s ease,visibility .24s ease,transform .3s cubic-bezier(.2,.8,.2,1),border-color .2s ease,box-shadow .2s ease;cursor:pointer}
+.scroll-top svg{width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:2.2;stroke-linecap:round;stroke-linejoin:round}
+.scroll-top.visible{opacity:1;visibility:visible;pointer-events:auto;transform:translateY(0) scale(1)}
+.scroll-top:hover{border-color:var(--green);box-shadow:0 12px 30px rgba(0,0,0,.38),0 0 20px rgba(61,240,138,.17);transform:translateY(-3px)}
+.scroll-top:active{transform:scale(.94)}
+
+/* More expressive but still subtle reveal motion. Stagger is set by motion.js. */
+@media(prefers-reduced-motion:no-preference){
+  .sr-ready{opacity:0;transform:translate3d(0,28px,0) scale(.985);filter:blur(3px);transition:opacity .62s cubic-bezier(.2,.7,.2,1),transform .72s cubic-bezier(.16,1,.3,1),filter .62s ease;transition-delay:var(--sr-delay,0ms);will-change:opacity,transform}
+  .sr-ready.sr-visible{opacity:1;transform:translate3d(0,0,0) scale(1);filter:none;will-change:auto}
+  .sr-ready.sr-visible.card,.sr-ready.sr-visible .stat{transition-duration:.54s,.64s,.54s}
+  .hero .glow,.ab-hero .glow{translate:0 var(--parallax-y,0px);will-change:translate}
+  .nav-tap{animation:sd-nav-tap .48s cubic-bezier(.2,.8,.2,1)}
+  @keyframes sd-nav-tap{0%{transform:scale(1)}38%{transform:scale(.93)}72%{transform:scale(1.035)}100%{transform:scale(1)}}
+  .bnav a{position:relative;overflow:hidden}
+  .bnav a::before{content:"";position:absolute;top:0;left:28%;right:28%;height:2px;border-radius:0 0 4px 4px;background:var(--green);opacity:0;transform:scaleX(.35);transition:opacity .22s ease,transform .3s cubic-bezier(.2,.8,.2,1)}
+  .bnav a.on::before{opacity:1;transform:scaleX(1)}
+  .bnav a.on svg{animation:navpop .5s cubic-bezier(.2,.8,.2,1)}
+  .bnav a:active{transform:scale(.94)}
+  .hero,.ab-hero{isolation:isolate}
+  .hero h1,.ab-hero h1{animation:sd-title-in .72s cubic-bezier(.16,1,.3,1) both}
+  @keyframes sd-title-in{from{opacity:0;transform:translateY(15px);letter-spacing:-.04em}to{opacity:1;transform:none;letter-spacing:normal}}
+}
+
+/* Natural-feeling momentum and snapping for horizontal content strips. */
+.hscroll,.fchips,.ctf,.tabs,.stabs{scroll-snap-stop:normal;overscroll-behavior-inline:contain;scrollbar-gutter:stable}
+.hscroll{scroll-padding-inline:18px}
+.hscroll>.card{scroll-snap-align:start}
+
+@media(max-width:900px){
+  .scroll-top{right:13px;bottom:calc(84px + env(safe-area-inset-bottom,0px));padding:9px 11px}
+  body.tokpage .scroll-top{bottom:calc(94px + env(safe-area-inset-bottom,0px))}
+  body.nav-compact .nav{padding-top:7px;padding-bottom:7px}
+  .page-scroll-progress{height:3px}
+}
+@media(max-width:430px){
+  .scroll-top{font-size:11px;padding:8px 10px}
+  .scroll-top svg{width:14px;height:14px}
+}
+@media(prefers-reduced-motion:reduce){
+  ::view-transition-old(root),::view-transition-new(root){animation:none!important}
+  .page-scroll-progress{box-shadow:none;height:2px}
+  .scroll-top{transition:none!important}
+  .sr-ready,.sr-ready.sr-visible{opacity:1!important;transform:none!important;filter:none!important;transition:none!important;will-change:auto!important}
+  .hero .glow,.ab-hero .glow{translate:none!important;will-change:auto!important}
+  .nav,.nav nav a,.logo,.bnav a,.scroll-top{animation:none!important;transition:none!important}
+  body.page-leaving main{opacity:1;transform:none}
+}

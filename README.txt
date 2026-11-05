@@ -70,3 +70,14 @@ STAGE 15 — SCROLL & FINISHING POLISH
 - Smoothed touch scrolling and horizontal card rails.
 - Added consistent keyboard focus feedback and restrained hover polish.
 - Honors prefers-reduced-motion accessibility settings.
+
+
+STAGE 16 — MOTION & NAVIGATION PEAK POLISH
+- Expanded viewport reveal choreography with restrained staggered motion for sections, token metrics, cards, trade panels and list rows.
+- Added scroll-aware header compaction and scroll direction state without hiding navigation.
+- Enhanced the page progress indicator and added a floating, safe-area-aware Back to Top control.
+- Added progressive same-origin cross-page view transitions where supported by the browser.
+- Refined desktop and mobile navigation feedback, including tap response and active-state indicators.
+- Added subtle hero-glow parallax, horizontal rail scroll polish, and more consistent interaction transitions.
+- All motion respects prefers-reduced-motion; the app remains fully usable without animation support.
+- Bumped static asset versions to prevent stale CSS/JavaScript from being reused by browsers.
