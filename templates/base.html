@@ -11,9 +11,9 @@
   <link rel="manifest" href="{{ url_for('static', filename='manifest.webmanifest') }}">
   <link rel="apple-touch-icon" href="{{ url_for('static', filename='icons/icon-192.png') }}">
   <title>{% block title %}SOL Demo Terminal{% endblock %}</title>
-  <link rel="stylesheet" href="{{ url_for('static', filename='css/styles.css', v=22) }}">
-  <link rel="stylesheet" href="{{ url_for('static', filename='css/v2.css', v=22) }}">
-  <link rel="stylesheet" href="{{ url_for('static', filename='css/v3.css', v=22) }}">
+  <link rel="stylesheet" href="{{ url_for('static', filename='css/styles.css', v=23) }}">
+  <link rel="stylesheet" href="{{ url_for('static', filename='css/v2.css', v=23) }}">
+  <link rel="stylesheet" href="{{ url_for('static', filename='css/v3.css', v=24) }}">
 </head>
 <body class="{% block bodyclass %}{% endblock %}">
   <header class="nav">
@@ -98,8 +98,8 @@
 
   <button class="app-install" id="appInstall" type="button" hidden><span>＋</span> Install SOL Demo</button>
   <div class="toast" id="toast"></div>
-  <script src="{{ url_for('static', filename='js/common.js', v=22) }}"></script>
+  <script src="{{ url_for('static', filename='js/common.js', v=24) }}"></script>
   {% block scripts %}{% endblock %}
-  <script src="{{ url_for('static', filename='js/motion.js', v=22) }}"></script>
+  <script src="{{ url_for('static', filename='js/motion.js', v=24) }}"></script>
 </body>
 </html>

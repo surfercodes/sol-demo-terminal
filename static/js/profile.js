@@ -16,6 +16,33 @@ function renderCurve(points) {
   const area = line + ` L ${pts[pts.length-1][0]} ${h-pad} L ${pts[0][0]} ${h-pad} Z`;
   host.innerHTML = `<svg viewBox="0 0 ${w} ${h}" preserveAspectRatio="none" role="img" aria-label="Realised profit and loss performance chart"><defs><linearGradient id="equityFill" x1="0" x2="0" y1="0" y2="1"><stop offset="0" stop-color="#67e8a2" stop-opacity=".28"/><stop offset="1" stop-color="#67e8a2" stop-opacity="0"/></linearGradient></defs><path d="${area}" fill="url(#equityFill)"/><path d="${line}" fill="none" stroke="#70efad" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="1200" stroke-dashoffset="1200" class="equity-line"/><circle cx="${pts[pts.length-1][0]}" cy="${pts[pts.length-1][1]}" r="5" fill="#a6ffd0" class="equity-dot"/></svg><div class="equity-range"><span>${esc(points[0].label)}</span><span>${esc(points[points.length-1].label)}</span></div>`;
 }
+
+function achievementSymbol(id) {
+  let path = '<path d="M12 3.5l2.5 5.1 5.6.8-4 3.9.9 5.6-5-2.7-5 2.7.9-5.6-4-3.9 5.6-.8z"/>';
+  if (id.startsWith('streak_')) path = '<circle cx="12" cy="12" r="7.5"/><path d="M12 2.5v3M21.5 12h-3M12 21.5v-3M2.5 12h3M12 8v4l2.8 1.8"/>';
+  else if (id.startsWith('trades_') || id === 'first_trade' || id === 'first_profit' || id === 'profits_10') path = '<path d="M4 18V9m6 9V5m6 13v-7m4 7H2"/><path d="M3 7l5-3 5 4 7-5"/>';
+  else if (id.startsWith('time_')) path = '<circle cx="12" cy="12" r="8.5"/><path d="M12 7v5l3.5 2"/>';
+  else if (['regular','veteran','og','legend'].includes(id)) path = '<path d="M12 3l7 3v5c0 4.5-2.8 7.5-7 10-4.2-2.5-7-5.5-7-10V6z"/><path d="M8.5 12l2.2 2.2 4.8-5"/>';
+  return `<svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">${path}</svg>`;
+}
+function communitySymbol(id) {
+  if (id === 'x') return '<span class="badge-letter">X</span>';
+  if (id === 'tg') return '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 4L3.8 10.7c-.9.4-.8 1.6.1 1.9l4.2 1.4 1.5 4.4c.3.9 1.5 1 1.9.2L21 4z"/><path d="M8.1 14l8-6.1-5.9 8.5"/></svg>';
+  return '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="6" cy="12" r="2.4"/><circle cx="18" cy="6" r="2.4"/><circle cx="18" cy="18" r="2.4"/><path d="M8.2 11l7.6-4M8.2 13l7.6 4"/></svg>';
+}
+function renderMilestones(d) {
+  const achievements = d.achievements || [];
+  const badges = d.community_badges || [];
+  $p('prAchievementCount').textContent = `${achievements.length} earned`;
+  $p('prAchievements').innerHTML = achievements.length ? achievements.map((a,i)=>
+    `<article class="profile-achievement-card" style="--card-index:${Math.min(i,8)}"><div class="achievement-medal">${achievementSymbol(a.id)}</div><div class="achievement-copy"><b>${esc(a.name)}</b><small>${esc(a.description || 'Milestone unlocked')}</small><span>UNLOCKED${a.unlocked_at ? ' · ' + new Date(a.unlocked_at*1000).toLocaleDateString(undefined,{month:'short',year:'numeric'}) : ''}</span></div></article>`
+  ).join('') : '<div class="profile-chart-empty">No achievements unlocked yet. Keep building your activity history.</div>';
+  $p('prBadgeCount').textContent = `${badges.length} earned`;
+  $p('prBadges').innerHTML = badges.length ? badges.map(b=>
+    `<div class="profile-community-badge"><div class="community-badge-mark">${communitySymbol(b.id)}</div><div><b>${esc(b.name)}</b><small>COMMUNITY BADGE</small></div><span class="badge-check" aria-label="Earned">✓</span></div>`
+  ).join('') : '<div class="profile-chart-empty">No community badges yet.</div>';
+}
+
 function render(d) {
   document.title = `${d.display_name} (@${d.username}) · SOL Demo`;
   $p('publicProfile').classList.add(d.profile_theme || 'theme_slate');
@@ -27,22 +54,19 @@ function render(d) {
   $p('prOnline').classList.toggle('is-online', !!d.online);
   const joined = new Date(d.joined*1000).toLocaleDateString(undefined,{month:'short',year:'numeric'});
   $p('prJoined').textContent = 'Joined ' + joined;
+  $p('prActiveTime').textContent = (Number(d.active_seconds || 0) / 3600).toFixed(1) + 'h';
+  $p('prStreak').textContent = Number(d.streak_days || 0).toLocaleString();
+  renderMilestones(d);
   $p('prRoi').textContent = signed(d.net_sol);
   $p('prRoi').className = Number(d.net_sol) >= 0 ? 'up' : 'dn';
   const stats = [
     ['Portfolio value', solVal(d.total_sol), 'Cash + open positions'],
     ['Realised P&L', signed(d.net_sol), `${Number(d.roi_pct)>=0?'+':''}${Number(d.roi_pct).toFixed(1)}% total return`],
     ['Unrealised P&L', signed(d.unrealized_sol), 'Open positions'],
-    ['Win rate', d.win_rate == null ? '—' : Number(d.win_rate).toFixed(1)+'%', `${d.wins} wins · ${d.losses} losses`],
-    ['Current streak', `${Number(d.streak_days||0)} days`, 'Consecutive active UTC days'],
-    ['Active time', `${(Number(d.active_seconds||0)/3600).toFixed(1)}h`, 'Time spent with the app visible']
+    ['Win rate', d.win_rate == null ? '—' : Number(d.win_rate).toFixed(1)+'%', `${d.wins} wins · ${d.losses} losses`]
   ];
   $p('prStats').innerHTML = stats.map((x,i)=>`<div class="profile-stat" style="--delay:${i*65}ms"><span>${x[0]}</span><b class="${i===1||i===2 ? (Number(i===1?d.net_sol:d.unrealized_sol)>=0?'up':'dn') : ''}">${x[1]}</b><small>${x[2]}</small></div>`).join('');
   renderCurve(d.equity_curve);
-  const achievements=d.achievements||[];
-  $p('prAchievementCount').textContent=achievements.length+' unlocked';
-  $p('prAchievements').innerHTML=achievements.length?achievements.map(a=>`<div class="achievement-card"><span class="ach-icon">✦</span><b>${esc(a.name)}</b><small>Unlocked ${new Date(a.unlocked_at*1000).toLocaleDateString()}</small></div>`).join(''):'<div class="profile-chart-empty">No achievements unlocked yet.</div>';
-  const badges=d.community_badges||[]; $p('prCommunityBadges').innerHTML=badges.map(b=>`<span class="community-badge">✦ ${esc(b.name)}</span>`).join('');
   const positions = d.positions || [];
   $p('prPosCount').textContent = positions.length + (positions.length===1?' position':' positions');
   $p('prPositions').innerHTML = positions.length ? positions.map(p=>`<a class="profile-position" href="/token/${encodeURIComponent(p.ca)}"><span class="profile-token-avatar">${p.image?`<img src="${esc(p.image)}" alt="">`:esc((p.symbol||'?').slice(0,1))}</span><span class="profile-token-name"><b>${esc(p.symbol||'TOKEN')}</b><small>${esc(p.name||'Solana token')}</small></span><span class="profile-token-value"><b>${solVal(p.value_sol)}</b><small class="${Number(p.pnl_sol)>=0?'up':'dn'}">${signed(p.pnl_sol)} · ${Number(p.pnl_pct||0).toFixed(1)}%</small></span></a>`).join('') : '<div class="profile-chart-empty">No open positions right now.</div>';

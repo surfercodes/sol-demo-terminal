@@ -1522,7 +1522,9 @@ def api_trader(username):
         task_rows = con2.execute("SELECT task,completed_at FROM community_tasks WHERE user_id=? ORDER BY completed_at", (u["id"],)).fetchall()
         streak_row = con2.execute("SELECT streak_days,active_seconds FROM users WHERE id=?", (u["id"],)).fetchone()
     finally: con2.close()
-    achievement_data = [{"id":r["achievement"],"name":ACHIEVEMENTS.get(r["achievement"],(r["achievement"],))[0],"unlocked_at":r["unlocked_at"]} for r in unlocked_rows]
+    achievement_data = [{"id":r["achievement"],"name":ACHIEVEMENTS.get(r["achievement"],(r["achievement"],))[0],
+                         "description":ACHIEVEMENTS.get(r["achievement"],("","Milestone unlocked"))[1],
+                         "unlocked_at":r["unlocked_at"]} for r in unlocked_rows]
     task_data = [{"id":r["task"],"name":SOCIAL_TASKS.get(r["task"],r["task"]),"completed_at":r["completed_at"]} for r in task_rows]
     return jsonify(username=u["username"], display_name=u["display_name"] or u["username"],
                    bio=u["bio"] or "", avatar=u["avatar"], joined=u["created_at"],

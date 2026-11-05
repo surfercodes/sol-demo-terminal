@@ -158,3 +158,11 @@ STAGE 19.3 — MOBILE FIT PASS
 - Tightened position-card and contract/info wrapping for narrow phones, reduced-width devices and landscape orientation.
 - Improved mobile search, settings cards, leaderboard tabs and profile section wrapping.
 - Bumped static asset URLs and the service-worker shell cache to prevent stale mobile CSS/JS from being reused.
+
+
+Stage 19.5 profile polish:
+- Fixed the account-header profile image so uploaded pictures remain in a small, cropped avatar instead of expanding the header.
+- Added direct View profile and Edit profile links to the portfolio page.
+- Restored earned achievements and community badges on public profiles with custom vector decorations (no emoji artwork).
+- Added a subtle animated streak indicator without a flame or emoji icon.
+- Preserved token page information, chart and trading files from Stage 19.4 unchanged.
