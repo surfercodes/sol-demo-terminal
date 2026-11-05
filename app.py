@@ -713,7 +713,7 @@ def api_trade():
             con.execute("""
                 INSERT INTO positions(user_id, ca, symbol, name, image, tokens, cost_sol, cost_usd)
                 VALUES(?,?,?,?,?,?,?,?)
-                ON CONFLICT(user_id, ca) DO UPDATE SET
+                ON CONFLICT(user_id, ca) DO UPDATE SET     tokens = positions.tokens + EXCLUDED.tokens,     cost_sol = positions.cost_sol + EXCLUDED.cost_sol,     cost_usd = positions.cost_usd + EXCLUDED.cost_usd,     symbol = EXCLUDED.symbol,     name = EXCLUDED.name,     image = EXCLUDED.image
                     tokens = positions.tokens + excluded.tokens, cost_sol = positions.cost_sol + excluded.cost_sol, cost_usd = positions.cost_usd + excluded.cost_usd,,
                     cost_sol = cost_sol + excluded.cost_sol,
                     cost_usd = cost_usd + excluded.cost_usd,
