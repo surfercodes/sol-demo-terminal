@@ -38,3 +38,13 @@ BEFORE GOING LIVE
 - Set SESSION_COOKIE_SECURE=1 when HTTPS is enabled.
 - Use a persistent disk for the project directory because the SQLite database is stored beside app.py.
 - This is still a demo simulator: it does not send real Solana transactions and the displayed prices depend on third-party data providers.
+
+
+STAGE 12 HOTFIX / TERMINAL REFRESH
+- Fixed local SQLite trade execution: SQLite does not support PostgreSQL's FOR UPDATE clause. The row lock is now only used on PostgreSQL.
+- Unexpected trade errors are logged server-side and returned as a clear JSON error instead of an opaque HTML 500 page.
+- Bumped static asset versions so browsers fetch the new chart and trade UI code.
+- Refreshed the trade panel and added a clear BUY FILLED / SELL FILLED chart animation with an amount, SOL value, and particle burst.
+- Browser candle-history cache now lasts 60 seconds for faster repeat visits.
+
+This remains a paper-trading simulator only.

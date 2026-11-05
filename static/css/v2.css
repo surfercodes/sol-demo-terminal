@@ -446,3 +446,75 @@ button:active,.btn:active,.mini:active,.ab:active{transform:scale(.97)}
   main>.blk,main>.welcome,main>.hero{animation:stageEnter .35s ease-out both}
   @keyframes stageEnter{from{opacity:.72;transform:translateY(7px)}to{opacity:1;transform:none}}
 }
+
+/* Fast trade confirmation animation inspired by live launchpad terminals */
+.chartbox{position:relative}
+.trade-flash{position:absolute;z-index:8;left:50%;top:44%;display:flex;align-items:center;gap:10px;padding:11px 16px;border-radius:12px;font-weight:800;letter-spacing:.04em;pointer-events:none;transform:translate(-50%,-50%) scale(.72);opacity:0;box-shadow:0 12px 42px #0008;animation:tradeFlash 1.45s cubic-bezier(.16,1,.3,1) forwards}
+.trade-flash b{font-size:18px}.trade-flash span{font-size:13px;font-weight:700;color:#fff}.trade-flash.is-buy{background:linear-gradient(110deg,#0c8b50,#23d77b);color:#041b10}.trade-flash.is-sell{background:linear-gradient(110deg,#a51f43,#fa5578);color:#fff}
+.chartbox.trade-pop:after{content:"";position:absolute;inset:0;z-index:7;pointer-events:none;background:radial-gradient(circle at 50% 45%,#35ed8b26,transparent 58%);animation:chartTradePulse .55s ease-out forwards}
+.chartbox.trade-pop:has(.trade-flash.is-sell):after{background:radial-gradient(circle at 50% 45%,#fb557826,transparent 58%)}
+@keyframes tradeFlash{0%{opacity:0;transform:translate(-50%,-35%) scale(.72)}18%{opacity:1;transform:translate(-50%,-50%) scale(1.04)}32%{transform:translate(-50%,-50%) scale(1)}78%{opacity:1}100%{opacity:0;transform:translate(-50%,-72%) scale(.96)}}
+@keyframes chartTradePulse{0%{opacity:0}25%{opacity:1}100%{opacity:0}}
+@media(prefers-reduced-motion:reduce){.trade-flash,.chartbox.trade-pop:after{animation-duration:.01ms}}
+
+
+/* ===== Stage 12: redesigned trade terminal + visible execution feedback ===== */
+.trade{position:relative;isolation:isolate;padding:18px;border-radius:22px;overflow:hidden;background:linear-gradient(155deg,#171d25 0%,#10141b 62%,#111a18 100%);border:1px solid #29323c;box-shadow:0 18px 48px #0005}
+.trade:before{content:"";position:absolute;inset:0 0 auto;height:2px;background:linear-gradient(90deg,transparent,#43e58d 28%,#63b6ff 72%,transparent);opacity:.75;pointer-events:none}
+.trade-head{display:flex;justify-content:space-between;align-items:center;gap:10px;margin:1px 0 16px}
+.trade-head h3{font-size:20px;letter-spacing:-.4px;margin:4px 0 0;color:#f2f5f8}
+.trade-kicker{font-size:10px;font-weight:900;letter-spacing:1.8px;color:#7f91a4}
+.trade-live{display:inline-flex;align-items:center;gap:6px;padding:6px 9px;border:1px solid #2c493d;border-radius:99px;background:#10251b;color:#8de8b5;font-size:9px;font-weight:900;letter-spacing:1px;white-space:nowrap}
+.trade-live i{width:6px;height:6px;border-radius:50%;background:#48e08b;box-shadow:0 0 0 4px #48e08b20;animation:tradeLivePulse 1.8s infinite}
+@keyframes tradeLivePulse{50%{box-shadow:0 0 0 7px #48e08b00}}
+.trade-wallet{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin:14px 0 18px}
+.trade-wallet .bal{display:flex;flex-direction:column;align-items:flex-start;gap:5px;margin:0;padding:11px 12px;border:1px solid #2a333d;border-radius:13px;background:#0c1117;color:#8793a2;font-size:11px}
+.trade-wallet .bal b{font-size:14px;color:#f3f6f8;font-variant-numeric:tabular-nums}
+.trade .ttabs{background:#0a0f14;border:1px solid #27313a;padding:4px;border-radius:13px}
+.trade .ttabs button{font-size:14px;border-radius:10px;font-weight:900;letter-spacing:.2px}
+.trade #tabBuy.on{background:linear-gradient(135deg,#3de68e,#20b96c);color:#06180e;box-shadow:0 5px 18px #35db842c}
+.trade #tabSell.on{background:linear-gradient(135deg,#ff6d82,#dd3659);color:#fff;box-shadow:0 5px 18px #f34f6b2c}
+.trade .lbl{margin-top:16px;color:#a7b2bf;font-weight:800;letter-spacing:.2px}
+.trade .amt{background:#090e13;border:1px solid #303b46;border-radius:14px;min-height:58px}
+.trade .amt:focus-within{border-color:#55db99;box-shadow:0 0 0 3px #36d98916}
+.trade .amt input{font-size:23px;font-weight:850;letter-spacing:-.4px}
+.trade .amt span{font-size:12px;color:#aebac7}
+.trade .quick button{background:#151c24;border-color:#2d3742;color:#d8e0e8;border-radius:10px;font-size:12px;font-weight:800;padding:10px 4px}
+.trade .quick button:hover{background:#1d2a27;border-color:#45d88d;color:#a8f3cb}
+.trade .recv{margin:14px 2px 13px;padding-top:12px;border-top:1px solid #29323c;font-size:12px}
+.trade .recv b{color:#e7edf3;font-variant-numeric:tabular-nums}
+.trade .act{min-height:56px;border-radius:14px;font-size:15px;font-weight:950;letter-spacing:.4px;box-shadow:0 8px 22px #0004;transition:transform .16s,filter .16s,box-shadow .16s}
+.trade .act.buy{background:linear-gradient(110deg,#42ed9a,#20b86b);color:#052014}
+.trade .act.sell{background:linear-gradient(110deg,#ff7188,#d93459);color:#fff}
+.trade .act:hover{filter:brightness(1.08);transform:translateY(-1px)}
+.trade .act:active{transform:scale(.985)}
+.trade .act.loading{filter:saturate(.72);pointer-events:none}
+.trade .hint{color:#82909e;font-size:11px;line-height:1.45;margin:10px 8px 0}
+.trade .tbond{border-color:#2a333d}
+.trade .maxhint{font-size:11px;color:#8b98a7;min-height:14px}
+.trade .sheet-grab{display:none}
+.chartbox{position:relative;isolation:isolate}
+.trade-stage{position:absolute;z-index:20;inset:0;display:none;overflow:hidden;pointer-events:none}
+.trade-stage.show{display:block}
+.trade-stage:before{content:"";position:absolute;inset:0;opacity:0;animation:fillWash 1.35s ease-out both}
+.trade-stage[data-side="buy"]:before{background:radial-gradient(ellipse at 50% 48%,#37eb922e,transparent 62%)}
+.trade-stage[data-side="sell"]:before{background:radial-gradient(ellipse at 50% 48%,#ff537b2e,transparent 62%)}
+.fill-card{position:absolute;left:50%;top:48%;width:min(310px,calc(100% - 32px));padding:17px 19px 16px;border-radius:18px;border:1px solid #ffffff2a;background:linear-gradient(145deg,#1a2428f5,#10151bf5);box-shadow:0 22px 80px #000b;backdrop-filter:blur(14px);transform:translate(-50%,-36%) scale(.78);opacity:0;animation:fillCardIn 2.35s cubic-bezier(.16,1,.3,1) forwards}
+.trade-stage[data-side="buy"] .fill-card{border-color:#45e99a88}
+.trade-stage[data-side="sell"] .fill-card{border-color:#ff668188}
+.fill-top{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:13px}
+.fill-badge{font-size:10px;letter-spacing:1.4px;font-weight:1000;color:#062113;background:#54efa0;padding:6px 9px;border-radius:7px}
+.trade-stage[data-side="sell"] .fill-badge{background:#ff7188;color:#fff}
+.fill-live{font-size:9px;letter-spacing:1px;color:#9daab5;font-weight:900}
+.fill-amount{display:inline-block;font-size:clamp(27px,5vw,40px);line-height:1;font-weight:1000;letter-spacing:-1.5px;color:#68f2aa;font-variant-numeric:tabular-nums;animation:fillNumber .48s .12s both}
+.trade-stage[data-side="sell"] .fill-amount{color:#ff8095}
+.fill-symbol{display:inline-block;margin-left:7px;font-size:15px;font-weight:900;color:#f2f5f8}
+.fill-detail{margin-top:11px;padding-top:10px;border-top:1px solid #ffffff17;font-size:12px;color:#c1ccd5;font-weight:700}
+.fill-spark{position:absolute;left:50%;top:48%;width:6px;height:6px;border-radius:50%;background:#65f3aa;box-shadow:0 0 13px currentColor;animation:fillSpark .78s ease-out forwards}
+.trade-stage[data-side="sell"] .fill-spark{background:#ff7188}
+@keyframes fillWash{0%{opacity:0}18%{opacity:1}100%{opacity:0}}
+@keyframes fillCardIn{0%{opacity:0;transform:translate(-50%,-28%) scale(.72)}13%{opacity:1;transform:translate(-50%,-50%) scale(1.04)}22%{transform:translate(-50%,-50%) scale(1)}78%{opacity:1}100%{opacity:0;transform:translate(-50%,-68%) scale(.97)}}
+@keyframes fillNumber{from{transform:translateY(9px);filter:blur(3px)}to{transform:none;filter:none}}
+@keyframes fillSpark{0%{opacity:0;transform:translate(-50%,-50%) scale(.3)}15%{opacity:1}100%{opacity:0;transform:translate(var(--dx),var(--dy)) scale(.1)}}
+@media(max-width:900px){.trade{padding:16px}.trade-head{margin-bottom:12px}.trade .sheet-grab{display:flex}}
+@media(prefers-reduced-motion:reduce){.trade-live i,.fill-card,.fill-spark,.trade-stage:before{animation:none!important}.fill-card{opacity:1;transform:translate(-50%,-50%)}}

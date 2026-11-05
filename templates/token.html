@@ -37,6 +37,7 @@
         <iframe id="chart" title="Price chart" allow="clipboard-write"></iframe>
         <div class="pro" id="proChart" hidden></div>
         <div class="pro-note" id="proNote" hidden></div>
+        <div class="trade-stage" id="tradeStage" aria-live="polite" aria-atomic="true"></div>
         <a class="lwc-credit" id="lwcCredit" href="https://www.tradingview.com/" target="_blank" rel="noopener noreferrer" hidden>Charts by TradingView</a>
       </div>
       <div class="ctf" id="ctf">
@@ -88,12 +89,18 @@
 
     <aside class="tk-right">
       <div class="trade" id="tradeBox">
+        <div class="trade-head">
+          <div><span class="trade-kicker">PAPER EXECUTION</span><h3>Trade terminal</h3></div>
+          <span class="trade-live"><i></i> SIMULATED</span>
+        </div>
         <div class="sheet-grab"><i></i><button id="sheetClose" aria-label="Close">×</button></div>
         <div class="ttabs">
           <button id="tabBuy" class="on">Buy</button><button id="tabSell">Sell</button>
         </div>
-        <div class="bal"><span>Demo balance</span><b id="balTxt">–</b></div>
-        <div class="bal"><span>You hold</span><b id="holdTxt">0</b></div>
+        <div class="trade-wallet">
+          <div class="bal"><span>Demo balance</span><b id="balTxt">–</b></div>
+          <div class="bal"><span>You hold</span><b id="holdTxt">0</b></div>
+        </div>
 
         <label class="lbl" id="amtLbl">Amount</label>
         <div class="amt">
@@ -144,4 +151,4 @@
 </div>
 <div class="sheet-bg" id="sheetBg"></div>
 {% endblock %}
-{% block scripts %}<script src="{{ url_for('static', filename='js/token.js', v=11) }}"></script>{% endblock %}
+{% block scripts %}<script src="{{ url_for('static', filename='js/token.js', v=12) }}"></script>{% endblock %}

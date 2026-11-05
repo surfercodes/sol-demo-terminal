@@ -125,7 +125,7 @@ function setMode(m) {
   $("tabBuy").classList.toggle("on", m === "buy");
   $("tabSell").classList.toggle("on", m === "sell");
   $("act").className = "act " + m;
-  $("actTxt").textContent = m === "buy" ? "Buy" : "Sell";
+  $("actTxt").textContent = m === "buy" ? "Buy token" : "Sell token";
   $("amt").value = "";
   updateTrade();
 }
@@ -144,6 +144,7 @@ function updateTrade() {
   // balance (switches with the USD/SOL button)
   $("balTxt").textContent = !window.ME_LOADED ? "–" : !window.ME ? "Log in to trade"
     : (sp ? money(window.ME.sol * sp) : "–");
+  $("actTxt").textContent = (mode === "buy" ? "Buy " : "Sell ") + (T && T.symbol ? T.symbol.toUpperCase() : "token");
   $("holdTxt").textContent = HOLD > 0
     ? compact(HOLD) + " " + (T ? T.symbol : "") + (T && T.price ? " (" + money(HOLD * T.price) + ")" : "")
     : "0";
@@ -220,6 +221,54 @@ function floatChip(host, text, cls) {
   setTimeout(() => el.remove(), 1400);
 }
 
+function chartTradeFlash(trade) {
+  const host = $("tradeStage");
+  if (!host) return;
+  const side = trade.side === "buy" ? "buy" : "sell";
+  const qty = compact(trade.tokens);
+  host.replaceChildren();
+  host.className = "trade-stage show " + side;
+
+  const card = document.createElement("div");
+  card.className = "fill-card";
+  const top = document.createElement("div");
+  top.className = "fill-top";
+  const badge = document.createElement("span");
+  badge.className = "fill-badge";
+  badge.textContent = side === "buy" ? "BUY FILLED" : "SELL FILLED";
+  const live = document.createElement("span");
+  live.className = "fill-live";
+  live.textContent = "JUST NOW";
+  top.append(badge, live);
+  const amount = document.createElement("strong");
+  amount.className = "fill-amount";
+  amount.textContent = (side === "buy" ? "+" : "−") + qty;
+  const symbol = document.createElement("span");
+  symbol.className = "fill-symbol";
+  symbol.textContent = " " + String(trade.symbol || "TOKEN").toUpperCase();
+  const detail = document.createElement("div");
+  detail.className = "fill-detail";
+  detail.textContent = (side === "buy" ? "Spent " : "Received ") + Number(trade.sol || 0).toFixed(4) + " SOL";
+  card.append(top, amount, symbol, detail);
+  host.appendChild(card);
+
+  // A short particle burst makes a successful fill unmistakable without blocking the chart.
+  for (let i = 0; i < 16; i++) {
+    const spark = document.createElement("i");
+    spark.className = "fill-spark";
+    const angle = (Math.PI * 2 * i) / 16;
+    const distance = 42 + Math.random() * 74;
+    spark.style.setProperty("--dx", Math.cos(angle) * distance + "px");
+    spark.style.setProperty("--dy", Math.sin(angle) * distance + "px");
+    host.appendChild(spark);
+  }
+  host.setAttribute("data-side", side);
+  window.setTimeout(() => {
+    host.className = "trade-stage";
+    host.replaceChildren();
+  }, 2450);
+}
+
 // sends the order, plays loader -> tick on `btn`, updates the page. returns true on success.
 async function doTrade(body, btn, host) {
   busy = true;
@@ -242,6 +291,7 @@ async function doTrade(body, btn, host) {
   updateTrade();
   renderPosition(true);
   refreshMarkers();
+  chartTradeFlash(d);
   if (d.side === "buy") {
     floatChip(host, "+" + compact(d.tokens) + " " + d.symbol, "up");
     { const r = btn.getBoundingClientRect(); confetti(r.left + r.width / 2, r.top, 16); }
@@ -468,10 +518,12 @@ $("cmode").addEventListener("click", e => {
 });
 
 async function startPro() {
+  // Fetch the chart library and candle history at the same time to reduce first paint delay.
+  const history = (T && chInt !== "1S") ? fetchBarsFast(chInt) : Promise.resolve(null);
   try { await loadLWC(); }
   catch (e) { toast("Couldn't load the Pro chart. Check your internet."); setChartMode("live"); return; }
   if (!pro) createPro();
-  await loadBars();
+  await loadBars(history);
   refreshMarkers();
 }
 
@@ -492,7 +544,25 @@ function createPro() {
   pro = { chart, series, bars: [], bucket: 60, avg: null, avgKey: null, loadedTf: null };
 }
 
-async function loadBars() {
+async function fetchBarsFast(key) {
+  const cacheKey = "sol-demo-bars:" + ca + ":" + key;
+  try {
+    const cached = JSON.parse(sessionStorage.getItem(cacheKey) || "null");
+    if (cached && Date.now() - cached.at < 60000 && cached.bars) return cached;
+  } catch (e) {}
+  try {
+    const r = await fetch("/api/candles/" + encodeURIComponent(ca) + "?tf=" + encodeURIComponent(key));
+    const d = await r.json();
+    if (r.ok && d.bars) {
+      const item = { at: Date.now(), bars: d.bars };
+      try { sessionStorage.setItem(cacheKey, JSON.stringify(item)); } catch (e) {}
+      return item;
+    }
+  } catch (e) {}
+  return null;
+}
+
+async function loadBars(prefetched) {
   if (!pro || !T) return;
   const key = chInt;
   if (pro.loadedTf === key && pro.bars.length) { drawAvg(); drawMarkers(); return; }
@@ -502,14 +572,13 @@ async function loadBars() {
   pro.series.setData([]);
   pro.chart.applyOptions({ timeScale: { secondsVisible: key === "1S" } });
   $("proNote").hidden = true;
-  if (key !== "1S") {                              // GeckoTerminal has no 1-second history
+  if (key !== "1S") {
     try {
-      const r = await fetch("/api/candles/" + encodeURIComponent(ca) + "?tf=" + encodeURIComponent(key));
-      const d = await r.json();
+      const d = prefetched ? await prefetched : await fetchBarsFast(key);
       const sup = getSupply();
-      if (r.ok && d.bars && d.bars.length && key === chInt)
+      if (d && d.bars && d.bars.length && key === chInt)
         pro.bars = d.bars.map(b => ({ time: b.t, open: b.o * sup, high: b.h * sup, low: b.l * sup, close: b.c * sup }));
-    } catch (e) { /* fall through to live candles */ }
+    } catch (e) { /* build live candles instead */ }
   }
   if (key !== chInt) return;                       // you switched timeframe while this loaded
   pro.series.setData(pro.bars);

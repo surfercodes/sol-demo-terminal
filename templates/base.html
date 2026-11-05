@@ -5,8 +5,8 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="theme-color" content="#07080b">
   <title>{% block title %}SOL Demo Terminal{% endblock %}</title>
-  <link rel="stylesheet" href="{{ url_for('static', filename='css/styles.css', v=11) }}">
-  <link rel="stylesheet" href="{{ url_for('static', filename='css/v2.css', v=11) }}">
+  <link rel="stylesheet" href="{{ url_for('static', filename='css/styles.css', v=12) }}">
+  <link rel="stylesheet" href="{{ url_for('static', filename='css/v2.css', v=12) }}">
 </head>
 <body class="{% block bodyclass %}{% endblock %}">
   <header class="nav">
@@ -90,7 +90,7 @@
   </div>
 
   <div class="toast" id="toast"></div>
-  <script src="{{ url_for('static', filename='js/common.js', v=11) }}"></script>
+  <script src="{{ url_for('static', filename='js/common.js', v=12) }}"></script>
   {% block scripts %}{% endblock %}
 </body>
 </html>

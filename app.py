@@ -11,6 +11,13 @@ import requests
 from flask import Flask, jsonify, render_template, abort, request, session
 from werkzeug.security import check_password_hash, generate_password_hash
 
+try:
+    import psycopg2
+    from psycopg2.extras import RealDictCursor
+except ImportError:  # SQLite remains available for local development
+    psycopg2 = None
+    RealDictCursor = None
+
 app = Flask(__name__)
 app.config["TEMPLATES_AUTO_RELOAD"] = True
 app.config["SEND_FILE_MAX_AGE_DEFAULT"] = 3600
@@ -210,7 +217,30 @@ app.config.update(SESSION_COOKIE_HTTPONLY=True, SESSION_COOKIE_SAMESITE="Lax",
                   PERMANENT_SESSION_LIFETIME=timedelta(days=30))
 
 
+class PostgresConnection:
+    """Small compatibility layer so the existing app can use PostgreSQL or local SQLite."""
+    def __init__(self, url):
+        self.raw = psycopg2.connect(url, cursor_factory=RealDictCursor, sslmode="require")
+        self.raw.autocommit = True
+
+    def execute(self, sql, params=()):
+        # App SQL uses SQLite-style positional ? placeholders; psycopg2 uses %s.
+        sql = sql.replace("?", "%s")
+        cur = self.raw.cursor()
+        cur.execute(sql, params)
+        return cur
+
+    def close(self):
+        self.raw.close()
+
+
 def db():
+    database_url = os.environ.get("DATABASE_URL", "").strip()
+    if database_url:
+        if psycopg2 is None:
+            raise RuntimeError("Install psycopg2-binary to use DATABASE_URL")
+        # Supabase pooler connection strings may use postgres://; psycopg2 accepts it.
+        return PostgresConnection(database_url)
     con = sqlite3.connect(DB_PATH, timeout=20, isolation_level=None)
     con.row_factory = sqlite3.Row
     con.execute("PRAGMA busy_timeout=20000")
@@ -218,6 +248,36 @@ def db():
 
 
 def init_db():
+    if os.environ.get("DATABASE_URL", "").strip():
+        con = db()
+        try:
+            con.execute("""CREATE TABLE IF NOT EXISTS users(
+                id BIGSERIAL PRIMARY KEY, username TEXT NOT NULL, pw_hash TEXT NOT NULL,
+                sol DOUBLE PRECISION NOT NULL, created_at BIGINT NOT NULL,
+                auto_claim INTEGER NOT NULL DEFAULT 1, start_sol DOUBLE PRECISION NOT NULL DEFAULT 1.0,
+                last_reset BIGINT NOT NULL DEFAULT 0, last_seen BIGINT NOT NULL DEFAULT 0)""")
+            con.execute("CREATE UNIQUE INDEX IF NOT EXISTS users_username_lower ON users(LOWER(username))")
+            con.execute("""CREATE TABLE IF NOT EXISTS positions(
+                user_id BIGINT NOT NULL, ca TEXT NOT NULL, symbol TEXT, name TEXT, image TEXT,
+                tokens DOUBLE PRECISION NOT NULL, cost_sol DOUBLE PRECISION NOT NULL,
+                cost_usd DOUBLE PRECISION NOT NULL DEFAULT 0, PRIMARY KEY(user_id, ca))""")
+            con.execute("""CREATE TABLE IF NOT EXISTS trades(
+                id BIGSERIAL PRIMARY KEY, user_id BIGINT NOT NULL, ca TEXT NOT NULL, symbol TEXT, image TEXT,
+                side TEXT NOT NULL, tokens DOUBLE PRECISION NOT NULL, price_usd DOUBLE PRECISION NOT NULL,
+                sol DOUBLE PRECISION NOT NULL, sol_price DOUBLE PRECISION NOT NULL,
+                pnl_sol DOUBLE PRECISION, pnl_pct DOUBLE PRECISION, ts BIGINT NOT NULL,
+                mcap DOUBLE PRECISION, entry_mcap DOUBLE PRECISION)""")
+            con.execute("CREATE INDEX IF NOT EXISTS idx_trades_user ON trades(user_id, ts)")
+            con.execute("CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value TEXT)")
+            con.execute("""CREATE TABLE IF NOT EXISTS rewards(
+                id BIGSERIAL PRIMARY KEY, day TEXT NOT NULL, user_id BIGINT NOT NULL, place INTEGER NOT NULL,
+                sol DOUBLE PRECISION NOT NULL, profit_sol DOUBLE PRECISION NOT NULL,
+                claimed INTEGER NOT NULL DEFAULT 1, seen INTEGER NOT NULL DEFAULT 1)""")
+            con.execute("CREATE TABLE IF NOT EXISTS token_ath(ca TEXT PRIMARY KEY, price DOUBLE PRECISION NOT NULL, ts BIGINT NOT NULL)")
+        finally:
+            con.close()
+        return
+
     con = db()
     con.execute("PRAGMA journal_mode=WAL")
     con.execute("PRAGMA synchronous=NORMAL")
@@ -356,11 +416,14 @@ def api_signup():
     con = db()
     try:
         cur = con.execute(
-            "INSERT INTO users(username, pw_hash, sol, created_at) VALUES(?,?,?,?)",
+            "INSERT INTO users(username, pw_hash, sol, created_at) VALUES(?,?,?,?) RETURNING id",
             (name, generate_password_hash(pw), START_SOL, int(time.time())))
-        uid = cur.lastrowid
-    except sqlite3.IntegrityError:
-        return jsonify(error="That username is taken"), 409
+        uid = cur.fetchone()["id"]
+    except Exception as exc:
+        is_duplicate = isinstance(exc, sqlite3.IntegrityError) or (psycopg2 is not None and isinstance(exc, psycopg2.IntegrityError))
+        if is_duplicate:
+            return jsonify(error="That username is taken"), 409
+        raise
     finally:
         con.close()
     login_session(uid)
@@ -462,7 +525,7 @@ def settle_rewards(now=None):
     today_start = int(now // 86400 * 86400)
     con = db()
     try:
-        con.execute("BEGIN IMMEDIATE")
+        con.execute("BEGIN")
         row = con.execute("SELECT value FROM meta WHERE key='last_settled'").fetchone()
         if row is None:   # first run ever: start counting from yesterday, pay nothing back
             con.execute("INSERT INTO meta(key, value) VALUES('last_settled', ?)",
@@ -623,8 +686,12 @@ def api_trade():
 
     con = db()
     try:
-        con.execute("BEGIN IMMEDIATE")   # lock so two quick clicks can't spend the same SOL
-        user = con.execute("SELECT * FROM users WHERE id=?", (session["uid"],)).fetchone()
+        con.execute("BEGIN")
+        # PostgreSQL can lock the account row; SQLite does not support FOR UPDATE.
+        user_sql = "SELECT * FROM users WHERE id=?"
+        if isinstance(con, PostgresConnection):
+            user_sql += " FOR UPDATE"
+        user = con.execute(user_sql, (session["uid"],)).fetchone()
         if not user:
             raise TradeError("Log in first", 401)
 
@@ -696,8 +763,12 @@ def api_trade():
         con.execute("ROLLBACK")
         return jsonify(error=e.msg), e.code
     except Exception:
-        con.execute("ROLLBACK")
-        raise
+        try:
+            con.execute("ROLLBACK")
+        except Exception:
+            pass
+        app.logger.exception("Trade execution failed")
+        return jsonify(error="Trade could not be completed. Check the server log for details and try again."), 500
     finally:
         con.close()
 
@@ -1009,7 +1080,7 @@ def api_rewards_claim():
         return jsonify(error="Log in first"), 401
     con = db()
     try:
-        con.execute("BEGIN IMMEDIATE")
+        con.execute("BEGIN")
         amt = con.execute("SELECT COALESCE(SUM(sol),0) AS s FROM rewards WHERE user_id=? AND claimed=0",
                           (uid,)).fetchone()["s"]
         if amt > 0:
@@ -1050,8 +1121,11 @@ def api_account_reset():
         new_sol = round(usd / sp, 6)
     con = db()
     try:
-        con.execute("BEGIN IMMEDIATE")
-        u = con.execute("SELECT last_reset FROM users WHERE id=?", (uid,)).fetchone()
+        con.execute("BEGIN")
+        reset_sql = "SELECT last_reset FROM users WHERE id=?"
+        if isinstance(con, PostgresConnection):
+            reset_sql += " FOR UPDATE"
+        u = con.execute(reset_sql, (uid,)).fetchone()
         wait = int(u["last_reset"] + RESET_COOLDOWN - time.time())
         if wait > 0:
             con.execute("ROLLBACK")
