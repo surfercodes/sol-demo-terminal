@@ -15,4 +15,14 @@
   <div class="replay-disclaimer" id="rpDisclaimer">Recorded simulated fills and market prices.</div>
 </div>
 {% endblock %}
-{% block scripts %}<script src="{{ url_for('static', filename='js/replay.js', v=22) }}"></script>{% endblock %}
+{% block scripts %}
+<script defer src="{{ url_for('static', filename='js/replay.js', v=23) }}"></script>
+<script>
+  window.setTimeout(function(){
+    if(window.__REPLAY_STARTED__)return;
+    var message=document.getElementById('rpMomentText'),button=document.getElementById('rpPlay');
+    if(message)message.textContent='Replay script did not load. Reload this page to try again.';
+    if(button){button.disabled=false;button.textContent='↻ Reload replay';button.onclick=function(){location.reload();};}
+  },5000);
+</script>
+{% endblock %}

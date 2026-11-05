@@ -185,6 +185,7 @@ STAGE 21 — NAV, REPLAY AND PROFILE POLISH
 
 STAGE 22 — POSITION REPLAY, UNLOCK NOTICES AND ROUTE MOTION
 - Replay now reconstructs the full position from its first recorded buy through each partial sale to the final exit, with amount and share-of-open-position callouts at each fill.
+- Added a user/token/id trade-history index so replay can locate a position cycle quickly, plus a visible retry when a replay request times out.
 - Replay loads historical pool OHLC candles asynchronously when available. If history is missing or incomplete, it labels the coverage and uses the exact saved fills without fabricating candles.
 - Newly earned achievements and community badges now show a one-time in-app toast; already-collected badges do not repeat the notice.
 - Added a compact same-origin route loading transition and made buy/sell fill animation timings slightly quicker.

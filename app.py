@@ -504,6 +504,7 @@ def init_db():
                 pnl_sol DOUBLE PRECISION, pnl_pct DOUBLE PRECISION, ts BIGINT NOT NULL,
                 mcap DOUBLE PRECISION, entry_mcap DOUBLE PRECISION)""")
             con.execute("CREATE INDEX IF NOT EXISTS idx_trades_user ON trades(user_id, ts)")
+            con.execute("CREATE INDEX IF NOT EXISTS idx_trades_user_ca_id ON trades(user_id, ca, id)")
             con.execute("CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value TEXT)")
             con.execute("""CREATE TABLE IF NOT EXISTS rewards(
                 id BIGSERIAL PRIMARY KEY, day TEXT NOT NULL, user_id BIGINT NOT NULL, place INTEGER NOT NULL,
@@ -574,6 +575,7 @@ def init_db():
         sol REAL NOT NULL, sol_price REAL NOT NULL,
         pnl_sol REAL, pnl_pct REAL, ts INTEGER NOT NULL, exit_reason TEXT, entry_price_usd REAL);
     CREATE INDEX IF NOT EXISTS idx_trades_user ON trades(user_id, ts);
+    CREATE INDEX IF NOT EXISTS idx_trades_user_ca_id ON trades(user_id, ca, id);
     CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value TEXT);
     CREATE TABLE IF NOT EXISTS rewards(
         id INTEGER PRIMARY KEY AUTOINCREMENT,

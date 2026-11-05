@@ -6,7 +6,7 @@ const moneySol=v=>(Number(v)>=0?'+':'')+Number(v||0).toFixed(4)+' demo SOL';
 const chartPrice=v=>v>=1000?'$'+v.toLocaleString(undefined,{maximumFractionDigits:0}):v>=1?'$'+v.toLocaleString(undefined,{maximumFractionDigits:2}):'$'+v.toPrecision(3);
 const tokenAmount=v=>Number(v||0).toLocaleString(undefined,{maximumFractionDigits:3});
 const reducedMotion=window.matchMedia?.('(prefers-reduced-motion: reduce)').matches||false;
-let replayData=null,chartState=null,isPlaying=false,pendingMarketData=null;
+let replayData=null,chartState=null,isPlaying=false,pendingMarketData=null,isLoading=false;
 
 function svgTime(ts){return new Date(ts*1000).toLocaleString(undefined,{month:'short',day:'numeric',hour:'numeric',minute:'2-digit'});}
 function eventDescription(event,d,index,total){
@@ -154,8 +154,24 @@ function render(d){
   $r('rpProgressLabel').textContent='Buy to final sell';draw(d);
 }
 async function load(){
-  try{const response=await fetch('/api/replay/'+encodeURIComponent(tradeId));const data=await response.json();if(!response.ok)throw new Error(data.error||'Replay unavailable');render(data);if(data.market_history_pending)pollMarketHistory(0);}
-  catch(error){replayRoot.innerHTML=`<div class="profile-error">${esc(error.message)}</div>`;}
+  if(isLoading)return;
+  isLoading=true;
+  const button=$r('rpPlay');button.disabled=true;button.textContent='Loading fills…';
+  const slowHint=window.setTimeout(()=>setMoment('Still loading the saved fills · market candles load separately',false),4500);
+  const controller=new AbortController();
+  const timeout=window.setTimeout(()=>controller.abort(),15000);
+  try{
+    const response=await fetch('/api/replay/'+encodeURIComponent(tradeId),{cache:'no-store',signal:controller.signal});
+    const data=await response.json();if(!response.ok)throw new Error(data.error||'Replay unavailable');
+    render(data);if(data.market_history_pending)pollMarketHistory(0);
+  }
+  catch(error){
+    const message=error.name==='AbortError'?'Replay data took too long to load. Tap Retry to try again.':(error.message||'Replay unavailable. Tap Retry to try again.');
+    setMoment(message,true);
+    $r('rpGraph').innerHTML=`<div class="replay-chart-empty"><b>Replay could not load</b><span>${esc(message)}</span></div>`;
+    button.textContent='↻ Retry replay';
+  }
+  finally{window.clearTimeout(timeout);window.clearTimeout(slowHint);isLoading=false;button.disabled=false;}
 }
 async function pollMarketHistory(attempt){
   if(attempt>=8)return;
@@ -174,6 +190,7 @@ async function pollMarketHistory(attempt){
     }catch(_){if(attempt<3)pollMarketHistory(attempt+1);}
   },1100);
 }
-$r('rpPlay')?.addEventListener('click',playReplay);
+$r('rpPlay')?.addEventListener('click',()=>{if(replayData)playReplay();else load();});
 $r('replayBack')?.addEventListener('click',event=>{let sameOrigin=false;try{sameOrigin=!!document.referrer&&new URL(document.referrer).origin===location.origin;}catch(_){}if(sameOrigin&&history.length>1){event.preventDefault();history.back();}});
+window.__REPLAY_STARTED__=true;
 load();
