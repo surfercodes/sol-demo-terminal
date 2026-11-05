@@ -56,6 +56,8 @@ paintCur();
 // small message at the bottom of the screen
 function toast(msg) {
   const t = document.getElementById("toast");
+  t.classList.remove("toast-action");
+  t.removeAttribute("role"); t.removeAttribute("tabindex"); t.removeAttribute("aria-label"); delete t.dataset.href;
   t.textContent = msg;
   t.classList.add("show");
   clearTimeout(toast._t);
@@ -632,6 +634,17 @@ document.getElementById("celeClaim").addEventListener("click", async () => {
   let newestActivity=0, newestTraction=0, unread=0, busy=false, mode='activity';
   const fmtAgo=ts=>{const s=Math.max(0,Math.floor(Date.now()/1000-ts));return s<60?s+'s ago':s<3600?Math.floor(s/60)+'m ago':Math.floor(s/3600)+'h ago'};
   const paintBadge=()=>{badge.textContent=unread>99?'99+':String(unread);badge.hidden=!unread;};
+  function tractionToast(item){
+    const ca=String(item.ca||''), symbol=String(item.symbol||'TOKEN');
+    if(!CA_TEST.test(ca)){toast('⚡ '+symbol+' is gaining traction');return;}
+    const t=document.getElementById('toast');
+    clearTimeout(toast._t);
+    t.textContent='⚡ $'+symbol+' is gaining traction · Open coin';
+    t.dataset.href='/token/'+encodeURIComponent(ca);
+    t.setAttribute('role','link');t.setAttribute('tabindex','0');t.setAttribute('aria-label','Open '+symbol+' token page');
+    t.classList.add('toast-action','show');
+    toast._t=setTimeout(()=>{t.classList.remove('show','toast-action');t.removeAttribute('role');t.removeAttribute('tabindex');t.removeAttribute('aria-label');delete t.dataset.href;},6000);
+  }
   async function refreshActivity(){
     const r=await fetch('/api/activity',{cache:'no-store'}); if(!r.ok)return; const rows=await r.json();
     if(!Array.isArray(rows))return;
@@ -644,12 +657,16 @@ document.getElementById("celeClaim").addEventListener("click", async () => {
   async function refreshTraction(){
     const r=await fetch('/api/traction-alerts',{cache:'no-store'}); if(!r.ok)return; const d=await r.json(); const rows=d.alerts||[];
     const fresh=rows.filter(x=>Number(x.id)>newestTraction);
-    if(newestTraction && fresh.length){ unread=Math.min(99,unread+fresh.length); fresh.slice(0,2).forEach(x=>toast('⚡ '+x.symbol+' is gaining traction')); }
+    if(newestTraction && fresh.length){ unread=Math.min(99,unread+fresh.length); tractionToast(fresh[0]); }
     newestTraction=Math.max(newestTraction,...rows.map(x=>Number(x.id)||0));
-    traction.innerHTML=rows.length?rows.map(x=>`<a class="traction-item" href="/token/${encodeURIComponent(x.ca)}"><span class="traction-pulse">↗</span><span class="traction-copy"><b>${esc(x.symbol||'TOKEN')} <small>· ${x.score}/100</small></b><span>${esc(x.reason)}</span><small>${fmtAgo(x.ts)}</small></span><span class="traction-arrow">›</span></a>`).join(''):'<div class="notice-empty">Watching for tokens gaining traction…</div>';
+    traction.innerHTML=rows.length?rows.map(x=>{const symbol=esc(x.symbol||'TOKEN'),content=`<span class="traction-pulse">↗</span><span class="traction-copy"><b>${symbol} <small>· ${Number(x.score)||0}/100</small></b><span>${esc(x.reason)}</span><small>${fmtAgo(x.ts)}</small></span><span class="traction-arrow">›</span>`;return CA_TEST.test(String(x.ca||''))?`<a class="traction-item" href="/token/${encodeURIComponent(x.ca)}" aria-label="Open ${symbol} token page">${content}</a>`:`<div class="traction-item unavailable" aria-disabled="true">${content}</div>`;}).join(''):'<div class="notice-empty">Watching for tokens gaining traction…</div>';
     paintBadge();
   }
   function setMode(next){mode=next;document.querySelectorAll('[data-notice-tab]').forEach(b=>b.classList.toggle('on',b.dataset.noticeTab===mode));list.hidden=mode!=='activity';traction.hidden=mode!=='traction';}
+  traction.addEventListener('click',e=>{const item=e.target.closest('a.traction-item[href]');if(!item)return;e.preventDefault();panel.hidden=true;location.assign(item.href);});
+  const toastEl=document.getElementById('toast');
+  toastEl.addEventListener('click',()=>{if(toastEl.dataset.href)location.assign(toastEl.dataset.href);});
+  toastEl.addEventListener('keydown',e=>{if(toastEl.dataset.href&&(e.key==='Enter'||e.key===' ')){e.preventDefault();location.assign(toastEl.dataset.href);}});
   btn.addEventListener('click',()=>{panel.hidden=!panel.hidden;if(!panel.hidden){unread=0;paintBadge();refreshActivity();refreshTraction();}});
   document.getElementById('noticeRead').addEventListener('click',()=>{unread=0;paintBadge();});
   document.querySelectorAll('[data-notice-tab]').forEach(b=>b.addEventListener('click',()=>setMode(b.dataset.noticeTab)));

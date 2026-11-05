@@ -172,3 +172,13 @@ STAGE 19.3 — MOBILE FIT PASS
 - Tightened position-card and contract/info wrapping for narrow phones, reduced-width devices and landscape orientation.
 - Improved mobile search, settings cards, leaderboard tabs and profile section wrapping.
 - Bumped static asset URLs and the service-worker shell cache to prevent stale mobile CSS/JS from being reused.
+
+STAGE 21 — NAV, REPLAY AND PROFILE POLISH
+- Fixed oversized account photos by constraining the header avatar to a compact 30px circle on desktop and mobile; the phone header now uses a compact two-row layout.
+- Restyled the mobile bottom navigation as a safe-area-aware frosted dock with a spring selection state, and softened scroll reveals.
+- Trade replay now plots the recorded entry and exit prices on a responsive price chart. It does not invent missing intratrade ticks.
+- Added visible copy confirmation motion and distinct buy-fill and sell-fill success animations.
+- Closed sells now open a previewable P&L image card with Copy screenshot and Download PNG actions; older portfolio sell rows use the same card.
+- Traction alert rows and their pop-up notifications open the matching token page. The reward auto-claim setting now shows saved state immediately and rolls back if saving fails.
+- Refined leaderboard ranking, prize, reset, and top-three visual hierarchy; added profile stat icons, an honest empty performance chart, and an online avatar ring.
+- Added narrow-screen wrapping safeguards for replay, ranking rows, and profile content.

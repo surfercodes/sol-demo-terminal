@@ -11,7 +11,7 @@ function streakTier(days){return days>=100?'legend':days>=30?'month':days>=14?'f
 function renderCurve(points) {
   const host = $p('prEquity');
   if (!points || points.length < 2 || points.every(x => Number(x.value) === 0)) {
-    host.innerHTML = '<div class="profile-chart-empty">Closed-trade performance will appear here as this trader builds history.</div>'; return;
+    host.innerHTML = '<svg class="profile-empty-chart" viewBox="0 0 760 190" preserveAspectRatio="none" aria-hidden="true"><path d="M0 34H760M0 82H760M0 130H760M0 178H760"/><path class="empty-baseline" d="M0 154H760"/></svg><div class="profile-chart-empty"><b>Performance chart ready</b><span>Closed trades will draw your realised history here.</span></div>'; return;
   }
   const values = points.map(x => Number(x.value) || 0), min = Math.min(0, ...values), max = Math.max(0, ...values);
   const range = Math.max(max - min, 0.0001), w = 760, h = 190, pad = 16;
@@ -22,8 +22,10 @@ function renderCurve(points) {
 }
 function render(d) {
   document.title = `${d.display_name} (@${d.username}) · SOL Demo`;
-  $p('publicProfile').classList.add(d.profile_theme || 'theme_slate');
+  $p('publicProfile').classList.remove('theme_slate','theme_ocean','theme_ember','theme_gold','theme_legend');
+  $p('publicProfile').classList.add(['theme_slate','theme_ocean','theme_ember','theme_gold','theme_legend'].includes(d.profile_theme)?d.profile_theme:'theme_slate');
   $p('prAvatar').innerHTML = avatarHTML(d.avatar, d.display_name);
+  $p('prAvatar').classList.toggle('is-online', !!d.online);
   $p('prName').textContent = d.display_name;
   $p('prHandle').textContent = '@' + d.username;
   $p('prBio').textContent = d.bio || 'No bio yet.';
@@ -41,7 +43,8 @@ function render(d) {
     ['Current streak', `${Number(d.streak_days||0)} days`, 'Consecutive active UTC days'],
     ['Active time', `${(Number(d.active_seconds||0)/3600).toFixed(1)}h`, 'Time spent with the app visible']
   ];
-  $p('prStats').innerHTML = stats.map((x,i)=>`<div class="profile-stat" style="--delay:${i*65}ms"><span>${x[0]}</span><b class="${i===1||i===2 ? (Number(i===1?d.net_sol:d.unrealized_sol)>=0?'up':'dn') : ''}">${x[1]}</b><small>${x[2]}</small></div>`).join('');
+  const statIcons=['◒','↗','◌','◎','♨','◷'];
+  $p('prStats').innerHTML = stats.map((x,i)=>`<div class="profile-stat" style="--delay:${i*65}ms"><div class="profile-stat-head"><span>${x[0]}</span><i aria-hidden="true">${statIcons[i]}</i></div><b class="${i===1||i===2 ? (Number(i===1?d.net_sol:d.unrealized_sol)>=0?'up':'dn') : ''}">${x[1]}</b><small>${x[2]}</small></div>`).join('');
   renderCurve(d.equity_curve);
   const achievements=d.achievements||[];
   $p('prAchievementCount').textContent=achievements.length+' unlocked';

@@ -1,6 +1,15 @@
 const $ = id => document.getElementById(id);
 const PRESETS = [10, 25, 50, 100, 250, 500, 1000];
-let S = null, pick = null, built = false;     // pick: a number of USD, or null = the default 1 SOL
+let S = null, pick = null, built = false, claimSaving = false;     // pick: a number of USD, or null = the default 1 SOL
+
+function renderClaimState() {
+  const state = $("autoClaimState"), enabled = !!(S && S.auto_claim);
+  state.dataset.enabled = String(enabled);
+  state.classList.toggle("saving", claimSaving);
+  state.textContent = claimSaving ? "Saving your preference…" : enabled
+    ? "ON · Eligible prizes will be credited automatically at payout."
+    : "OFF · Prizes will stay here until you claim them.";
+}
 
 function currentUsd() {                          // what the user chose, in USD (or null for default)
   const c = parseFloat($("stCustom").value);
@@ -19,7 +28,9 @@ function render() {
   if (!S) return;
   $("stUser").innerHTML = dotHTML(true) + esc(S.username) + " · joined " +
     new Date(S.joined * 1000).toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric" });
-  $("autoClaim").checked = S.auto_claim;
+  $("autoClaim").checked = !!S.auto_claim;
+  $("autoClaim").disabled = claimSaving;
+  renderClaimState();
   $("stClaim").hidden = !(S.unclaimed_sol > 0);
   $("stClaimTxt").textContent = "+" + S.unclaimed_sol + " SOL (" + S.unclaimed_n + (S.unclaimed_n === 1 ? " reward)" : " rewards)");
   $("stNow").textContent = "Started with " + S.start_sol.toFixed(4) + " SOL" +
@@ -70,8 +81,22 @@ $("stCustom").addEventListener("input", () => {
 });
 
 $("autoClaim").addEventListener("change", async () => {
-  const res = await api("/api/settings", { auto_claim: $("autoClaim").checked });
-  toast(res.ok ? ($("autoClaim").checked ? "Rewards will be claimed automatically" : "Rewards will wait for you to claim them") : "Couldn't save");
+  if (!S || claimSaving) return;
+  const input = $("autoClaim"), previous = !!S.auto_claim, next = input.checked;
+  S.auto_claim = next; claimSaving = true; input.disabled = true; renderClaimState();
+  try {
+    const res = await api("/api/settings", { auto_claim: next });
+    if (!res.ok) {
+      S.auto_claim = previous; input.checked = previous;
+      toast(res.data.error || "Couldn't save reward setting");
+    } else {
+      toast(next ? "Automatic reward claims are on" : "Manual reward claims are on");
+    }
+  } catch (e) {
+    S.auto_claim = previous; input.checked = previous; toast("Couldn't save reward setting");
+  } finally {
+    claimSaving = false; input.disabled = false; renderClaimState();
+  }
 });
 
 $("claimBtn").addEventListener("click", async () => {

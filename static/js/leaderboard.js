@@ -7,7 +7,7 @@ const pct = v => (v >= 0 ? "+" : "") + v.toFixed(1) + "%";
 // rate === undefined -> no ring in that column
 function row(i, rank, name, online, main, mainCls, sub, rate, anim) {
   const me = window.ME && window.ME.username.toLowerCase() === name.toLowerCase() ? " me" : "";
-  return `<div class="lb-row${me}${anim ? " enter" : ""}" ${anim ? `style="animation-delay:${Math.min(i, 12) * 40}ms"` : ""} data-user="${esc(name)}">
+  return `<div class="lb-row${me}${anim ? " enter" : ""}" data-rank="${rank}" ${anim ? `style="animation-delay:${Math.min(i, 12) * 40}ms"` : ""} data-user="${esc(name)}">
     <span class="rk">${medal(rank)}</span>
     <span class="un"><b>${dotHTML(online)}${esc(name)}</b><small>${sub}</small></span>
     ${rate === undefined ? "<span></span>" : ringHTML(rate, 42, !anim)}
@@ -21,7 +21,7 @@ function render() {
     $("lbTabs").hidden = true; $("lbPrizeStrip").hidden = true;
     const sig = "community" + JSON.stringify(D.community || []); if(sig===lastSig)return; lastSig=sig;
     const icons = ["🏆","🥈","🥉"];
-    const html=(D.community||[]).map((r,i)=>`<div class="lb-row enter" data-user="${esc(r.username)}"><span class="rk">${icons[i]||"#"+(i+1)}</span><span class="un"><b>${dotHTML(r.online)}${esc(r.display_name||r.username)}</b><small>@${esc(r.username)} · ${r.achievements} badges · ${r.streak_days} day streak · ${Math.floor((r.active_seconds||0)/3600)}h active</small></span><span></span><span class="v">${r.achievements} ✦</span></div>`).join("");
+    const html=(D.community||[]).map((r,i)=>`<div class="lb-row enter" data-rank="${i+1}" data-user="${esc(r.username)}"><span class="rk">${icons[i]||"#"+(i+1)}</span><span class="un"><b>${dotHTML(r.online)}${esc(r.display_name||r.username)}</b><small>@${esc(r.username)} · ${r.achievements} badges · ${r.streak_days} day streak · ${Math.floor((r.active_seconds||0)/3600)}h active</small></span><span></span><span class="v">${r.achievements} ✦</span></div>`).join("");
     $("lbList").innerHTML=html||'<div class="empty">No community achievements yet. Start collecting badges!</div>'; return;
   }
   $("lbTabs").hidden = false; $("lbPrizeStrip").hidden = false;

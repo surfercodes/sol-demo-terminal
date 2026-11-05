@@ -179,10 +179,27 @@ $("tfTabs").addEventListener("click", e => {
   if (T) render();
 });
 
-$("copyCa").addEventListener("click", () => {
-  navigator.clipboard.writeText(ca).then(() => toast("Contract address copied"),
-                                         () => toast("Couldn't copy"));
-});
+function copiedFeedback(button) {
+  if (!button.dataset.copyLabel) button.dataset.copyLabel = button.textContent;
+  clearTimeout(button.copyResetTimer);
+  button.textContent = "✓ Copied";
+  button.classList.remove("copied"); void button.offsetWidth; button.classList.add("copied");
+  button.setAttribute("aria-label", "Contract address copied");
+  button.copyResetTimer = setTimeout(() => {
+    button.textContent = button.dataset.copyLabel;
+    button.classList.remove("copied");
+    button.removeAttribute("aria-label");
+  }, 1500);
+}
+async function copyContract(button) {
+  try {
+    if (!navigator.clipboard || !navigator.clipboard.writeText) throw new Error("Clipboard unavailable");
+    await navigator.clipboard.writeText(ca);
+    copiedFeedback(button);
+    toast("Contract address copied");
+  } catch (e) { toast("Couldn't copy the contract address"); }
+}
+$("copyCa").addEventListener("click", e => copyContract(e.currentTarget));
 
 // ---------- buy / sell panel ----------
 function setMode(m) {
@@ -502,9 +519,7 @@ async function shareIt() {
 }
 $("shareTop").addEventListener("click", shareIt);
 $("posShare").addEventListener("click", shareIt);
-$("tkName").addEventListener("click", () => {
-  navigator.clipboard.writeText(ca).then(() => toast("Contract address copied"), () => toast("Couldn't copy"));
-});
+$("tkName").addEventListener("click", e => copyContract(e.currentTarget));
 
 // ---------- ATH + graduation progress ----------
 function renderMilestones() {
