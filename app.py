@@ -831,7 +831,7 @@ def api_leaderboard():
                       COALESCE(SUM(CASE WHEN t.pnl_sol<0 THEN t.pnl_sol END),0) AS ls
                FROM trades t JOIN users u ON u.id = t.user_id
                WHERE t.side='sell' AND t.ts >= ?
-               GROUP BY t.user_id ORDER BY (SUM(t.pnl_sol) / u.start_sol) DESC LIMIT ?""", (ts0, BOARD_SIZE)).fetchall()
+               GROUP BY t.user_id, u.username, u.last_seen, u.start_sol ORDER BY (SUM(t.pnl_sol) / u.start_sol) DESC LIMIT ?""", (ts0, BOARD_SIZE)).fetchall()
         today = [{"rank": i + 1, "username": r["username"], "profit_sol": r["p"], "roi": r["p"] / r["st"] * 100,
                   "gain_sol": r["g"], "loss_sol": r["ls"], "wins": r["w"] or 0, "losses": r["l"] or 0,
                   "win_rate": win_rate(r["w"], r["l"]), "sells": r["n"], "online": is_online(r["seen"])}
