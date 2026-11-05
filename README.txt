@@ -48,3 +48,18 @@ STAGE 12 HOTFIX / TERMINAL REFRESH
 - Browser candle-history cache now lasts 60 seconds for faster repeat visits.
 
 This remains a paper-trading simulator only.
+
+STAGE 14 — MOBILE-FIRST TOKEN WORKSPACE & PNL PREVIEW
+- Reworked the token page layout for a clearer desktop split: market/chart information on the left, dedicated trade controls on the right.
+- Moved the open-position card under the chart/market column so it cannot crowd or cover the BUY/SELL controls.
+- Added a compact live token snapshot row for market cap, liquidity, 24h volume, and 24h change.
+- Refined the mobile token page with a responsive chart, tighter coin metrics, position summary, Stats/Info tabs, and a safe-area-aware fixed Buy/Sell/quick-buy bar with a slide-up trade sheet.
+- Sell receipts now open a redesigned P&L preview. The user can close it or explicitly choose “Download PNG”; a sell no longer downloads a file automatically.
+- Updated static asset versions to force browsers to load the new interface.
+- Added entrance, modal, sheet, and feedback animations while respecting reduced-motion preferences.
+
+
+STAGE 13 DEPLOYMENT NOTES
+- The app supports SQLite for local testing and PostgreSQL when DATABASE_URL is present.
+- For Render + Supabase, set DATABASE_URL to the Supabase Transaction Pooler URI, SECRET_KEY to a long random secret, and SESSION_COOKIE_SECURE=1. Do not commit credentials or .env files.
+- The PostgreSQL tables are initialized by the app when it starts. Supabase is the persistent data store; Render's ephemeral filesystem is not used for production account/trade persistence when DATABASE_URL is configured.

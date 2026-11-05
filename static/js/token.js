@@ -30,6 +30,16 @@ function pct(v) {
   return { txt: (v >= 0 ? "+" : "") + v.toFixed(2) + "%", cls: v >= 0 ? "up" : "dn" };
 }
 
+function renderSnapshot() {
+  if (!T) return;
+  $("snapMc").textContent = T.mcap ? "$" + compact(T.mcap) : "–";
+  $("snapLiq").textContent = (T.liq_est ? "~" : "") + "$" + compact(T.liq);
+  $("snapVol").textContent = "$" + compact((T.vol || {}).h24);
+  const ch = pct((T.chg || {}).h24);
+  $("snapChg").textContent = ch.txt;
+  $("snapChg").className = "snap-value " + ch.cls;
+}
+
 function render() {
   // header
   document.title = T.symbol + " · SOL Demo";
@@ -98,6 +108,7 @@ function render() {
   $("iLinks").innerHTML = links.filter(l => l[1].startsWith("https://")).slice(0, 5)
     .map(l => `<a class="lnk" href="${esc(l[1])}" target="_blank" rel="noopener noreferrer">${esc(l[0])}</a>`).join("") || "–";
 
+  renderSnapshot();
   updateTrade();
   renderMilestones();
   syncBond();
@@ -301,6 +312,7 @@ async function doTrade(body, btn, host) {
     const p = d.pnl_sol * (window.SOL_PRICE || 0);
     const receipt = {symbol:d.symbol,tokens:d.tokens,sol:d.sol,usd:d.usd,price_usd:d.price,
       pnl_sol:d.pnl_sol,pnl_pct:d.pnl_pct,sol_price:d.sol_price,entry_mcap:d.entry_mcap,mcap:d.mcap,
+      username:window.ME && window.ME.username,
       ts:d.trade_ts || Math.floor(Date.now()/1000)};
     window.downloadPnlCard && window.downloadPnlCard(receipt);
     floatChip(host, money(p, true), d.pnl_sol >= 0 ? "up" : "dn");
@@ -344,15 +356,18 @@ function openSheet(m) {
   setMode(m);
   $("tradeBox").classList.add("open");
   $("sheetBg").classList.add("on");
+  document.body.classList.add("sheet-open");
 }
 function closeSheet() {
   $("tradeBox").classList.remove("open");
   $("sheetBg").classList.remove("on");
+  document.body.classList.remove("sheet-open");
 }
 $("abBuy").addEventListener("click", () => openSheet("buy"));
 $("abSell").addEventListener("click", () => openSheet("sell"));
 $("sheetBg").addEventListener("click", closeSheet);
 $("sheetClose").addEventListener("click", closeSheet);
+document.addEventListener("keydown", e => { if (e.key === "Escape") closeSheet(); });
 
 // ---------- chart timeframe buttons (1s 1m 5m ...) ----------
 let chInt = "1";
@@ -662,6 +677,7 @@ function renderLive() {
     if (dot) { dot.classList.remove("tk"); void dot.offsetWidth; dot.classList.add("tk"); }
   }
   lastPrice = T.price;
+  renderSnapshot();
   proTick();
   renderPosition();
   updateTrade();

@@ -31,6 +31,13 @@
   </div>
   <div class="err" id="tkErr"></div>
 
+  <div class="tk-snapshot" aria-label="Live token metrics">
+    <div class="tk-snap"><span>Market cap</span><b id="snapMc">–</b></div>
+    <div class="tk-snap"><span>Liquidity</span><b id="snapLiq">–</b></div>
+    <div class="tk-snap"><span>24h volume</span><b id="snapVol">–</b></div>
+    <div class="tk-snap"><span>24h change</span><b id="snapChg">–</b></div>
+  </div>
+
   <div class="tk-grid">
     <section class="tk-left">
       <div class="chartbox">
@@ -44,6 +51,22 @@
         <span class="cmode" id="cmode"><button data-m="live">Live</button><button data-m="pro" class="on">Pro</button></span>
         <button data-i="1S">1s</button><button data-i="1" class="on">1m</button><button data-i="5">5m</button>
         <button data-i="15">15m</button><button data-i="60">1h</button><button data-i="240">4h</button>
+      </div>
+
+      <!-- Position insight lives under the chart, away from the BUY/SELL controls. -->
+      <div class="pos" id="posBox" hidden>
+        <div class="pos-top"><span class="live"><i></i> Open position</span><button class="mini" id="posShare">Share</button></div>
+        <div class="pos-row2">
+          <div class="pos-big" id="posVal">–</div>
+          <div class="pos-r"><div id="posPnl">–</div><b class="pct" id="posPct">–</b></div>
+        </div>
+        <div class="pos-hold"><span id="posTok">–</span><span class="mult" id="posMult">–</span></div>
+        <div class="pos-track"><div id="posTrack"></div><i></i></div>
+        <div class="pos-grid">
+          <div><span>Bought at</span><b id="posEntry">–</b></div>
+          <div><span>Now</span><b id="posNow">–</b></div>
+          <div><span>Invested</span><b id="posInv">–</b></div>
+        </div>
       </div>
 
       <div class="stabs" id="stabs">
@@ -121,20 +144,6 @@
           <div class="grad"><div id="tgBar" style="width:0"></div></div></div>
       </div>
 
-      <div class="pos" id="posBox" hidden>
-        <div class="pos-top"><span class="live"><i></i>Open position</span><button class="mini" id="posShare">Share</button></div>
-        <div class="pos-row2">
-          <div class="pos-big" id="posVal">–</div>
-          <div class="pos-r"><div id="posPnl">–</div><b class="pct" id="posPct">–</b></div>
-        </div>
-        <div class="pos-hold"><span id="posTok">–</span><span class="mult" id="posMult">–</span></div>
-        <div class="pos-track"><div id="posTrack"></div><i></i></div>
-        <div class="pos-grid">
-          <div><span>Bought at</span><b id="posEntry">–</b></div>
-          <div><span>Now</span><b id="posNow">–</b></div>
-          <div><span>Invested</span><b id="posInv">–</b></div>
-        </div>
-      </div>
     </aside>
   </div>
 </div>
@@ -151,4 +160,4 @@
 </div>
 <div class="sheet-bg" id="sheetBg"></div>
 {% endblock %}
-{% block scripts %}<script src="{{ url_for('static', filename='js/token.js', v=12) }}"></script>{% endblock %}
+{% block scripts %}<script src="{{ url_for('static', filename='js/token.js', v=14) }}"></script>{% endblock %}

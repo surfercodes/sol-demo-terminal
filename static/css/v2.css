@@ -518,3 +518,194 @@ button:active,.btn:active,.mini:active,.ab:active{transform:scale(.97)}
 @keyframes fillSpark{0%{opacity:0;transform:translate(-50%,-50%) scale(.3)}15%{opacity:1}100%{opacity:0;transform:translate(var(--dx),var(--dy)) scale(.1)}}
 @media(max-width:900px){.trade{padding:16px}.trade-head{margin-bottom:12px}.trade .sheet-grab{display:flex}}
 @media(prefers-reduced-motion:reduce){.trade-live i,.fill-card,.fill-spark,.trade-stage:before{animation:none!important}.fill-card{opacity:1;transform:translate(-50%,-50%)}}
+
+/* =====================================================================
+   STAGE 14 — mobile-first token workspace + P&L preview experience
+   The position panel now lives under the chart, never inside the trade rail.
+   ===================================================================== */
+body.tokpage main{
+  width:100%;max-width:1560px;margin:0 auto;
+  padding:22px clamp(14px,2.2vw,34px) 76px;
+}
+body.tokpage .tk-head{padding:4px 2px 14px;margin-bottom:0;gap:18px}
+body.tokpage .tk-id{min-width:0}
+body.tokpage .tk-names{min-width:0}
+body.tokpage .tk-sym{font-size:clamp(20px,2vw,27px);letter-spacing:-.5px}
+body.tokpage .tk-price .px{font-size:clamp(25px,2.4vw,34px);letter-spacing:-1px}
+body.tokpage .tk-snapshot{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px;margin:4px 0 16px}
+body.tokpage .tk-snap{min-width:0;padding:11px 14px 12px;border:1px solid #242d38;border-radius:14px;background:linear-gradient(145deg,#141a22,#0e131a);box-shadow:inset 0 1px #ffffff08;animation:snapRise .42s both}
+body.tokpage .tk-snap:nth-child(2){animation-delay:40ms}
+body.tokpage .tk-snap:nth-child(3){animation-delay:80ms}
+body.tokpage .tk-snap:nth-child(4){animation-delay:120ms}
+body.tokpage .tk-snap span{display:block;color:#8290a2;font-size:11px;font-weight:800;letter-spacing:.65px;text-transform:uppercase;margin-bottom:5px}
+body.tokpage .tk-snap b{display:block;color:#eff4f8;font-size:clamp(14px,1.3vw,18px);font-weight:900;font-variant-numeric:tabular-nums;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+body.tokpage .tk-snap .snap-value.up{color:var(--green)}
+body.tokpage .tk-snap .snap-value.dn{color:var(--red)}
+@keyframes snapRise{from{opacity:0;transform:translateY(8px)}to{opacity:1;transform:none}}
+
+body.tokpage .tk-grid{display:grid;grid-template-columns:minmax(0,1fr) minmax(300px,348px);gap:18px;align-items:start}
+body.tokpage .tk-left{display:flex;flex-direction:column;gap:0;min-width:0}
+body.tokpage .tk-right{position:sticky;top:82px;display:flex;flex-direction:column;gap:12px;align-self:start;min-width:0;max-height:none;overflow:visible;scrollbar-width:auto}
+body.tokpage .chartbox{height:clamp(420px,61vh,620px);min-height:380px;border-radius:19px;border:1px solid #27313d;background:#0b1016;box-shadow:0 16px 44px #0004;isolation:isolate}
+body.tokpage #proChart{min-height:0}
+body.tokpage .ctf{gap:7px;margin:10px 0 0;padding:3px 0 7px;align-items:center}
+body.tokpage .ctf button{padding:8px 14px;border:1px solid transparent;font-size:12px}
+body.tokpage .ctf button:hover{background:#171f28;color:#eaf2f7}
+body.tokpage .ctf button.on{background:#1b2530;border:1px solid #334251;color:#f2f7fa;box-shadow:inset 0 1px #ffffff0b}
+body.tokpage .ctf .cmode{border:1px solid #2b3541;background:#101720}
+body.tokpage .ctf .cmode button.on{background:var(--green);border-color:var(--green);color:#061a10}
+body.tokpage .stabs{display:none}
+body.tokpage #secStats,body.tokpage #secInfo{margin-top:13px}
+body.tokpage .tabs{margin:0 0 10px;gap:6px}
+body.tokpage .tabs button{padding:8px 13px;border-radius:99px}
+body.tokpage .stats{gap:10px}
+body.tokpage .stat{border-radius:14px;background:linear-gradient(150deg,#151b24,#10151c);border-color:#26313d;padding:13px 14px;min-width:0}
+body.tokpage .stat span{font-size:11px;letter-spacing:.25px}
+body.tokpage .stat b{font-size:clamp(15px,1.3vw,18px)}
+body.tokpage .press,body.tokpage .info{border-radius:15px;background:#111720;border-color:#26313d}
+body.tokpage .miles{gap:10px}
+body.tokpage .mile{border-radius:14px;background:#111720;border-color:#26313d}
+
+/* The trade panel is a clean, dedicated column. The position is outside it. */
+body.tokpage .trade{position:relative;top:auto;width:100%;padding:17px;border-radius:20px;overflow:hidden;box-shadow:0 18px 50px #0006}
+body.tokpage .trade-head{margin-bottom:12px}
+body.tokpage .trade-head h3{font-size:19px}
+body.tokpage .trade .ttabs button{min-height:44px}
+body.tokpage .trade-wallet{margin:12px 0 14px;gap:8px}
+body.tokpage .trade-wallet .bal{padding:10px;border-radius:12px}
+body.tokpage .trade .lbl{margin-top:12px}
+body.tokpage .trade .amt{min-height:54px}
+body.tokpage .trade .amt input{font-size:21px;min-height:48px}
+body.tokpage .trade .quick{margin:9px 0 7px;gap:7px}
+body.tokpage .trade .quick button{min-height:40px}
+body.tokpage .trade .recv{margin:11px 2px;padding-top:10px}
+body.tokpage .trade .act{min-height:54px;padding:15px;border-radius:14px}
+body.tokpage .trade .hint{margin-top:8px}
+body.tokpage .trade .tbond{margin-top:11px}
+
+/* Position panel is in the market column, below the chart controls. */
+body.tokpage .pos{width:100%;margin:9px 0 2px;padding:13px 15px;border-radius:16px;background:linear-gradient(125deg,#14251e,#111820 58%,#10161d);border-color:#28523f;box-shadow:0 12px 34px #0003;animation:posEnter .32s cubic-bezier(.2,.8,.2,1) both}
+@keyframes posEnter{from{opacity:0;transform:translateY(10px) scale(.99)}to{opacity:1;transform:none}}
+body.tokpage .pos-top{margin-bottom:5px}
+body.tokpage .pos-top .live{font-size:11px;padding:5px 9px}
+body.tokpage .pos-row2{margin-top:5px;align-items:center}
+body.tokpage .pos-big{font-size:clamp(22px,2.1vw,30px);margin:0}
+body.tokpage .pos-r{font-size:13px}
+body.tokpage .pos-hold{font-size:12px;margin-top:6px;gap:8px}
+body.tokpage .pos-track{height:6px;margin:11px 0}
+body.tokpage .pos-grid{grid-template-columns:repeat(3,minmax(0,1fr));gap:9px}
+body.tokpage .pos-grid span{font-size:10px}
+body.tokpage .pos-grid b{display:block;font-size:12px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+
+/* P&L card preview dialog: no automatic file download. */
+.pnl-modal-layer{position:fixed;inset:0;z-index:240;display:flex;align-items:center;justify-content:center;padding:22px;background:rgba(3,6,10,.82);backdrop-filter:blur(15px);-webkit-backdrop-filter:blur(15px);opacity:1;animation:pnlFadeIn .2s ease both}
+.pnl-modal-layer[hidden]{display:none!important}
+@keyframes pnlFadeIn{from{opacity:0}to{opacity:1}}
+.pnl-dialog{width:min(1080px,100%);max-height:min(94dvh,980px);overflow:auto;border:1px solid #34404d;border-radius:24px;background:linear-gradient(145deg,#151d27,#0c1118);box-shadow:0 32px 100px #000b;padding:clamp(14px,2vw,24px);animation:pnlDialogIn .32s cubic-bezier(.16,1,.3,1) both}
+@keyframes pnlDialogIn{from{opacity:0;transform:translateY(18px) scale(.98)}to{opacity:1;transform:none}}
+.pnl-dialog-head{display:flex;align-items:flex-start;justify-content:space-between;gap:15px;padding:2px 2px 17px}
+.pnl-eyebrow{font-size:10px;letter-spacing:1.7px;font-weight:950;color:var(--green)}
+.pnl-dialog-head h2{font-size:clamp(19px,3vw,25px);letter-spacing:-.5px;margin:4px 0}
+.pnl-dialog-head p{font-size:13px;color:#8d9aaa;margin:0;line-height:1.5}
+.pnl-close{width:38px;height:38px;flex:none;border-radius:12px;border:1px solid #34404d;background:#111923;color:#eaf0f5;font-size:25px;line-height:1;cursor:pointer}
+.pnl-preview-frame{padding:8px;border-radius:17px;background:#070b10;border:1px solid #293441;box-shadow:inset 0 1px #ffffff08}
+.pnl-preview-img{display:block;width:100%;height:auto;max-height:62dvh;object-fit:contain;border-radius:11px}
+.pnl-dialog-foot{display:flex;align-items:center;justify-content:space-between;gap:14px;padding:16px 2px 0}
+.pnl-disclaimer{color:#718094;font-size:10px;font-weight:900;letter-spacing:1px}
+.pnl-actions{display:flex;align-items:center;gap:9px}
+.pnl-actions button{min-height:43px;padding:0 17px;border-radius:12px;font-weight:850;cursor:pointer}
+.pnl-cancel{background:#18212b;border:1px solid #34404d;color:#d6dee7}
+.pnl-save{background:linear-gradient(110deg,#43ef9a,#20bf70);border:0;color:#06180f;box-shadow:0 8px 24px #35db8430}
+.pnl-save:hover{filter:brightness(1.08);transform:translateY(-1px)}
+body.pnl-open{overflow:hidden}
+
+/* Laptop/tablet: keep controls visible and let the document scroll naturally. */
+@media(min-width:901px) and (max-width:1150px){
+  body.tokpage .tk-grid{grid-template-columns:minmax(0,1fr) 320px;gap:13px}
+  body.tokpage .chartbox{height:clamp(390px,57vh,540px)}
+  body.tokpage .trade{padding:14px}
+  body.tokpage .trade .quick button{padding-left:2px;padding-right:2px}
+}
+
+/* Mobile-first token experience: chart, position, details; trade lives in a bottom sheet. */
+@media(max-width:900px){
+  body.tokpage main{padding:9px 12px calc(112px + env(safe-area-inset-bottom,0px));}
+  body.tokpage .tk-head{padding:2px 0 10px;gap:8px;align-items:center}
+  body.tokpage .tk-head .tk-id{gap:10px;flex:1;min-width:0}
+  body.tokpage .tk-head .tk-price{flex:none;max-width:44%;text-align:right}
+  body.tokpage .tk-head .tk-price .px{font-size:clamp(20px,5.2vw,26px)}
+  body.tokpage .tk-head .px2{font-size:11px;gap:5px;flex-wrap:wrap}
+  body.tokpage .avatar{width:48px;height:48px;border-radius:14px}
+  body.tokpage .tk-sym{font-size:17px;max-width:44vw}
+  body.tokpage .cabtn{font-size:11px}
+  body.tokpage .tk-snapshot{grid-template-columns:repeat(4,minmax(0,1fr));gap:7px;margin:3px 0 11px}
+  body.tokpage .tk-snap{padding:9px 9px 10px;border-radius:12px}
+  body.tokpage .tk-snap span{font-size:9px;letter-spacing:.35px;margin-bottom:4px}
+  body.tokpage .tk-snap b{font-size:clamp(11px,3.1vw,14px)}
+  body.tokpage .tk-grid{display:flex;flex-direction:column;gap:0}
+  body.tokpage .tk-left,body.tokpage .tk-right{display:contents}
+  body.tokpage .chartbox{order:1;width:100%;height:clamp(290px,86vw,430px);min-height:280px;max-height:440px;border-radius:15px}
+  body.tokpage .ctf{order:2;margin:7px 0 2px;gap:3px;padding-bottom:4px;overflow-x:auto;white-space:nowrap}
+  body.tokpage .ctf button{padding:8px 10px;font-size:11px}
+  body.tokpage .ctf .cmode{margin-right:2px}
+  body.tokpage .pos{order:3;margin:8px 0 4px;padding:12px;border-radius:14px}
+  body.tokpage .pos-big{font-size:24px}
+  body.tokpage .pos-grid{gap:6px}
+  body.tokpage .pos-grid b{font-size:11px}
+  body.tokpage .stabs{order:4;display:flex;gap:7px;margin-top:9px;border-bottom:1px solid #29323d}
+  body.tokpage .stabs button{flex:1;padding:12px 8px;background:transparent;border:0;border-bottom:2px solid transparent;color:#8290a2;font-weight:850;font-size:13px}
+  body.tokpage .stabs button.on{color:#f1f6fa;border-color:var(--green)}
+  body.tokpage #secStats{order:5;margin-top:12px}
+  body.tokpage #secInfo{order:6;margin-top:12px}
+  body.tokpage .sec.off{display:none}
+  body.tokpage .stats{grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+  body.tokpage .stat{padding:11px;border-radius:12px}
+  body.tokpage .stat span{font-size:10px;margin-bottom:4px}
+  body.tokpage .stat b{font-size:15px}
+  body.tokpage .press,body.tokpage .info{margin-top:9px;padding:12px;border-radius:13px}
+  body.tokpage .miles{grid-template-columns:1fr;gap:8px;margin-top:9px}
+  body.tokpage .mile{padding:12px;border-radius:13px}
+
+  body.tokpage .abar{display:grid;grid-template-columns:1fr 1fr 58px;gap:8px;left:0;right:0;bottom:0;z-index:50;padding:10px 12px calc(10px + env(safe-area-inset-bottom,0px));background:linear-gradient(180deg,#07080b00 0%,#07080bf2 28%,#07080b 100%)}
+  body.tokpage .ab{min-height:49px;padding:12px 8px;border-radius:14px;font-size:15px;font-weight:950;box-shadow:0 7px 22px #0005}
+  body.tokpage .ab.buy{background:linear-gradient(120deg,#49efa0,#20bc70);color:#04190e}
+  body.tokpage .ab.sell{background:linear-gradient(120deg,#ff8296,#df3e61);color:#fff}
+  body.tokpage .ab.bolt{width:58px;min-height:49px;border-radius:14px;background:#161f29;border:1px solid #344252}
+  body.tokpage .sheet-bg{display:block;position:fixed;inset:0;z-index:55;background:rgba(1,4,8,.72);backdrop-filter:blur(5px);-webkit-backdrop-filter:blur(5px);opacity:0;pointer-events:none;transition:opacity .24s}
+  body.tokpage .sheet-bg.on{opacity:1;pointer-events:auto}
+  body.tokpage .trade{position:fixed;left:0;right:0;bottom:0;top:auto;z-index:60;width:100%;max-height:88vh;max-height:min(88dvh,760px);overflow-y:auto;overscroll-behavior:contain;transform:translateY(110%);transition:transform .34s cubic-bezier(.2,.8,.2,1);border-radius:23px 23px 0 0;padding:10px 17px calc(18px + env(safe-area-inset-bottom,0px));box-shadow:0 -22px 70px #000a}
+  body.tokpage .trade.open{transform:translateY(0)}
+  body.sheet-open{overflow:hidden}
+  body.tokpage .trade .sheet-grab{display:flex;position:relative;min-height:30px;justify-content:center;align-items:center;margin:-1px 0 6px}
+  body.tokpage .trade .sheet-grab i{width:42px;height:4px;border-radius:5px;background:#536071;margin:0}
+  body.tokpage .trade .sheet-grab button{position:absolute;right:-3px;top:-2px;width:34px;height:34px;border:0;background:#202a35;color:#dbe4ed;border-radius:11px;font-size:23px}
+  body.tokpage .trade-head{margin:0 0 10px}
+  body.tokpage .trade-head h3{font-size:18px}
+  body.tokpage .trade-wallet{margin:10px 0 12px}
+  body.tokpage .trade .amt{min-height:52px}
+  body.tokpage .trade .amt input{min-height:46px;font-size:21px}
+  body.tokpage .trade .quick button{min-height:41px}
+  body.tokpage .trade .act{min-height:52px}
+  body.tokpage .trade .tbond{margin-top:9px}
+  body.tokpage .toast{bottom:calc(82px + env(safe-area-inset-bottom,0px))}
+}
+@media(max-width:430px){
+  body.tokpage main{padding-left:10px;padding-right:10px}
+  body.tokpage .tk-snapshot{gap:5px}
+  body.tokpage .tk-snap{padding:8px 7px}
+  body.tokpage .tk-snap span{font-size:8px}
+  body.tokpage .tk-snap b{font-size:11px}
+  body.tokpage .pos-r{font-size:11px}
+  body.tokpage .pos-grid span{font-size:9px}
+  body.tokpage .pos-grid b{font-size:10px}
+  .pnl-modal-layer{padding:9px}
+  .pnl-dialog{padding:12px;border-radius:18px}
+  .pnl-preview-frame{padding:4px}
+  .pnl-dialog-foot{align-items:flex-start;flex-direction:column}
+  .pnl-actions{width:100%}
+  .pnl-actions button{flex:1}
+}
+@media(prefers-reduced-motion:reduce){
+  body.tokpage .tk-snap,body.tokpage .pos,.pnl-dialog,.pnl-modal-layer{animation:none!important}
+  body.tokpage .trade,body.tokpage .sheet-bg{transition:none!important}
+}

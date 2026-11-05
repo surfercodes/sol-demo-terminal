@@ -588,33 +588,173 @@ document.getElementById("celeClaim").addEventListener("click", async () => {
   refresh(); setInterval(refresh,12000);
 })();
 
-// A shareable PNG receipt for every completed sell. It is also regenerated
-// from the permanent trade history on the Portfolio page.
-window.downloadPnlCard=function(trade){
-  const c=document.createElement('canvas'); c.width=1200;c.height=675;const x=c.getContext('2d');
-  const pnl=Number(trade.pnl_sol||0), pct=Number(trade.pnl_pct||0), positive=pnl>=0;
-  const solPrice=Number(trade.sol_price||window.SOL_PRICE||0), pnlUsd=pnl*solPrice;
-  const money=n=>(Number(n||0)<0?'-':'')+'$'+Math.abs(Number(n||0)).toLocaleString('en-US',{maximumFractionDigits:2});
-  const g=x.createLinearGradient(0,0,1200,675);g.addColorStop(0,'#111a22');g.addColorStop(.55,'#0b1118');g.addColorStop(1,'#090b10');x.fillStyle=g;x.fillRect(0,0,1200,675);
-  x.fillStyle='#3df08a';x.fillRect(0,0,1200,9);
-  x.fillStyle='rgba(61,240,138,.07)';x.beginPath();x.arc(1110,70,210,0,Math.PI*2);x.fill();
-  x.fillStyle='#f4f7fb';x.font='900 38px Arial';x.fillText('SOL DEMO',72,88);
-  x.fillStyle='#8995a8';x.font='700 20px Arial';x.fillText('CLOSED TRADE  /  REAL-MARKET PAPER TRADING',72,124);
-  x.fillStyle='#f4f7fb';x.font='900 62px Arial';x.fillText(String(trade.symbol||'TOKEN').toUpperCase().slice(0,18),72,220);
-  x.fillStyle=positive?'#3df08a':'#ff647d';x.font='900 88px Arial';x.fillText((positive?'+':'')+pnl.toFixed(5)+' SOL',72,335);
-  x.font='800 34px Arial';x.fillText((pct>=0?'+':'')+pct.toFixed(2)+'% ROI',76,385);
-  x.fillStyle='#f4f7fb';x.font='700 25px Arial';x.fillText('REALIZED P&L',72,448);
-  x.fillStyle='#aab4c4';x.font='700 24px Arial';x.fillText(money(pnlUsd)+' estimated',72,483);
-  x.fillStyle='#7e8b9d';x.font='20px Arial';
-  const sold=Number(trade.tokens||0).toLocaleString('en-US',{maximumFractionDigits:2});
-  x.fillText('Tokens sold  '+sold,690,220);
-  x.fillText('Exit value  '+Number(trade.sol||0).toFixed(5)+' SOL  ('+money(trade.usd||Number(trade.sol||0)*solPrice)+')',690,265);
-  if(trade.price_usd) x.fillText('Exit price  '+money(trade.price_usd),690,310);
-  if(trade.entry_mcap) x.fillText('Entry MC  '+money(trade.entry_mcap),690,355);
-  if(trade.mcap) x.fillText('Exit MC  '+money(trade.mcap),690,400);
-  x.strokeStyle='#273341';x.lineWidth=2;x.beginPath();x.moveTo(72,535);x.lineTo(1128,535);x.stroke();
-  x.fillStyle='#8995a8';x.font='18px Arial';
-  x.fillText(new Date((Number(trade.ts)||Date.now()/1000)*1000).toLocaleString()+'  ·  SIMULATED TRADE',72,585);
-  x.fillStyle='#526171';x.textAlign='right';x.fillText('NOT REAL FUNDS',1128,625);x.textAlign='left';
-  const a=document.createElement('a');a.download='sol-demo-'+String(trade.symbol||'trade').replace(/[^a-z0-9_-]/gi,'_')+'-pnl.png';a.href=c.toDataURL('image/png');a.click();
+// A shareable PNG receipt for completed sells. Preview first; the user chooses whether to save it.
+let pnlPreviewUrl = "";
+let pnlDownloadName = "sol-demo-trade-receipt.png";
+
+function ensurePnlModal() {
+  let modal = document.getElementById("pnlModal");
+  if (modal) return modal;
+  modal = document.createElement("div");
+  modal.id = "pnlModal";
+  modal.className = "pnl-modal-layer";
+  modal.hidden = true;
+  modal.setAttribute("role", "dialog");
+  modal.setAttribute("aria-modal", "true");
+  modal.setAttribute("aria-labelledby", "pnlModalTitle");
+  modal.innerHTML = `
+    <section class="pnl-dialog">
+      <header class="pnl-dialog-head">
+        <div><span class="pnl-eyebrow">TRADE COMPLETE</span><h2 id="pnlModalTitle">Your P&amp;L card is ready</h2><p>Preview it first. Download only when you're happy with it.</p></div>
+        <button class="pnl-close" type="button" aria-label="Close preview">×</button>
+      </header>
+      <div class="pnl-preview-frame"><img class="pnl-preview-img" alt="Preview of your simulated trade P&amp;L card"></div>
+      <footer class="pnl-dialog-foot"><span class="pnl-disclaimer">SIMULATED TRADE · NO REAL FUNDS</span><div class="pnl-actions"><button type="button" class="pnl-cancel">Close</button><button type="button" class="pnl-save">↓ Download PNG</button></div></footer>
+    </section>`;
+  document.body.appendChild(modal);
+  const close = () => {
+    modal.hidden = true;
+    document.body.classList.remove("pnl-open");
+  };
+  modal.querySelector(".pnl-close").addEventListener("click", close);
+  modal.querySelector(".pnl-cancel").addEventListener("click", close);
+  modal.addEventListener("click", e => { if (e.target === modal) close(); });
+  modal.querySelector(".pnl-save").addEventListener("click", () => {
+    if (!pnlPreviewUrl) return;
+    const a = document.createElement("a");
+    a.href = pnlPreviewUrl;
+    a.download = pnlDownloadName;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    if (typeof toast === "function") toast("P&L card downloaded");
+  });
+  document.addEventListener("keydown", e => {
+    if (e.key === "Escape" && !modal.hidden) close();
+  });
+  return modal;
+}
+
+function drawPnlCard(trade) {
+  const canvas = document.createElement("canvas");
+  canvas.width = 1600;
+  canvas.height = 900;
+  const ctx = canvas.getContext("2d");
+  if (!ctx) throw new Error("Canvas is unavailable");
+
+  const pnlSol = Number(trade.pnl_sol || 0);
+  const roi = Number(trade.pnl_pct || 0);
+  const positive = pnlSol >= 0;
+  const accent = positive ? "#42ed9a" : "#ff7189";
+  const solPrice = Number(trade.sol_price || window.SOL_PRICE || 0);
+  const pnlUsd = pnlSol * solPrice;
+  const exitSol = Number(trade.sol || 0);
+  const exitUsd = Number(trade.usd || (exitSol * solPrice));
+  const token = String(trade.symbol || "TOKEN").toUpperCase().slice(0, 18);
+  const sold = Number(trade.tokens || 0);
+  const date = new Date((Number(trade.ts) || Date.now() / 1000) * 1000);
+  const dateText = date.toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
+  const usd = n => (n < 0 ? "-" : "") + "$" + Math.abs(Number(n || 0)).toLocaleString("en-US", { maximumFractionDigits: 2 });
+  const compactTokens = sold.toLocaleString("en-US", { maximumFractionDigits: 3 });
+
+  function rounded(x, y, w, h, r, fill, stroke) {
+    ctx.beginPath();
+    ctx.moveTo(x + r, y); ctx.lineTo(x + w - r, y); ctx.quadraticCurveTo(x + w, y, x + w, y + r);
+    ctx.lineTo(x + w, y + h - r); ctx.quadraticCurveTo(x + w, y + h, x + w - r, y + h);
+    ctx.lineTo(x + r, y + h); ctx.quadraticCurveTo(x, y + h, x, y + h - r);
+    ctx.lineTo(x, y + r); ctx.quadraticCurveTo(x, y, x + r, y); ctx.closePath();
+    if (fill) { ctx.fillStyle = fill; ctx.fill(); }
+    if (stroke) { ctx.strokeStyle = stroke; ctx.lineWidth = 2; ctx.stroke(); }
+  }
+  function textFit(text, x, y, maxWidth, size, weight, color, family) {
+    let fontSize = size;
+    ctx.textAlign = "left";
+    do { ctx.font = `${weight} ${fontSize}px ${family || "Arial, sans-serif"}`; fontSize -= 2; }
+    while (ctx.measureText(String(text)).width > maxWidth && fontSize > 18);
+    ctx.fillStyle = color;
+    ctx.fillText(String(text), x, y);
+  }
+  function label(text, x, y) {
+    ctx.font = "800 19px Arial, sans-serif";
+    ctx.fillStyle = "#8492a4";
+    ctx.fillText(text.toUpperCase(), x, y);
+  }
+
+  // Background, soft light and decorative grid.
+  const bg = ctx.createLinearGradient(0, 0, 1600, 900);
+  bg.addColorStop(0, "#111b25"); bg.addColorStop(.52, "#0b1119"); bg.addColorStop(1, "#080d13");
+  ctx.fillStyle = bg; ctx.fillRect(0, 0, 1600, 900);
+  const glow = ctx.createRadialGradient(1340, 100, 20, 1340, 100, 600);
+  glow.addColorStop(0, positive ? "#42ed9a2b" : "#ff71892b"); glow.addColorStop(1, "#42ed9a00");
+  ctx.fillStyle = glow; ctx.fillRect(700, 0, 900, 600);
+  ctx.strokeStyle = "#ffffff08"; ctx.lineWidth = 1;
+  for (let x = 0; x <= 1600; x += 80) { ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, 900); ctx.stroke(); }
+  for (let y = 0; y <= 900; y += 80) { ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(1600, y); ctx.stroke(); }
+  ctx.fillStyle = accent; ctx.fillRect(0, 0, 1600, 10);
+  ctx.fillStyle = accent; ctx.fillRect(76, 70, 8, 72);
+
+  // Brand and receipt status.
+  ctx.textAlign = "left";
+  ctx.font = "900 39px Arial, sans-serif"; ctx.fillStyle = "#f5f8fb"; ctx.fillText("SOL DEMO", 108, 104);
+  ctx.font = "700 17px Arial, sans-serif"; ctx.fillStyle = "#91a0b1"; ctx.fillText("TERMINAL  /  PERFORMANCE RECEIPT", 108, 137);
+  rounded(1270, 76, 250, 54, 27, positive ? "#123225" : "#391b25", positive ? "#42ed9a66" : "#ff718966");
+  ctx.font = "900 17px Arial, sans-serif"; ctx.fillStyle = accent; ctx.textAlign = "center";
+  ctx.fillText(positive ? "PROFITABLE EXIT" : "LOSS REALIZED", 1395, 110);
+  ctx.textAlign = "left";
+
+  // Main result panel.
+  rounded(76, 190, 900, 570, 30, "#111923e8", "#ffffff16");
+  label("Closed position", 120, 250);
+  textFit("$" + token, 120, 328, 790, 72, 900, "#f4f7fb");
+  ctx.font = "800 19px Arial, sans-serif"; ctx.fillStyle = "#8f9daf"; ctx.fillText("REALIZED P&L", 122, 397);
+  textFit((positive ? "+" : "") + pnlSol.toFixed(5) + " SOL", 118, 505, 820, 106, 900, accent);
+  rounded(120, 545, 290, 68, 18, positive ? "#123326" : "#3b1c26", positive ? "#42ed9a55" : "#ff718955");
+  ctx.font = "900 29px Arial, sans-serif"; ctx.fillStyle = accent; ctx.fillText((roi >= 0 ? "+" : "") + roi.toFixed(2) + "% ROI", 146, 588);
+  ctx.font = "700 20px Arial, sans-serif"; ctx.fillStyle = "#8f9daf"; ctx.fillText("Estimated USD result", 122, 670);
+  ctx.font = "900 39px Arial, sans-serif"; ctx.fillStyle = "#f2f6f9"; ctx.fillText(usd(pnlUsd), 122, 720);
+
+  // Detail panel.
+  rounded(1010, 190, 510, 570, 30, "#101720e8", "#ffffff16");
+  label("Trade details", 1054, 250);
+  const details = [
+    ["Tokens sold", compactTokens],
+    ["Exit value", exitSol.toFixed(5) + " SOL"],
+    ["Exit value (USD)", usd(exitUsd)],
+    ["Exit price", trade.price_usd ? usd(trade.price_usd) : "—"],
+    ["Entry market cap", trade.entry_mcap ? usd(trade.entry_mcap) : "—"],
+    ["Exit market cap", trade.mcap ? usd(trade.mcap) : "—"],
+  ];
+  let y = 318;
+  details.forEach((row, index) => {
+    if (index) { ctx.strokeStyle = "#ffffff14"; ctx.beginPath(); ctx.moveTo(1054, y - 25); ctx.lineTo(1476, y - 25); ctx.stroke(); }
+    ctx.font = "700 17px Arial, sans-serif"; ctx.fillStyle = "#8391a2"; ctx.fillText(row[0], 1054, y);
+    textFit(row[1], 1054, y + 34, 420, 24, 800, "#edf2f6");
+    y += 73;
+  });
+
+  // Footer.
+  ctx.strokeStyle = "#ffffff20"; ctx.beginPath(); ctx.moveTo(76, 802); ctx.lineTo(1520, 802); ctx.stroke();
+  ctx.font = "700 17px Arial, sans-serif"; ctx.fillStyle = "#8190a1";
+  ctx.fillText(dateText + (trade.username ? "  ·  " + String(trade.username).slice(0, 20) : ""), 78, 844);
+  ctx.textAlign = "right"; ctx.fillStyle = "#657486";
+  ctx.fillText("PAPER TRADING ONLY  ·  NO REAL FUNDS OR TRANSACTIONS", 1520, 844);
+  ctx.textAlign = "left";
+  return canvas.toDataURL("image/png");
+}
+
+window.downloadPnlCard = function(trade) {
+  const modal = ensurePnlModal();
+  try {
+    pnlPreviewUrl = drawPnlCard(trade || {});
+    const symbol = String((trade && trade.symbol) || "trade").replace(/[^a-z0-9_-]/gi, "_");
+    const stamp = Math.floor(Number((trade && trade.ts) || Date.now() / 1000));
+    pnlDownloadName = `sol-demo-${symbol}-${stamp}-pnl.png`;
+    modal.querySelector(".pnl-preview-img").src = pnlPreviewUrl;
+    modal.hidden = false;
+    document.body.classList.add("pnl-open");
+    modal.querySelector(".pnl-save").focus({ preventScroll: true });
+  } catch (err) {
+    console.error("Could not render PNL card", err);
+    if (typeof toast === "function") toast("Couldn't create the P&L preview");
+  }
 };
