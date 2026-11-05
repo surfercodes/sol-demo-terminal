@@ -349,7 +349,7 @@ function chartTradeFlash(trade) {
   window.setTimeout(() => {
     host.className = "trade-stage";
     host.replaceChildren();
-  }, 2450);
+  }, 2200);
 }
 
 // sends the order, plays loader -> tick on `btn`, updates the page. returns true on success.
@@ -365,6 +365,7 @@ async function doTrade(body, btn, host) {
     return false;
   }
   const d = res.data;
+  window.notifyAchievementUnlocks && window.notifyAchievementUnlocks(d.new_achievements);
   btn.classList.add("success");                  // tick + burst
   window.ME.sol = d.balance_sol;
   paintBal();

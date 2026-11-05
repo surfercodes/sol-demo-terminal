@@ -182,3 +182,11 @@ STAGE 21 — NAV, REPLAY AND PROFILE POLISH
 - Traction alert rows and their pop-up notifications open the matching token page. The reward auto-claim setting now shows saved state immediately and rolls back if saving fails.
 - Refined leaderboard ranking, prize, reset, and top-three visual hierarchy; added profile stat icons, an honest empty performance chart, and an online avatar ring.
 - Added narrow-screen wrapping safeguards for replay, ranking rows, and profile content.
+
+STAGE 22 — POSITION REPLAY, UNLOCK NOTICES AND ROUTE MOTION
+- Replay now reconstructs the full position from its first recorded buy through each partial sale to the final exit, with amount and share-of-open-position callouts at each fill.
+- Replay loads historical pool OHLC candles asynchronously when available. If history is missing or incomplete, it labels the coverage and uses the exact saved fills without fabricating candles.
+- Newly earned achievements and community badges now show a one-time in-app toast; already-collected badges do not repeat the notice.
+- Added a compact same-origin route loading transition and made buy/sell fill animation timings slightly quicker.
+- The daily leaderboard winner celebration already appeared once on the first app open after settlement and auto-closed after nine seconds; that behavior is retained.
+- The mobile scroll progress, direction-aware navigation and section reveals remain enabled, with reduced-motion preferences respected.

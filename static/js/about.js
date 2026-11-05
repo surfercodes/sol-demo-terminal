@@ -34,7 +34,7 @@ let taskState = {};
 async function loadTasks(){
   const host=$("taskBadges");
   if(!window.ME){ $("progTxt").textContent="Log in to earn your community badges"; host.innerHTML=""; return; }
-  try{const r=await fetch("/api/achievements",{cache:"no-store"});if(!r.ok)throw new Error("login");const d=await r.json();taskState={};(d.tasks||[]).forEach(t=>taskState[t.id]=t.completed);paintTasks();}
+  try{const r=await fetch("/api/achievements",{cache:"no-store"});if(!r.ok)throw new Error("login");const d=await r.json();window.notifyAchievementUnlocks&&window.notifyAchievementUnlocks(d.new_achievements);taskState={};(d.tasks||[]).forEach(t=>taskState[t.id]=t.completed);paintTasks();}
   catch(e){$("progTxt").textContent="Log in to earn your community badges";}
 }
 function paintTasks(){
@@ -42,8 +42,8 @@ function paintTasks(){
   const n=Object.values(taskState).filter(Boolean).length;$("progFill").style.width=(n/3*100)+"%";$("progTxt").textContent=n===3?"All 3 community badges earned 🙌":n+" of 3 community badges earned";
   $("taskBadges").innerHTML=Object.keys(taskNames).filter(k=>taskState[k]).map(k=>`<span class="community-badge">✦ ${taskNames[k]}</span>`).join("");
 }
-document.querySelectorAll(".task-confirm").forEach(btn=>btn.addEventListener("click",async()=>{if(!window.ME){openAuth("login");return;}const task=btn.dataset.task;try{const r=await fetch("/api/community-task/"+task,{method:"POST",headers:{"Content-Type":"application/json"},body:"{}"});const d=await r.json();if(!r.ok)throw new Error(d.error||"Could not save task");taskState[task]=true;paintTasks();toast("Community badge earned! ✨");}catch(e){toast(e.message||"Could not save badge");}}));
-$("shareBtn").addEventListener("click",async()=>{const url=location.origin,text="Try SOL Demo Terminal — practice with live Solana market data.";try{if(navigator.share){await navigator.share({title:"SOL Demo Terminal",text,url});}else{await navigator.clipboard.writeText(url);toast("Link copied — send it to a friend!");}if(window.ME){const r=await fetch("/api/community-task/share",{method:"POST",headers:{"Content-Type":"application/json"},body:"{}"});if(r.ok){taskState.share=true;paintTasks();toast("Share badge earned!");}}}catch(e){if(e.name!=="AbortError")toast("Could not share the link");}});
+document.querySelectorAll(".task-confirm").forEach(btn=>btn.addEventListener("click",async()=>{if(!window.ME){openAuth("login");return;}const task=btn.dataset.task;try{const r=await fetch("/api/community-task/"+task,{method:"POST",headers:{"Content-Type":"application/json"},body:"{}"});const d=await r.json();if(!r.ok)throw new Error(d.error||"Could not save task");taskState[task]=true;paintTasks();if(d.newly_earned)toast("🏅 New badge earned · "+(d.name||taskNames[task]));}catch(e){toast(e.message||"Could not save badge");}}));
+$("shareBtn").addEventListener("click",async()=>{const url=location.origin,text="Try SOL Demo Terminal — practice with live Solana market data.";try{if(navigator.share){await navigator.share({title:"SOL Demo Terminal",text,url});}else{await navigator.clipboard.writeText(url);toast("Link copied — send it to a friend!");}if(window.ME){const r=await fetch("/api/community-task/share",{method:"POST",headers:{"Content-Type":"application/json"},body:"{}"}),d=await r.json();if(r.ok){taskState.share=true;paintTasks();if(d.newly_earned)toast("🏅 New badge earned · "+(d.name||"Share SOL Demo Terminal"));}}}catch(e){if(e.name!=="AbortError")toast("Could not share the link");}});
 document.addEventListener("me",loadTasks);loadTasks();
 
 // ---- live numbers that count up ----

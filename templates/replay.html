@@ -3,14 +3,16 @@
 {% block content %}
 <div class="replay-page" id="tradeReplay" data-trade="{{ trade_id }}">
   <a href="/portfolio" class="back replay-back" id="replayBack">‹ Back</a>
-  <section class="replay-hero"><span class="profile-eyebrow">RECORDED TRADE</span><h1 id="rpTitle">Loading trade…</h1><p id="rpBy">Simulated entry and exit fills</p><a class="cta2" id="rpToken" href="#" hidden>View live token market ↗</a></section>
+  <section class="replay-hero"><span class="profile-eyebrow">POSITION JOURNEY</span><h1 id="rpTitle">Loading trade…</h1><p id="rpBy">Recorded buys, sells and market movement</p><a class="cta2" id="rpToken" href="#" hidden>View live token market ↗</a></section>
   <section class="replay-card">
-    <div class="replay-chart-head"><div><small>TRADE RESULT</small><b id="rpOutcome">—</b></div><button class="cta2 main" id="rpPlay" type="button" aria-label="Animate the recorded entry and exit fills">▶ Replay fills</button></div>
+    <div class="replay-chart-head"><div><small>POSITION RESULT</small><b id="rpOutcome">—</b></div><button class="cta2 main" id="rpPlay" type="button" aria-label="Animate the recorded position from buy through every sell">▶ Replay position</button></div>
+    <div class="replay-moment" id="rpMoment" role="status" aria-live="polite"><span class="replay-moment-pulse"></span><span id="rpMomentText">Preparing your trade journey…</span></div>
     <div class="replay-graph" id="rpGraph"><div class="notice-empty">Preparing replay…</div></div>
-    <div class="replay-points"><div><span>ENTRY</span><b id="rpEntry">—</b><small id="rpEntryMc">—</small></div><div><span>EXIT</span><b id="rpExit">—</b><small id="rpExitMc">—</small></div></div>
+    <div class="replay-progress" aria-label="Replay progress"><span id="rpProgressLabel">Buy to final sell</span><div class="replay-progress-track"><i id="rpProgress"></i></div></div>
+    <div class="replay-points"><div><span>ENTRY</span><b id="rpEntry">—</b><small id="rpEntryMc">—</small></div><div><span>FINAL EXIT</span><b id="rpExit">—</b><small id="rpExitMc">—</small></div></div>
   </section>
   <section class="replay-stats" id="rpStats"></section>
-  <div class="replay-disclaimer" id="rpDisclaimer">Recorded simulated fills. This is a trade recap, not tick-by-tick historical market playback.</div>
+  <div class="replay-disclaimer" id="rpDisclaimer">Recorded simulated fills and market prices.</div>
 </div>
 {% endblock %}
-{% block scripts %}<script src="{{ url_for('static', filename='js/replay.js', v=21) }}"></script>{% endblock %}
+{% block scripts %}<script src="{{ url_for('static', filename='js/replay.js', v=22) }}"></script>{% endblock %}

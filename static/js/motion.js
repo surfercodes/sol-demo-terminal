@@ -73,23 +73,41 @@
   window.addEventListener("resize", requestScrollUpdate, { passive: true });
   updateScroll();
 
-  // --- Cross-page transitions (supported browsers only) ------------------------
-  // CSS View Transitions handle the actual snapshot; this only marks intentional
-  // same-origin navigation so the new page can use its entrance treatment.
-  if (!reduceMotion) {
-    document.addEventListener("click", event => {
-      const link = event.target.closest("a[href]");
-      if (!link || event.defaultPrevented || event.button !== 0 ||
-          event.metaKey || event.ctrlKey || event.shiftKey || event.altKey ||
-          link.target || link.hasAttribute("download")) return;
-      let destination;
-      try { destination = new URL(link.href, window.location.href); } catch (_) { return; }
-      if (destination.origin !== window.location.origin ||
-          destination.pathname === window.location.pathname && destination.search === window.location.search ||
-          link.href.includes("#")) return;
+  // --- Cross-page transitions + route loader ----------------------------------
+  // Wait a beat before showing the overlay so quick local navigations stay smooth
+  // without a flash. The destination page then uses the existing entrance reveal.
+  const routeLoader = document.getElementById("routeLoader");
+  let routeTimer = 0;
+  document.addEventListener("click", event => {
+    const link = event.target.closest("a[href]");
+    if (!link || event.button !== 0 || event.metaKey || event.ctrlKey ||
+        event.shiftKey || event.altKey || link.target || link.hasAttribute("download")) return;
+    let destination;
+    try { destination = new URL(link.href, window.location.href); } catch (_) { return; }
+    if (destination.origin !== window.location.origin ||
+        destination.pathname === window.location.pathname && destination.search === window.location.search ||
+        link.href.includes("#")) return;
+    window.setTimeout(() => {
+      if (event.defaultPrevented) return;
       body.classList.add("page-leaving");
-    }, { capture: true });
-  }
+      routeTimer = window.setTimeout(() => {
+        if (!routeLoader || event.defaultPrevented) return;
+        routeLoader.hidden = false;
+        routeLoader.setAttribute("aria-hidden", "false");
+        requestAnimationFrame(() => routeLoader.classList.add("is-visible"));
+      }, reduceMotion ? 0 : 150);
+    }, 0);
+  }, { capture: true });
+
+  window.addEventListener("pageshow", () => {
+    window.clearTimeout(routeTimer);
+    body.classList.remove("page-leaving");
+    if (routeLoader) {
+      routeLoader.classList.remove("is-visible");
+      routeLoader.hidden = true;
+      routeLoader.setAttribute("aria-hidden", "true");
+    }
+  });
 
   // Add a small, clear interaction response to primary navigation controls.
   document.querySelectorAll(".nav nav a, .bnav a").forEach(link => {

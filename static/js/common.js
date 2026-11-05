@@ -64,6 +64,15 @@ function toast(msg) {
   toast._t = setTimeout(() => t.classList.remove("show"), 2800);
 }
 
+// Server-backed unlock notices are consumed once and queued so one earned
+// achievement cannot overwrite another in the shared toast.
+window.notifyAchievementUnlocks = function (items) {
+  if (!Array.isArray(items) || !items.length) return;
+  items.forEach((item, index) => {
+    setTimeout(() => toast("🏅 New achievement unlocked · " + (item.name || "Badge")), 1500 + index * 3100);
+  });
+};
+
 // send JSON to the server, never throws
 async function api(url, body) {
   try {
@@ -128,6 +137,7 @@ async function loadMe() {
   paintAuth();
   document.dispatchEvent(new Event("me"));
   if (window.ME) {
+    window.notifyAchievementUnlocks(window.ME.new_achievements);
     if (window.ME.celebrate && window.ME.celebrate.length) showCelebration(window.ME.celebrate);
     window.ME.celebrate = null;
     ping();
@@ -136,7 +146,7 @@ async function loadMe() {
 }
 
 let heartbeatBusy=false;
-async function activityHeartbeat(){if(!window.ME||heartbeatBusy||document.visibilityState!=="visible")return;heartbeatBusy=true;try{await fetch("/api/activity/heartbeat",{method:"POST",headers:{"Content-Type":"application/json"},body:"{}"});}catch(e){}finally{heartbeatBusy=false;}}
+async function activityHeartbeat(){if(!window.ME||heartbeatBusy||document.visibilityState!=="visible")return;heartbeatBusy=true;try{const r=await fetch("/api/activity/heartbeat",{method:"POST",headers:{"Content-Type":"application/json"},body:"{}"});if(r.ok){const d=await r.json();window.notifyAchievementUnlocks(d.new_achievements);}}catch(e){}finally{heartbeatBusy=false;}}
 setInterval(activityHeartbeat,60000);
 document.addEventListener("visibilitychange",()=>{if(document.visibilityState==="visible")activityHeartbeat();});
 
@@ -209,6 +219,7 @@ $a("authForm").addEventListener("submit", async e => {
   closeAuth();
   paintAuth();
   document.dispatchEvent(new Event("me"));
+  window.notifyAchievementUnlocks(window.ME.new_achievements);
   if (window.ME.celebrate && window.ME.celebrate.length) showCelebration(window.ME.celebrate);
   window.ME.celebrate = null;
   ping();

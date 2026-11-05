@@ -544,7 +544,8 @@ def init_db():
             con.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS last_active_day TEXT")
             con.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS last_active_ping BIGINT NOT NULL DEFAULT 0")
             con.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS profile_theme TEXT NOT NULL DEFAULT 'theme_slate'")
-            con.execute("CREATE TABLE IF NOT EXISTS achievement_unlocks(user_id BIGINT NOT NULL, achievement TEXT NOT NULL, unlocked_at BIGINT NOT NULL, PRIMARY KEY(user_id,achievement))")
+            con.execute("CREATE TABLE IF NOT EXISTS achievement_unlocks(user_id BIGINT NOT NULL, achievement TEXT NOT NULL, unlocked_at BIGINT NOT NULL, notified INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(user_id,achievement))")
+            con.execute("ALTER TABLE achievement_unlocks ADD COLUMN IF NOT EXISTS notified INTEGER NOT NULL DEFAULT 1")
             con.execute("CREATE TABLE IF NOT EXISTS community_tasks(user_id BIGINT NOT NULL, task TEXT NOT NULL, completed_at BIGINT NOT NULL, PRIMARY KEY(user_id,task))")
             con.execute("CREATE INDEX IF NOT EXISTS idx_achievement_user ON achievement_unlocks(user_id)")
         finally:
@@ -618,7 +619,12 @@ def init_db():
         have = [r["name"] for r in con.execute("PRAGMA table_info(%s)" % table)]
         if col not in have:
             con.execute("ALTER TABLE %s ADD COLUMN %s %s" % (table, col, decl))
-    con.execute("CREATE TABLE IF NOT EXISTS achievement_unlocks(user_id INTEGER NOT NULL, achievement TEXT NOT NULL, unlocked_at INTEGER NOT NULL, PRIMARY KEY(user_id,achievement))")
+    con.execute("CREATE TABLE IF NOT EXISTS achievement_unlocks(user_id INTEGER NOT NULL, achievement TEXT NOT NULL, unlocked_at INTEGER NOT NULL, notified INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(user_id,achievement))")
+    unlock_columns = [r["name"] for r in con.execute("PRAGMA table_info(achievement_unlocks)")]
+    if "notified" not in unlock_columns:
+        # Existing collections are already known to their owners. Only future
+        # unlocks should appear as fresh notifications after this migration.
+        con.execute("ALTER TABLE achievement_unlocks ADD COLUMN notified INTEGER NOT NULL DEFAULT 1")
     con.execute("CREATE TABLE IF NOT EXISTS community_tasks(user_id INTEGER NOT NULL, task TEXT NOT NULL, completed_at INTEGER NOT NULL, PRIMARY KEY(user_id,task))")
     con.execute("CREATE INDEX IF NOT EXISTS idx_achievement_user ON achievement_unlocks(user_id)")
     # old positions: estimate what they cost in USD from the buy trades
@@ -730,7 +736,7 @@ def api_signup():
     finally:
         con.close()
     login_session(uid)
-    return jsonify(user={"username": name, "sol": START_SOL})
+    return jsonify(user=user_payload(uid))
 
 
 @app.post("/api/login")
@@ -869,6 +875,7 @@ def _auto_close_position(uid, ca, token, sp):
                     (uid, ca, token.get("symbol") or pos["symbol"], token.get("image") or pos["image"],
                      "sell", tokens, price, sol_amount, sp, pnl, pnl_pct, now,
                      token.get("mcap"), entry_mc, reason))
+        refresh_achievements(con, uid)
         balance = con.execute("SELECT sol FROM users WHERE id=?", (uid,)).fetchone()["sol"]
         con.execute("COMMIT")
         return {"ca": ca, "symbol": token.get("symbol") or pos["symbol"], "reason": reason,
@@ -1313,6 +1320,8 @@ def api_trade():
                        VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
                     (user["id"], ca, t["symbol"], t["image"], side, tokens, price,
                      sol_amount, sp, pnl, pnl_pct, trade_ts, mcap, entry_mc, entry_price))
+        refresh_achievements(con, user["id"])
+        new_achievements = take_achievement_notices(con, user["id"])
         bal = con.execute("SELECT sol FROM users WHERE id=?", (user["id"],)).fetchone()["sol"]
         left = con.execute("SELECT tokens, cost_sol, cost_usd, sl_pct, tp_pct FROM positions WHERE user_id=? AND ca=?",
                            (user["id"], ca)).fetchone()
@@ -1325,7 +1334,8 @@ def api_trade():
                        cost_usd=left["cost_usd"] if left else 0,
                        sl_pct=left["sl_pct"] if left else None, tp_pct=left["tp_pct"] if left else None,
                        liq=t.get("liq"), fdv=t.get("fdv"), pair=t.get("pair"), quote_ts=quote_ts,
-                       entry_mcap=entry_mc, sol_price=sp, trade_ts=trade_ts)
+                       entry_mcap=entry_mc, sol_price=sp, trade_ts=trade_ts,
+                       new_achievements=new_achievements)
     except TradeError as e:
         con.execute("ROLLBACK")
         return jsonify(error=e.msg), e.code
@@ -1498,6 +1508,20 @@ def refresh_achievements(con, uid):
     for key in candidates:
         con.execute("INSERT INTO achievement_unlocks(user_id,achievement,unlocked_at) VALUES(?,?,?) ON CONFLICT(user_id,achievement) DO NOTHING", (uid,key,int(time.time())))
 
+
+def take_achievement_notices(con, uid):
+    """Return and mark newly earned achievements so each one is announced once."""
+    rows = con.execute("SELECT achievement,unlocked_at FROM achievement_unlocks "
+                       "WHERE user_id=? AND notified=0 ORDER BY unlocked_at,achievement", (uid,)).fetchall()
+    notices = []
+    for row in rows:
+        key = row["achievement"]
+        definition = ACHIEVEMENTS.get(key, (key, "", ""))
+        notices.append({"id": key, "name": definition[0], "unlocked_at": row["unlocked_at"]})
+        con.execute("UPDATE achievement_unlocks SET notified=1 WHERE user_id=? AND achievement=? AND notified=0",
+                    (uid, key))
+    return notices
+
 @app.get("/api/achievements")
 def api_achievements():
     uid=session.get("uid")
@@ -1505,12 +1529,13 @@ def api_achievements():
     con=db()
     try:
         refresh_achievements(con,uid)
+        notices=take_achievement_notices(con,uid)
         unlocked={r["achievement"]:r["unlocked_at"] for r in con.execute("SELECT achievement,unlocked_at FROM achievement_unlocks WHERE user_id=?",(uid,)).fetchall()}
         tasks={r["task"]:r["completed_at"] for r in con.execute("SELECT task,completed_at FROM community_tasks WHERE user_id=?",(uid,)).fetchall()}
     finally: con.close()
     items=[{"id":k,"name":v[0],"description":v[1],"theme":v[2],"unlocked_at":unlocked.get(k),"unlocked":k in unlocked} for k,v in ACHIEVEMENTS.items()]
     task_items=[{"id":k,"name":v,"completed":k in tasks,"completed_at":tasks.get(k)} for k,v in SOCIAL_TASKS.items()]
-    return jsonify(achievements=items,tasks=task_items,unlocked_count=len(unlocked))
+    return jsonify(achievements=items,tasks=task_items,unlocked_count=len(unlocked),new_achievements=notices)
 
 @app.post("/api/community-task/<task>")
 def api_community_task(task):
@@ -1520,9 +1545,11 @@ def api_community_task(task):
     # X/TG completion is user-confirmed because external follow/join status is not publicly verifiable.
     con=db()
     try:
-        con.execute("INSERT INTO community_tasks(user_id,task,completed_at) VALUES(?,?,?) ON CONFLICT(user_id,task) DO NOTHING",(uid,task,int(time.time())))
+        cur=con.execute("INSERT INTO community_tasks(user_id,task,completed_at) VALUES(?,?,?) ON CONFLICT(user_id,task) DO NOTHING",(uid,task,int(time.time())))
+        newly_earned = getattr(cur,"rowcount",0)>0
     finally: con.close()
-    return jsonify(ok=True,task=task,verified=(task=="share"))
+    return jsonify(ok=True,task=task,verified=(task=="share"),newly_earned=newly_earned,
+                   name=SOCIAL_TASKS[task])
 
 @app.post("/api/activity/heartbeat")
 def api_activity_heartbeat():
@@ -1548,8 +1575,9 @@ def api_activity_heartbeat():
             elif not last_ping:
                 con.execute("UPDATE users SET last_active_ping=? WHERE id=?",(now,uid))
         refresh_achievements(con,uid)
+        notices=take_achievement_notices(con,uid)
     finally: con.close()
-    return jsonify(ok=True)
+    return jsonify(ok=True,new_achievements=notices)
 
 @app.get("/api/trader/<username>")
 def api_trader(username):
@@ -1690,23 +1718,185 @@ def api_replay(trade_id):
     try:
         t = con.execute("""SELECT t.*,u.username,u.display_name,u.avatar FROM trades t
                            JOIN users u ON u.id=t.user_id WHERE t.id=?""", (trade_id,)).fetchone()
+        if t and t["side"] == "sell":
+            history = con.execute("""SELECT id,side,tokens,price_usd,sol,pnl_sol,pnl_pct,ts,
+                                     mcap,entry_mcap,entry_price_usd,exit_reason
+                                     FROM trades WHERE user_id=? AND ca=? ORDER BY id""",
+                                  (t["user_id"], t["ca"])).fetchall()
+        else:
+            history = []
     finally:
         con.close()
     if not t or t["side"] != "sell":
         return jsonify(error="Closed trade replay not found"), 404
-    entry = t["entry_price_usd"]
-    estimated = False
-    if (not entry and t["price_usd"] and t["price_usd"] > 0
-            and t["pnl_pct"] is not None and t["pnl_pct"] > -99.9):
+
+    # Reconstruct the full position cycle containing this sell. A replay opened
+    # from any partial sell therefore includes the original buy and every later
+    # partial/final exit, using the exact fills stored by the simulator.
+    target_index = next((i for i, row in enumerate(history) if row["id"] == t["id"]), None)
+    if target_index is None:
+        return jsonify(error="Trade history is unavailable"), 404
+    held = 0.0
+    cycle_start = None
+    selected_start = None
+    selected_held_after = 0.0
+    for i, row in enumerate(history[:target_index + 1]):
+        amount = max(0.0, float(row["tokens"] or 0))
+        if row["side"] == "buy":
+            if held <= 1e-9:
+                cycle_start = i
+            held += amount
+        else:
+            if i == target_index:
+                selected_start = cycle_start
+            held = max(0.0, held - amount)
+            if held <= max(1e-8, amount * 1e-8):
+                held = 0.0
+                cycle_start = None
+        if i == target_index:
+            selected_held_after = held
+
+    if selected_start is None:
+        # Older accounts can have sells without the corresponding retained buy.
+        selected_start = target_index
+    end_index = target_index
+    held = selected_held_after
+    closed = held <= 1e-9
+    if not closed:
+        for i in range(target_index + 1, len(history)):
+            row = history[i]
+            amount = max(0.0, float(row["tokens"] or 0))
+            if row["side"] == "buy":
+                held += amount
+            else:
+                held = max(0.0, held - amount)
+                if held <= max(1e-8, amount * 1e-8):
+                    held = 0.0
+            end_index = i
+            if held <= 1e-9:
+                closed = True
+                break
+
+    cycle = history[selected_start:end_index + 1]
+    fills = []
+    held = 0.0
+    total_bought = total_sold = total_pnl = sold_cost = 0.0
+    entry_value = entry_tokens = 0.0
+    for row in cycle:
+        side = row["side"]
+        amount = max(0.0, float(row["tokens"] or 0))
+        price = float(row["price_usd"] or 0)
+        before = held
+        if side == "buy":
+            held += amount
+            total_bought += amount
+            if price > 0:
+                entry_value += amount * price
+                entry_tokens += amount
+            sold_pct = None
+        else:
+            sold_pct = min(100.0, (amount / before * 100.0)) if before > 0 else None
+            held = max(0.0, held - amount)
+            total_sold += amount
+            if row["pnl_sol"] is not None:
+                total_pnl += float(row["pnl_sol"] or 0)
+            if row["pnl_pct"] is not None and row["pnl_pct"] > -99.9:
+                cost = float(row["sol"] or 0) / (1 + float(row["pnl_pct"]) / 100.0)
+                if math.isfinite(cost) and cost > 0:
+                    sold_cost += cost
+            else:
+                fill_entry = float(row["entry_price_usd"] or 0)
+                if fill_entry > 0:
+                    sold_cost += amount * fill_entry
+        fills.append({"id": row["id"], "side": side, "tokens": amount,
+                      "price_usd": price, "sol": row["sol"], "pnl_sol": row["pnl_sol"],
+                      "pnl_pct": row["pnl_pct"], "ts": row["ts"],
+                      "sold_pct": sold_pct, "held_after": held, "mcap": row["mcap"]})
+
+    buys = [fill for fill in fills if fill["side"] == "buy"]
+    sells = [fill for fill in fills if fill["side"] == "sell"]
+    entry = entry_value / entry_tokens if entry_tokens > 0 else None
+    exit_price = sells[-1]["price_usd"] if sells else t["price_usd"]
+    if not entry and sells:
+        fallback = next((float(row["entry_price_usd"]) for row in cycle
+                         if row["side"] == "sell" and row["entry_price_usd"]), None)
+        entry = fallback
+    if not entry and t["price_usd"] and t["pnl_pct"] is not None and t["pnl_pct"] > -99.9:
         entry = t["price_usd"] / (1 + t["pnl_pct"] / 100.0)
-        estimated = True
+    start_ts = int(fills[0]["ts"] if fills else t["ts"])
+    end_ts = int(fills[-1]["ts"] if fills else t["ts"])
+
+    # Use actual GeckoTerminal OHLC bars over the recorded position lifetime.
+    # Adaptive resolution keeps long holds readable while staying within the
+    # public endpoint's per-request candle limit.
+    bars = []
+    pair = None
+    bar_seconds = None
+    market_history_pending = False
+    try:
+        token, token_loading, token_cached, _ = cached_background(
+            "tok:" + t["ca"], 2.2, lambda: get_token(t["ca"]), default=None, empty_ttl=2.2)
+        pair = token.get("pair") if token else None
+        market_history_pending = bool(token_loading and not token_cached)
+        if pair:
+            span = max(1, end_ts - start_ts)
+            if span <= 12 * 3600:
+                unit, aggregate, bucket = "minute", 1, 60
+            elif span <= 3 * 86400:
+                unit, aggregate, bucket = "minute", 5, 300
+            elif span <= 9 * 86400:
+                unit, aggregate, bucket = "minute", 15, 900
+            elif span <= 40 * 86400:
+                unit, aggregate, bucket = "hour", 1, 3600
+            elif span <= 160 * 86400:
+                unit, aggregate, bucket = "hour", 4, 14400
+            else:
+                unit, aggregate, bucket = "day", 1, 86400
+            bar_seconds = bucket
+            key = "replayohlc:%s:%s:%s:%s:%s" % (pair, unit, aggregate, start_ts, end_ts)
+            def load_replay_bars():
+                response = requests.get(
+                    "https://api.geckoterminal.com/api/v2/networks/solana/pools/%s/ohlcv/%s" % (pair, unit),
+                    params={"aggregate": aggregate, "limit": 1000, "currency": "usd",
+                            "before_timestamp": end_ts + 1},
+                    headers={"Accept": "application/json", "User-Agent": "sol-demo/1.0"}, timeout=5)
+                response.raise_for_status()
+                raw = response.json().get("data", {}).get("attributes", {}).get("ohlcv_list", [])
+                return sorted(({"t": int(c[0]), "o": float(c[1]), "h": float(c[2]),
+                                "l": float(c[3]), "c": float(c[4])} for c in raw),
+                              key=lambda bar: bar["t"])
+            bars, bars_loading, bars_cached, _ = cached_background(
+                key, 300, load_replay_bars, default=[], empty_ttl=10)
+            market_history_pending = market_history_pending or bool(bars_loading and not bars)
+            bars = [bar for bar in bars if start_ts <= bar["t"] <= end_ts]
+    except Exception:
+        bars = []
+
+    realized_pct = (total_pnl / sold_cost * 100.0) if sold_cost > 0 else None
+    selected_fill = next((fill for fill in sells if fill["id"] == t["id"]), None)
+    history_complete = bool(bars and bar_seconds
+                            and bars[0]["t"] - start_ts <= bar_seconds * 2
+                            and end_ts - bars[-1]["t"] <= bar_seconds * 2)
+    disclaimer = ("Real pool OHLC history with recorded simulated fills." if history_complete else
+                  "Partial market candle history with recorded fills." if bars else
+                  "Market candle history is unavailable for this time range; the chart uses recorded fill prices only.")
+    if not closed:
+        disclaimer += " This position still had tokens open at the end of recorded activity."
     return jsonify(id=t["id"], username=t["username"], display_name=t["display_name"] or t["username"],
                    avatar=t["avatar"], symbol=t["symbol"], image=t["image"], ca=t["ca"],
-                   tokens=t["tokens"], entry_price_usd=entry, exit_price_usd=t["price_usd"],
-                   entry_mcap=t["entry_mcap"], exit_mcap=t["mcap"],
-                   pnl_sol=t["pnl_sol"], pnl_pct=t["pnl_pct"], sol=t["sol"], ts=t["ts"],
-                   entry_estimated=estimated, exit_reason=t["exit_reason"] or "Manual close",
-                   disclaimer="Recorded simulated entry and exit fills; not tick-by-tick market playback.")
+                   tokens=total_sold or t["tokens"], entry_price_usd=entry,
+                   exit_price_usd=exit_price, entry_mcap=(buys[0].get("mcap") if buys else t["entry_mcap"]),
+                   exit_mcap=(cycle[-1]["mcap"] if cycle else t["mcap"]),
+                   pnl_sol=total_pnl if sells else t["pnl_sol"], pnl_pct=realized_pct,
+                   sol=sum(float(fill["sol"] or 0) for fill in sells), ts=end_ts,
+                   entry_estimated=not bool(entry_value),
+                   exit_reason=((cycle[-1]["exit_reason"] or "Manual close") if closed and cycle and cycle[-1]["side"] == "sell"
+                                else "Position still open"),
+                   fills=fills, selected_fill_id=t["id"], selected_fill=selected_fill,
+                   candles=bars, bar_seconds=bar_seconds, market_history=bool(bars),
+                   market_history_complete=history_complete, market_history_pending=market_history_pending,
+                   closed=closed,
+                   disclaimer=disclaimer)
 
 
 @app.get("/api/search")
@@ -1832,6 +2022,7 @@ def user_payload(uid):
     con = db()
     try:
         refresh_achievements(con, uid)
+        new_achievements = take_achievement_notices(con, uid)
         u = con.execute("SELECT username,sol,auto_claim,display_name,avatar FROM users WHERE id=?", (uid,)).fetchone()
         if not u:
             return None
@@ -1843,7 +2034,7 @@ def user_payload(uid):
     touch_seen(uid)
     return {"username": u["username"], "sol": u["sol"], "auto_claim": bool(u["auto_claim"]),
             "display_name": u["display_name"] or u["username"], "avatar": u["avatar"],
-            "unclaimed_sol": unc, "celebrate": cele}
+            "unclaimed_sol": unc, "celebrate": cele, "new_achievements": new_achievements}
 
 
 @app.get("/api/me")

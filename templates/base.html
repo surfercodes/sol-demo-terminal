@@ -14,7 +14,7 @@
   <link rel="stylesheet" href="{{ url_for('static', filename='css/styles.css', v=23) }}">
   <link rel="stylesheet" href="{{ url_for('static', filename='css/v2.css', v=23) }}">
   <link rel="stylesheet" href="{{ url_for('static', filename='css/v3.css', v=23) }}">
-  <link rel="stylesheet" href="{{ url_for('static', filename='css/v4.css', v=3) }}">
+  <link rel="stylesheet" href="{{ url_for('static', filename='css/v4.css', v=4) }}">
 </head>
 <body class="{% block bodyclass %}{% endblock %}">
   <header class="nav">
@@ -97,11 +97,14 @@
     </div>
   </div>
 
+  <div class="route-loader" id="routeLoader" role="status" aria-live="polite" aria-hidden="true" hidden>
+    <div class="route-loader-card"><span class="route-loader-brand">SOL<span>DEMO</span></span><i class="route-loader-ring" aria-hidden="true"></i><small>Opening your terminal…</small></div>
+  </div>
   <button class="app-install" id="appInstall" type="button" hidden><span>＋</span> Install SOL Demo</button>
   <div class="toast" id="toast"></div>
-  <script src="{{ url_for('static', filename='js/common.js', v=24) }}"></script>
+  <script src="{{ url_for('static', filename='js/common.js', v=25) }}"></script>
   <script src="{{ url_for('static', filename='js/pnl-card.js', v=1) }}"></script>
   {% block scripts %}{% endblock %}
-  <script src="{{ url_for('static', filename='js/motion.js', v=23) }}"></script>
+  <script src="{{ url_for('static', filename='js/motion.js', v=24) }}"></script>
 </body>
 </html>
