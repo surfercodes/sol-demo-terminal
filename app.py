@@ -710,12 +710,14 @@ def api_trade():
             pnl = pnl_pct = None
             entry_mc = mcap
             con.execute("UPDATE users SET sol = sol - ? WHERE id=?", (sol_amount, user["id"]))
-                       trade_values = (
+            trade_values = (
                 user["id"], ca, t["symbol"], t["name"],
                 t["image"], tokens, sol_amount, usd
             )
 
             if isinstance(con, PostgresConnection):
+                # Give the target table an alias so PostgreSQL can distinguish
+                # existing position values from the incoming EXCLUDED values.
                 con.execute("""
                     INSERT INTO positions AS p
                     (user_id, ca, symbol, name, image, tokens, cost_sol, cost_usd)
@@ -729,6 +731,8 @@ def api_trade():
                         image = EXCLUDED.image
                 """, trade_values)
             else:
+                # SQLite uses the same upsert structure, with its own target
+                # table column references.
                 con.execute("""
                     INSERT INTO positions
                     (user_id, ca, symbol, name, image, tokens, cost_sol, cost_usd)
