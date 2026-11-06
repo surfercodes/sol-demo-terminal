@@ -1187,7 +1187,8 @@ def settle_rewards(now=None):
                     """SELECT t.user_id, SUM(t.pnl_sol) AS p, SUM(t.pnl_sol) / u.start_sol AS roi, u.auto_claim AS ac
                        FROM trades t JOIN users u ON u.id = t.user_id
                        WHERE t.side='sell' AND t.ts>=? AND t.ts<?
-                       GROUP BY t.user_id HAVING SUM(t.pnl_sol) >= ?
+                       GROUP BY t.user_id, u.start_sol, u.auto_claim
+                       HAVING SUM(t.pnl_sol) >= ?
                        ORDER BY roi DESC, p DESC, t.user_id ASC LIMIT 5""",
                     (d, d + 86400, MIN_REWARD_PROFIT)).fetchall()
                 for place, w in enumerate(winners, 1):
