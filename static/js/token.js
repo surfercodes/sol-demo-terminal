@@ -39,35 +39,55 @@ function finishChartLoading() {
 
 // Market-cap refresh deliberately touches only MC labels; price, chart, volume and trade controls stay put.
 let mcRefreshBusy = false;
-function paintMarketCapOnly(value, source) {
-  if (!T || value == null || !Number.isFinite(Number(value)) || Number(value) < 0) return false;
-  T.mcap = Number(value);
-  T.mcap_source = source || T.mcap_source || T.data_source || "Not reported";
-  lastMcap = T.mcap;
-  const text = "$" + compact(T.mcap) + " MC";
+function paintMarketCapOnly(value, source, quoteTs) {
+  if (!T) return false;
+  const next = value == null ? null : Number(value);
+  if (next !== null && (!Number.isFinite(next) || next < 0)) return false;
+
+  // Clear an old number when the provider no longer reports MC; never leave stale MC on screen.
+  T.mcap = next;
+  T.mcap_source = source || (next == null ? "Not reported" : "DexScreener");
+  if (Number.isFinite(Number(quoteTs))) {
+    // Stops the next poll from immediately painting an older cached quote over this manual refresh.
+    T._ts = Math.max(Number(T._ts || 0), Number(quoteTs));
+  }
+  lastMcap = next;
+  const text = next == null ? "— MC" : "$" + compact(next) + " MC";
+  const shortText = next == null ? "N/A" : "$" + compact(next);
   $("tkMc").textContent = text;
-  $("snapMc").textContent = "$" + compact(T.mcap);
-  $("sMc").textContent = "$" + compact(T.mcap);
+  $("snapMc").textContent = shortText;
+  $("sMc").textContent = shortText;
   $("tkMc").title = "Market cap source: " + T.mcap_source;
   return true;
 }
 $("tkMcRefresh").addEventListener("click", async () => {
   if (mcRefreshBusy) return;
+  if (!T || !T.pair) { toast("Wait for the token's market pool to load, then try again."); return; }
   mcRefreshBusy = true;
   const btn = $("tkMcRefresh");
   btn.disabled = true; btn.classList.remove("is-fresh");
   btn.querySelector("span").textContent = "…";
   try {
-    const r = await fetch("/api/mcap/" + encodeURIComponent(ca) + "/refresh", { cache: "no-store" });
+    // Request MC from the same pool as the embedded DexScreener chart.
+    const params = new URLSearchParams({ pair: T.pair, _: String(Date.now()) });
+    const r = await fetch("/api/mcap/" + encodeURIComponent(ca) + "/refresh?" + params.toString(), {
+      cache: "no-store",
+      headers: { "Cache-Control": "no-cache", "Pragma": "no-cache" }
+    });
     const d = await r.json();
     if (!r.ok) throw new Error(d.error || "Market-cap refresh unavailable");
-    if (!paintMarketCapOnly(d.mcap, d.source)) {
-      throw new Error("Market cap is not currently reported by the available data sources.");
+    if (!paintMarketCapOnly(d.mcap, d.source, d.ts)) {
+      throw new Error("The market-data response was invalid. Please try again.");
     }
     btn.classList.add("is-fresh");
-    btn.title = "Market cap updated from " + (d.source || "the market-data feed");
-    $("tkMc").title = "Market cap source: " + (d.source || "Not reported");
-    toast("Market cap updated");
+    if (d.mcap == null) {
+      btn.title = "The selected DexScreener pool did not report a market cap at " + new Date().toLocaleTimeString();
+      toast("Fresh pool checked, but DexScreener did not report its market cap.");
+    } else {
+      const updatedAt = new Date(Number(d.ts || Date.now() / 1000) * 1000).toLocaleTimeString();
+      btn.title = "Market cap refreshed from the chart's DexScreener pool at " + updatedAt;
+      toast("Market cap refreshed from the chart's pool");
+    }
   } catch (e) { toast(e.message || "Could not refresh market cap"); }
   finally { btn.disabled = false; btn.querySelector("span").textContent = "↻"; mcRefreshBusy = false; }
 });

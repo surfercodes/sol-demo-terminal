@@ -1,0 +1,21 @@
+MARKET-CAP REFRESH FIX
+
+What changed
+- The manual Refresh MC API now requests the exact Solana pool currently embedded in the token chart.
+- It bypasses the app's local token/market-cap caches for a manual refresh.
+- The endpoint validates that the requested pool exists on Solana and that its base token matches the token page contract address.
+- The endpoint sends no-store/no-cache response headers.
+- The browser sends the currently selected pool address and a cache-busting nonce.
+- Manual refresh updates the headline, snapshot, and stats MC values together, while leaving price, chart, volume, and trade controls alone.
+- If DexScreener no longer reports market cap, the old number is cleared instead of being left on screen as stale data.
+- The manual quote timestamp prevents an older in-flight polling response from immediately overwriting the fresh result.
+- Bumped the token page JavaScript version to 30 so clients request the updated script.
+
+Validation performed
+- Python compilation passed.
+- All JavaScript files passed node --check.
+- All Jinja templates parsed successfully.
+- Isolated API-route simulations passed for exact-pool lookup, missing market cap, token/pool mismatch, and cache-control headers.
+
+Not performed
+- This environment does not contain Flask/psycopg2 and has no package-network access, so a full Flask test-client run and live Render/DexScreener integration test were not possible.

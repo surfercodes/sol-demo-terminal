@@ -519,20 +519,52 @@ def api_market_caps():
 
 @app.get("/api/mcap/<ca>/refresh")
 def api_mcap_refresh(ca):
-    """User-triggered fresh MC read. It changes only the MC widget in the browser."""
+    """Read a fresh market cap for the exact pool currently shown in the chart.
+
+    Passing the selected pair prevents the MC widget from silently switching to a
+    different pool when a token has several Solana markets. This endpoint deliberately
+    bypasses the app's token and market-cap caches so a manual refresh makes a new
+    DexScreener request.
+    """
     if not CA_RE.match(ca):
         return jsonify(error="Invalid contract address"), 400
+
+    selected_pair = (request.args.get("pair") or "").strip()
     try:
-        token = cached("mcap-refresh:" + ca, 3, lambda: get_token(ca))
+        if selected_pair:
+            if not CA_RE.match(selected_pair):
+                return jsonify(error="Invalid pool address"), 400
+            payload = dex_get(f"/latest/dex/pairs/solana/{selected_pair}")
+            pairs = payload if isinstance(payload, list) else (payload.get("pairs") or [])
+            pair = next((item for item in pairs
+                         if item.get("chainId") == "solana"
+                         and item.get("pairAddress") == selected_pair
+                         and (item.get("baseToken") or {}).get("address") == ca), None)
+        else:
+            # Backwards-compatible path for older clients without a selected pair.
+            pairs = _pairs_for_token(ca)
+            pair = max(pairs, key=_pair_score) if pairs else None
     except Exception:
-        return jsonify(error="Market-cap refresh unavailable. Try again shortly."), 503
-    if not token:
-        return jsonify(error="No indexed Solana pool was found for this token."), 404
+        app.logger.warning("Fresh market-cap lookup failed for %s", ca, exc_info=True)
+        return jsonify(error="DexScreener could not provide a fresh market-cap quote. Try again shortly."), 503
+
+    if not pair:
+        return jsonify(error="The selected Solana pool is no longer available. Reload the token page."), 404
+
+    mcap = _number(pair.get("marketCap"))
+    if mcap is not None and mcap <= 0:
+        mcap = None
     stamp = time.time()
-    # Do not mutate the full token quote cache: the UI action is intentionally MC-only.
-    response = jsonify(mcap=token.get("mcap"), pair=token.get("pair"),
-                       source=token.get("mcap_source") or ("DexScreener" if token.get("mcap") is not None else "Not reported"), ts=stamp)
-    response.headers["Cache-Control"] = "no-store, max-age=0"
+    response = jsonify(
+        mcap=mcap,
+        pair=pair.get("pairAddress"),
+        source="DexScreener" if mcap is not None else "Not reported by DexScreener",
+        ts=stamp,
+    )
+    # Disable browser, service-worker, and intermediary caching for manual refreshes.
+    response.headers["Cache-Control"] = "no-store, no-cache, must-revalidate, max-age=0"
+    response.headers["Pragma"] = "no-cache"
+    response.headers["Expires"] = "0"
     return response
 
 
