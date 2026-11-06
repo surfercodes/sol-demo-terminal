@@ -61,6 +61,6 @@ function countUp(el, to, decimals) {
     const d = await (await fetch("/api/stats")).json();
     countUp(document.querySelector('[data-count="traders"]'), d.traders, 0);
     countUp(document.querySelector('[data-count="trades"]'), d.trades, 0);
-    countUp(document.querySelector('[data-count="rewarded"]'), d.rewarded, 0);
+    countUp(document.querySelector('[data-count="rewarded"]'), d.rewarded, 2);
   } catch (e) { /* leave zeros */ }
 })();

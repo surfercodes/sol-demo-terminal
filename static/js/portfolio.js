@@ -51,6 +51,7 @@ function render() {
 }
 
 function tradeRow(t) {
+  if(t.side==='reward') return `<div class="tr reward-transaction"><span class="tag reward">REWARD</span><span><b>Daily leaderboard reward</b> <span class="mut">${esc(t.ca.replace('daily-reward:',''))}</span></span><span class="up">+${Number(t.sol||0).toFixed(2)} demo SOL</span><span class="tm mut">${ago(t.ts)}</span></div>`;
   return `<div class="tr">
     <span class="tag ${t.side}">${t.exit_reason ? esc(t.exit_reason) : (t.side === "buy" ? "BUY" : "SELL")}</span>
     <span><b>${esc(t.symbol)}</b> <span class="mut">${esc(compact(t.tokens))}</span></span>

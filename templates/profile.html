@@ -5,7 +5,7 @@
   <div class="profile-error" id="prError" role="status" hidden></div>
   <div class="profile-hero">
     <div class="profile-hero-glow"></div>
-    <div class="profile-hero-top"><span class="profile-eyebrow">TRADER PROFILE</span><div class="profile-presence"><span class="profile-collector" id="prCollector"><i></i> Badge collector</span><span class="profile-online" id="prOnline">● Offline</span></div></div>
+    <div class="profile-hero-top"><span class="profile-eyebrow">TRADER PROFILE <i class="profile-rank-tag" id="prThemeRank">RANK I · STARTER</i></span><div class="profile-presence"><span class="profile-collector" id="prCollector"><i></i> Badge collector</span><span class="profile-online" id="prOnline">● Offline</span></div></div>
     <div class="profile-identity">
       <div class="profile-avatar" id="prAvatar">?</div>
       <div class="profile-name-wrap">
@@ -45,4 +45,4 @@
   <div class="profile-disclaimer">Public demo statistics · Values are simulated and use live market quotes where available.</div>
 </div>
 {% endblock %}
-{% block scripts %}<script src="{{ url_for('static', filename='js/profile.js', v=22) }}"></script>{% endblock %}
+{% block scripts %}<script src="{{ url_for('static', filename='js/profile.js', v=23) }}"></script>{% endblock %}

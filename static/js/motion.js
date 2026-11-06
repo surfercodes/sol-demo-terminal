@@ -11,6 +11,33 @@
     : { matches: false };
   const reduceMotion = motionPreference.matches;
 
+  // All real buttons, button-like links, and accessible button controls share
+  // one press/release animation, including controls inserted after page load.
+  const tapSelector = 'button:not(:disabled),input[type="button"]:not(:disabled),input[type="submit"]:not(:disabled),[role="button"],[role="link"],.cta2,.btn,.ab,.act,.mini,.mini-cta,.ibtn,.gear,.bal-chip,.bnav a,.nav nav a';
+  let pressedControl = null;
+  document.addEventListener("pointerdown", event => {
+    const control = event.target.closest(tapSelector);
+    if (!control || reduceMotion) return;
+    pressedControl = control;
+    control.classList.add("tap-pressed");
+  }, { passive: true });
+  function releaseControl() {
+    if (!pressedControl) return;
+    pressedControl.classList.remove("tap-pressed");
+    pressedControl = null;
+  }
+  document.addEventListener("pointerup", releaseControl, { passive: true });
+  document.addEventListener("pointercancel", releaseControl, { passive: true });
+  window.addEventListener("blur", releaseControl);
+  document.addEventListener("click", event => {
+    const control = event.target.closest(tapSelector);
+    if (!control || reduceMotion) return;
+    control.classList.remove("tap-click");
+    void control.offsetWidth;
+    control.classList.add("tap-click");
+    window.setTimeout(() => control.classList.remove("tap-click"), 380);
+  });
+
   // --- Scroll progress + direction-aware header --------------------------------
   const progress = document.createElement("div");
   progress.className = "page-scroll-progress";

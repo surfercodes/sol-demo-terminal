@@ -11,7 +11,7 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
 
 import requests
-from flask import Flask, jsonify, render_template, abort, request, session, send_from_directory
+from flask import Flask, jsonify, render_template, abort, request, session, send_from_directory, Response
 from werkzeug.security import check_password_hash, generate_password_hash
 
 try:
@@ -510,6 +510,7 @@ def init_db():
                 id BIGSERIAL PRIMARY KEY, day TEXT NOT NULL, user_id BIGINT NOT NULL, place INTEGER NOT NULL,
                 sol DOUBLE PRECISION NOT NULL, profit_sol DOUBLE PRECISION NOT NULL,
                 claimed INTEGER NOT NULL DEFAULT 1, seen INTEGER NOT NULL DEFAULT 1)""")
+            con.execute("CREATE TABLE IF NOT EXISTS reward_settlements(day TEXT PRIMARY KEY, settled_at BIGINT NOT NULL, winner_count INTEGER NOT NULL DEFAULT 0)")
             con.execute("CREATE TABLE IF NOT EXISTS token_ath(ca TEXT PRIMARY KEY, price DOUBLE PRECISION NOT NULL, ts BIGINT NOT NULL)")
             # New verified-history cache: old token_ath values came from a single incomplete candle page.
             con.execute("CREATE TABLE IF NOT EXISTS token_ath_v2(ca TEXT PRIMARY KEY, price DOUBLE PRECISION NOT NULL, ts BIGINT NOT NULL, pair_address TEXT)")
@@ -581,6 +582,8 @@ def init_db():
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         day TEXT NOT NULL, user_id INTEGER NOT NULL, place INTEGER NOT NULL,
         sol REAL NOT NULL, profit_sol REAL NOT NULL);
+    CREATE TABLE IF NOT EXISTS reward_settlements(
+        day TEXT PRIMARY KEY, settled_at INTEGER NOT NULL, winner_count INTEGER NOT NULL DEFAULT 0);
     CREATE TABLE IF NOT EXISTS token_ath(ca TEXT PRIMARY KEY, price REAL NOT NULL, ts INTEGER NOT NULL);
     CREATE TABLE IF NOT EXISTS token_ath_v2(ca TEXT PRIMARY KEY, price REAL NOT NULL, ts INTEGER NOT NULL, pair_address TEXT);
     CREATE TABLE IF NOT EXISTS account_resets(
@@ -709,6 +712,40 @@ def snapshot(con, uid):
     return {"sol": user["sol"], "total_sol": total, "positions": positions, "start_sol": user["start_sol"]}
 
 
+def public_profile_snapshot(con, uid):
+    """Return profile holdings immediately, refreshing market marks in the background."""
+    user = con.execute("SELECT sol,start_sol FROM users WHERE id=?", (uid,)).fetchone()
+    rows = con.execute("SELECT * FROM positions WHERE user_id=? AND tokens>0", (uid,)).fetchall()
+    cas = sorted({r["ca"] for r in rows})
+    if not cas:
+        positions = []
+        return {"sol":user["sol"],"total_sol":user["sol"],"positions":positions,
+                "start_sol":user["start_sol"],"valuation_pending":False}
+    key = "profile-prices:" + ",".join(cas)
+
+    def fetch_marks():
+        sp = sol_price()
+        return {"sol_price": sp, "prices": get_prices(cas) if cas and sp else {}}
+
+    marks, pending, has_cache, _ = cached_background(
+        key, 6, fetch_marks, default={"sol_price": _sp_cached(), "prices": {}})
+    sp = (marks or {}).get("sol_price") or _sp_cached()
+    prices = (marks or {}).get("prices") or {}
+    positions, total = [], user["sol"]
+    for r in rows:
+        token = prices.get(r["ca"])
+        price = token.get("price") if token else None
+        value = (r["tokens"] * price / sp) if price and sp else r["cost_sol"]
+        total += value
+        positions.append({"ca":r["ca"],"symbol":r["symbol"],"name":r["name"],"image":r["image"],
+                          "tokens":r["tokens"],"cost_sol":r["cost_sol"],"cost_usd":r["cost_usd"],"price":price,
+                          "value_sol":value,"pnl_sol":value-r["cost_sol"],
+                          "pnl_pct":(value/r["cost_sol"]-1)*100 if r["cost_sol"]>0 else 0.0})
+    positions.sort(key=lambda p:p["value_sol"],reverse=True)
+    return {"sol":user["sol"],"total_sol":total,"positions":positions,"start_sol":user["start_sol"],
+            "valuation_pending":bool(pending and not has_cache)}
+
+
 def login_session(uid):
     session.clear()
     session["uid"] = uid
@@ -738,6 +775,7 @@ def api_signup():
     finally:
         con.close()
     login_session(uid)
+    session["signup_onboarding"] = True
     return jsonify(user=user_payload(uid))
 
 
@@ -948,7 +986,7 @@ def api_portfolio():
         return jsonify(error="Log in first"), 401
     con = db()
     try:
-        snap = snapshot(con, uid)
+        snap = public_profile_snapshot(con, uid)
         rows = con.execute("SELECT * FROM trades WHERE user_id=? ORDER BY id DESC LIMIT 30",
                            (uid,)).fetchall()
         snap["trades"] = [dict(r) for r in rows]
@@ -990,43 +1028,97 @@ def day_str(ts):
     return time.strftime("%Y-%m-%d", time.gmtime(ts))
 
 
+def avatar_ref(username, avatar):
+    if avatar:
+        url = "/api/avatar/" + str(username)
+        if isinstance(avatar, str) and avatar.startswith("data:image/"):
+            version = format(binascii.crc32(avatar.encode("ascii")) & 0xffffffff, "x")
+            return url + "?v=" + version
+        return url
+    return avatar
+
+
+def record_reward_receipt(con, uid, amount, day, ts=None):
+    """Add a visible, non-trading reward credit to the account's transaction history."""
+    amount = float(amount or 0)
+    if amount <= 0:
+        return
+    ref = "daily-reward:" + str(day)
+    if con.execute("SELECT id FROM trades WHERE user_id=? AND ca=? AND side='reward' LIMIT 1",
+                   (uid, ref)).fetchone():
+        return
+    con.execute("""INSERT INTO trades(user_id,ca,symbol,image,side,tokens,price_usd,sol,sol_price,
+                   pnl_sol,pnl_pct,ts) VALUES(?,?,?,NULL,'reward',0,0,?,?,NULL,NULL,?)""",
+                (uid, ref, "DAILY REWARD", amount, _sp_cached() or 0.0, int(ts or time.time())))
+
+
 def settle_rewards(now=None):
-    """Pay the top 5 of every finished UTC day (runs once per day, on the first request)."""
+    """Settle each finished UTC day once, repairing the legacy first-run skip safely."""
     now = now or time.time()
     today = day_str(now)
     if _last_settle_check["day"] == today:
         return
     today_start = int(now // 86400 * 86400)
+    yesterday_start = today_start - 86400
     con = db()
     try:
-        con.execute("BEGIN")
-        row = con.execute("SELECT value FROM meta WHERE key='last_settled'").fetchone()
-        if row is None:   # first run ever: start counting from yesterday, pay nothing back
-            con.execute("INSERT INTO meta(key, value) VALUES('last_settled', ?)",
-                        (str(today_start - 86400),))
-            con.execute("COMMIT")
-            _last_settle_check["day"] = today
-            return
+        con.execute("BEGIN" if isinstance(con, PostgresConnection) else "BEGIN IMMEDIATE")
+        # Serialize settlement workers before reading the cursor. The old code
+        # initialized this cursor to yesterday and returned, permanently skipping
+        # that first payout until the following day.
+        initial = str(today_start - 2 * 86400)
+        con.execute("INSERT INTO meta(key,value) VALUES('last_settled',?) ON CONFLICT(key) DO NOTHING",
+                    (initial,))
+        lock_sql = "SELECT value FROM meta WHERE key='last_settled'"
+        if isinstance(con, PostgresConnection):
+            lock_sql += " FOR UPDATE"
+        row = con.execute(lock_sql).fetchone()
         last = int(row["value"])
-        d, guard = last + 86400, 0
+        # Always audit yesterday once: deployments using the old first-run code
+        # may already have advanced last_settled past it without paying anyone.
+        # Settle only the most recently finished day per request; a long-offline
+        # deployment must not make every user wait through months of catch-up.
+        d, guard = yesterday_start, 0
         while d < today_start and guard < 400:
-            winners = con.execute(
-                """SELECT t.user_id, SUM(t.pnl_sol) AS p, SUM(t.pnl_sol) / u.start_sol AS roi, u.auto_claim AS ac
-                   FROM trades t JOIN users u ON u.id = t.user_id
-                   WHERE t.side='sell' AND t.ts>=? AND t.ts<?
-                   GROUP BY t.user_id HAVING SUM(t.pnl_sol) >= ?
-                   ORDER BY roi DESC, p DESC, t.user_id ASC LIMIT 5""", (d, d + 86400, MIN_REWARD_PROFIT)).fetchall()
-            for place, w in enumerate(winners, 1):
-                prize = REWARD_BY_PLACE.get(place, 0.0)
-                if prize <= 0:
-                    continue
-                claimed = 1 if w["ac"] else 0          # demo reward only; auto-claim ON credits the balance
-                if claimed:
-                    con.execute("UPDATE users SET sol = sol + ? WHERE id=?", (prize, w["user_id"]))
-                con.execute("INSERT INTO rewards(day, user_id, place, sol, profit_sol, claimed, seen) "
-                            "VALUES(?,?,?,?,?,?,0)",
-                            (day_str(d), w["user_id"], place, prize, w["p"], claimed))
-            last = d
+            reward_day = day_str(d)
+            settled = con.execute("SELECT day FROM reward_settlements WHERE day=?", (reward_day,)).fetchone()
+            existing = con.execute("SELECT COUNT(*) AS n FROM rewards WHERE day=?", (reward_day,)).fetchone()["n"]
+            if not settled:
+                if existing:
+                    # Older releases credited these winners but had no receipt in
+                    # trade history. Rebuild receipts and re-offer yesterday's
+                    # celebration because the old GET marked it seen before the
+                    # browser could confirm it was actually displayed.
+                    old_rows = con.execute("SELECT user_id,SUM(sol) AS amount,MAX(claimed) AS claimed "
+                                           "FROM rewards WHERE day=? GROUP BY user_id", (reward_day,)).fetchall()
+                    con.execute("UPDATE rewards SET seen=0 WHERE day=?", (reward_day,))
+                    for old in old_rows:
+                        if old["claimed"]:
+                            record_reward_receipt(con, old["user_id"], old["amount"], reward_day, d + 86400)
+                    winner_count = len(old_rows)
+                else:
+                    winners = con.execute(
+                        """SELECT t.user_id, SUM(t.pnl_sol) AS p, SUM(t.pnl_sol) / u.start_sol AS roi, u.auto_claim AS ac
+                           FROM trades t JOIN users u ON u.id = t.user_id
+                           WHERE t.side='sell' AND t.ts>=? AND t.ts<?
+                           GROUP BY t.user_id HAVING SUM(t.pnl_sol) >= ?
+                           ORDER BY roi DESC, p DESC, t.user_id ASC LIMIT 5""",
+                        (d, d + 86400, MIN_REWARD_PROFIT)).fetchall()
+                    for place, w in enumerate(winners, 1):
+                        prize = REWARD_BY_PLACE.get(place, 0.0)
+                        if prize <= 0:
+                            continue
+                        claimed = 1 if w["ac"] else 0
+                        con.execute("INSERT INTO rewards(day,user_id,place,sol,profit_sol,claimed,seen) "
+                                    "VALUES(?,?,?,?,?,?,0)",
+                                    (reward_day, w["user_id"], place, prize, w["p"], claimed))
+                        if claimed:
+                            con.execute("UPDATE users SET sol=sol+? WHERE id=?", (prize, w["user_id"]))
+                            record_reward_receipt(con, w["user_id"], prize, reward_day, d + 86400)
+                    winner_count = len(winners)
+                con.execute("INSERT INTO reward_settlements(day,settled_at,winner_count) VALUES(?,?,?)",
+                            (reward_day, int(now), winner_count))
+            last = max(last, d)
             d += 86400
             guard += 1
         con.execute("UPDATE meta SET value=? WHERE key='last_settled'", (str(last),))
@@ -1361,7 +1453,7 @@ def win_rate(w, l):
 def alltime_board():
     con = db()
     try:
-        users = con.execute("SELECT id, username, sol, start_sol, last_seen FROM users").fetchall()
+        users = con.execute("SELECT id, username, display_name, avatar IS NOT NULL AS has_avatar, sol, start_sol, last_seen FROM users").fetchall()
         pos = con.execute("SELECT user_id, ca, tokens, cost_sol FROM positions WHERE tokens>0").fetchall()
         st = {r["user_id"]: r for r in con.execute(
             """SELECT user_id,
@@ -1389,7 +1481,9 @@ def alltime_board():
         s = st.get(u["id"])
         w = (s["w"] or 0) if s else 0
         l = (s["l"] or 0) if s else 0
-        out.append({"rank": i + 1, "username": u["username"], "total_sol": total[u["id"]],
+        out.append({"rank": i + 1, "username": u["username"],
+                    "display_name": u["display_name"] or u["username"], "avatar": avatar_ref(u["username"],u["has_avatar"]),
+                    "total_sol": total[u["id"]],
                     "start_sol": u["start_sol"], "return_pct": ret[u["id"]],
                     "wins": w, "losses": l, "win_rate": win_rate(w, l),
                     "realized_sol": (s["net"] or 0) if s else 0, "online": is_online(u["last_seen"])})
@@ -1403,23 +1497,23 @@ def api_leaderboard():
     con = db()
     try:
         rows = con.execute(
-            """SELECT u.username, u.last_seen AS seen, u.start_sol AS st, SUM(t.pnl_sol) AS p, COUNT(*) AS n,
+            """SELECT u.username, u.avatar IS NOT NULL AS has_avatar, u.display_name, u.last_seen AS seen, u.start_sol AS st, SUM(t.pnl_sol) AS p, COUNT(*) AS n,
                       SUM(CASE WHEN t.pnl_sol>0 THEN 1 ELSE 0 END) AS w,
                       SUM(CASE WHEN t.pnl_sol<0 THEN 1 ELSE 0 END) AS l,
                       COALESCE(SUM(CASE WHEN t.pnl_sol>0 THEN t.pnl_sol END),0) AS g,
                       COALESCE(SUM(CASE WHEN t.pnl_sol<0 THEN t.pnl_sol END),0) AS ls
                FROM trades t JOIN users u ON u.id = t.user_id
                WHERE t.side='sell' AND t.ts >= ?
-               GROUP BY t.user_id, u.username, u.last_seen, u.start_sol
+               GROUP BY t.user_id, u.username, (u.avatar IS NOT NULL), u.display_name, u.last_seen, u.start_sol
                HAVING SUM(t.pnl_sol) >= ?
                ORDER BY (SUM(t.pnl_sol) / u.start_sol) DESC, SUM(t.pnl_sol) DESC, t.user_id ASC LIMIT ?""", (ts0, MIN_REWARD_PROFIT, BOARD_SIZE)).fetchall()
-        today = [{"rank": i + 1, "username": r["username"], "profit_sol": r["p"], "roi": r["p"] / r["st"] * 100,
+        today = [{"rank": i + 1, "username": r["username"], "display_name": r["display_name"] or r["username"], "avatar": avatar_ref(r["username"],r["has_avatar"]), "profit_sol": r["p"], "roi": r["p"] / r["st"] * 100,
                   "gain_sol": r["g"], "loss_sol": r["ls"], "wins": r["w"] or 0, "losses": r["l"] or 0,
                   "win_rate": win_rate(r["w"], r["l"]), "sells": r["n"], "online": is_online(r["seen"])}
                  for i, r in enumerate(rows)]
         week_start = int(now) - 7 * 86400
         wrows = con.execute(
-            """SELECT u.username, u.last_seen AS seen, u.start_sol AS st,
+            """SELECT u.username, u.avatar IS NOT NULL AS has_avatar, u.display_name, u.last_seen AS seen, u.start_sol AS st,
                       SUM(t.pnl_sol) AS p, COUNT(*) AS n,
                       SUM(CASE WHEN t.pnl_sol>0 THEN 1 ELSE 0 END) AS w,
                       SUM(CASE WHEN t.pnl_sol<0 THEN 1 ELSE 0 END) AS l,
@@ -1427,36 +1521,38 @@ def api_leaderboard():
                       COALESCE(SUM(CASE WHEN t.pnl_sol<0 THEN t.pnl_sol END),0) AS ls
                FROM trades t JOIN users u ON u.id=t.user_id
                WHERE t.side='sell' AND t.ts>=?
-               GROUP BY t.user_id,u.username,u.last_seen,u.start_sol
+               GROUP BY t.user_id,u.username,(u.avatar IS NOT NULL),u.display_name,u.last_seen,u.start_sol
                ORDER BY (SUM(t.pnl_sol)/u.start_sol) DESC LIMIT ?""", (week_start, BOARD_SIZE)).fetchall()
-        week = [{"rank": i + 1, "username": r["username"], "profit_sol": r["p"], "roi": r["p"] / r["st"] * 100,
+        week = [{"rank": i + 1, "username": r["username"], "display_name": r["display_name"] or r["username"], "avatar": avatar_ref(r["username"],r["has_avatar"]), "profit_sol": r["p"], "roi": r["p"] / r["st"] * 100,
                  "gain_sol": r["g"], "loss_sol": r["ls"], "wins": r["w"] or 0, "losses": r["l"] or 0,
                  "win_rate": win_rate(r["w"], r["l"]), "sells": r["n"], "online": is_online(r["seen"])}
                 for i, r in enumerate(wrows)]
         community_rows = con.execute(
-            """SELECT u.username,u.display_name,u.last_seen AS seen,
+            """SELECT u.username,u.display_name,u.avatar IS NOT NULL AS has_avatar,u.last_seen AS seen,
                       COUNT(DISTINCT a.achievement)+COUNT(DISTINCT c.task) AS achievements,
                       COALESCE(u.streak_days,0) AS streak_days,COALESCE(u.active_seconds,0) AS active_seconds
                FROM users u LEFT JOIN achievement_unlocks a ON a.user_id=u.id
                LEFT JOIN community_tasks c ON c.user_id=u.id
-               GROUP BY u.id,u.username,u.display_name,u.last_seen,u.streak_days,u.active_seconds,u.created_at
+               GROUP BY u.id,u.username,u.display_name,(u.avatar IS NOT NULL),u.last_seen,u.streak_days,u.active_seconds,u.created_at
                ORDER BY achievements DESC, streak_days DESC, active_seconds DESC, u.created_at ASC LIMIT ?""", (BOARD_SIZE,)).fetchall()
-        community = [{"rank":i+1,"username":r["username"],"display_name":r["display_name"] or r["username"],
+        community = [{"rank":i+1,"username":r["username"],"display_name":r["display_name"] or r["username"],"avatar":avatar_ref(r["username"],r["has_avatar"]),
                       "achievements":r["achievements"],"streak_days":r["streak_days"],
                       "active_seconds":r["active_seconds"],"online":is_online(r["seen"])}
                      for i,r in enumerate(community_rows)]
-        wday = con.execute("SELECT MAX(day) AS d FROM rewards").fetchone()["d"]
+        wday = con.execute("SELECT MAX(day) AS d FROM reward_settlements").fetchone()["d"]
         winners = []
         if wday:
             winners = [dict(x) for x in con.execute(
-                """SELECT r.place AS rank, u.username, u.last_seen AS seen, r.sol, r.profit_sol
+                """SELECT r.place AS rank, u.username, u.display_name, u.avatar IS NOT NULL AS has_avatar, u.last_seen AS seen, r.sol, r.profit_sol, r.claimed
                    FROM rewards r JOIN users u ON u.id = r.user_id
                    WHERE r.day=? ORDER BY r.place""", (wday,)).fetchall()]
     finally:
         con.close()
     for x in winners:
         x["online"] = is_online(x.pop("seen", 0))
-    return jsonify(today=today, week=week, alltime=cached("board:all", 15, alltime_board),
+        x["avatar"] = avatar_ref(x["username"],x.get("has_avatar"))
+    alltime, _, _, _ = cached_background("board:all", 15, alltime_board, default=[])
+    return jsonify(today=today, week=week, alltime=alltime or [],
                    winners=winners, winners_day=wday, community=community, reset_in=int(ts0 + 86400 - now),
                    reward_sol=REWARD_SOL, reward_by_place=REWARD_BY_PLACE, min_profit=MIN_REWARD_PROFIT)
 
@@ -1488,7 +1584,7 @@ def refresh_achievements(con, uid):
     u = con.execute("SELECT created_at,active_seconds,streak_days FROM users WHERE id=?", (uid,)).fetchone()
     if not u: return
     age = max(0, int((time.time()-u["created_at"])/86400))
-    n = con.execute("SELECT COUNT(*) AS n FROM trades WHERE user_id=?", (uid,)).fetchone()["n"]
+    n = con.execute("SELECT COUNT(*) AS n FROM trades WHERE user_id=? AND side IN ('buy','sell')", (uid,)).fetchone()["n"]
     wins = con.execute("SELECT COUNT(*) AS n FROM trades WHERE user_id=? AND side='sell' AND pnl_sol>0", (uid,)).fetchone()["n"]
     candidates = ["new_arrival"]
     if age >= 7: candidates.append("regular")
@@ -1594,7 +1690,7 @@ def api_trader(username):
         if not u:
             return jsonify(error="Trader not found"), 404
         refresh_achievements(con, u["id"])
-        snap = snapshot(con, u["id"])
+        snap = public_profile_snapshot(con, u["id"])
         s = con.execute("""SELECT SUM(CASE WHEN pnl_sol>0 THEN 1 ELSE 0 END) AS w,
                           SUM(CASE WHEN pnl_sol<0 THEN 1 ELSE 0 END) AS l,
                           COALESCE(SUM(pnl_sol),0) AS net
@@ -1610,7 +1706,7 @@ def api_trader(username):
         recent = [dict(r) for r in con.execute(
             "SELECT id,symbol,image,ca,pnl_sol,pnl_pct,entry_mcap,mcap,ts,entry_price_usd,price_usd,exit_reason "
             "FROM trades WHERE user_id=? AND side='sell' ORDER BY id DESC LIMIT 24", (u["id"],)).fetchall()]
-        n = con.execute("SELECT COUNT(*) AS c FROM trades WHERE user_id=?", (u["id"],)).fetchone()["c"]
+        n = con.execute("SELECT COUNT(*) AS c FROM trades WHERE user_id=? AND side IN ('buy','sell')", (u["id"],)).fetchone()["c"]
         day = con.execute("SELECT COALESCE(SUM(pnl_sol),0) AS p FROM trades "
                           "WHERE user_id=? AND side='sell' AND ts>=?", (u["id"], ts0)).fetchone()["p"]
         won = con.execute("SELECT COUNT(*) AS c FROM rewards WHERE user_id=?", (u["id"],)).fetchone()["c"]
@@ -1639,11 +1735,12 @@ def api_trader(username):
     achievement_data = [{"id":r["achievement"],"name":ACHIEVEMENTS.get(r["achievement"],(r["achievement"],))[0],"unlocked_at":r["unlocked_at"]} for r in unlocked_rows]
     task_data = [{"id":r["task"],"name":SOCIAL_TASKS.get(r["task"],r["task"]),"completed_at":r["completed_at"]} for r in task_rows]
     return jsonify(username=u["username"], display_name=u["display_name"] or u["username"],
-                   bio=u["bio"] or "", avatar=u["avatar"], joined=u["created_at"],
+                   bio=u["bio"] or "", avatar=avatar_ref(u["username"],u["avatar"]), joined=u["created_at"],
                    total_sol=snap["total_sol"], cash_sol=snap["sol"], start_sol=u["start_sol"],
                    today_profit_sol=day, trades=n, rewards=won, wins=w, losses=l,
                    win_rate=win_rate(w, l), net_sol=s["net"] or 0,
                    unrealized_sol=unrealized, roi_pct=roi,
+                   valuation_pending=snap["valuation_pending"],
                    positions=snap["positions"], top_wins=wins, top_losses=losses,
                    recent_trades=recent, equity_curve=curve,
                    online=is_online(u["last_seen"]), last_seen=u["last_seen"], achievements=achievement_data,
@@ -1669,6 +1766,28 @@ def api_profile_me():
     return jsonify(username=u["username"], display_name=u["display_name"] or u["username"],
                    bio=u["bio"] or "", avatar=u["avatar"], profile_theme=u["profile_theme"] or "theme_slate",
                    available_themes=available)
+
+
+@app.get("/api/avatar/<username>")
+def api_avatar(username):
+    if not USER_RE.match(username):
+        abort(404)
+    con = db()
+    try:
+        row = con.execute("SELECT avatar FROM users WHERE username=?", (username,)).fetchone()
+    finally:
+        con.close()
+    avatar = row["avatar"] if row else None
+    match = re.fullmatch(r"data:image/(png|jpeg|webp);base64,([A-Za-z0-9+/=]+)", avatar or "")
+    if not match:
+        abort(404)
+    try:
+        raw = base64.b64decode(match.group(2), validate=True)
+    except (binascii.Error, ValueError):
+        abort(404)
+    response = Response(raw, mimetype="image/" + match.group(1))
+    response.headers["Cache-Control"] = "public, max-age=60"
+    return response
 
 
 @app.post("/api/profile/me")
@@ -1709,9 +1828,10 @@ def api_profile_save():
         else:
             con.execute("UPDATE users SET display_name=?,bio=?,avatar=?,profile_theme=? WHERE id=?",
                         (display_name, bio, avatar, profile_theme, uid))
+        uname = con.execute("SELECT username FROM users WHERE id=?", (uid,)).fetchone()["username"]
     finally:
         con.close()
-    return jsonify(ok=True, display_name=display_name, bio=bio, avatar=avatar, profile_theme=profile_theme)
+    return jsonify(ok=True, display_name=display_name, bio=bio, avatar=avatar_ref(uname,avatar), profile_theme=profile_theme)
 
 
 @app.get("/api/replay/<int:trade_id>")
@@ -1885,7 +2005,7 @@ def api_replay(trade_id):
     if not closed:
         disclaimer += " This position still had tokens open at the end of recorded activity."
     return jsonify(id=t["id"], username=t["username"], display_name=t["display_name"] or t["username"],
-                   avatar=t["avatar"], symbol=t["symbol"], image=t["image"], ca=t["ca"],
+                   avatar=avatar_ref(t["username"],t["avatar"]), symbol=t["symbol"], image=t["image"], ca=t["ca"],
                    tokens=total_sold or t["tokens"], entry_price_usd=entry,
                    exit_price_usd=exit_price, entry_mcap=(buys[0].get("mcap") if buys else t["entry_mcap"]),
                    exit_mcap=(cycle[-1]["mcap"] if cycle else t["mcap"]),
@@ -1905,17 +2025,25 @@ def api_replay(trade_id):
 def api_search():
     q = request.args.get("q", "").strip()
     users = []
-    if re.match(r"^[A-Za-z0-9_]{1,16}$", q):
-        like = q.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")   # _ is a wildcard in LIKE
+    if q and len(q) <= 32 and not CA_RE.match(q):
+        like = q.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+        prefix, contains = like + "%", "%" + like + "%"
         con = db()
         try:
             rows = con.execute(
-                "SELECT username, last_seen FROM users WHERE username LIKE ? ESCAPE '\\' "
-                "ORDER BY (LOWER(username)=LOWER(?)) DESC, LENGTH(username) LIMIT 6",
-                (like + "%", q)).fetchall()
+                """SELECT username,display_name,avatar IS NOT NULL AS has_avatar,last_seen FROM users
+                   WHERE username LIKE ? ESCAPE '\\' OR COALESCE(display_name,'') LIKE ? ESCAPE '\\'
+                      OR username LIKE ? ESCAPE '\\' OR COALESCE(display_name,'') LIKE ? ESCAPE '\\'
+                   ORDER BY CASE WHEN LOWER(username)=LOWER(?) THEN 0
+                                 WHEN LOWER(COALESCE(display_name,''))=LOWER(?) THEN 1
+                                 WHEN LOWER(username) LIKE LOWER(?) ESCAPE '\\' THEN 2
+                                 WHEN LOWER(COALESCE(display_name,'')) LIKE LOWER(?) ESCAPE '\\' THEN 3 ELSE 4 END,
+                            LENGTH(username),LOWER(username) LIMIT 8""",
+                (prefix, prefix, contains, contains, q, q, prefix, prefix)).fetchall()
         finally:
             con.close()
-        users = [{"username": r["username"], "online": is_online(r["last_seen"])} for r in rows]
+        users = [{"username": r["username"], "display_name": r["display_name"] or r["username"],
+                  "avatar": avatar_ref(r["username"],r["has_avatar"]), "online": is_online(r["last_seen"])} for r in rows]
     return jsonify(users=users, is_ca=bool(CA_RE.match(q)))
 
 
@@ -2012,11 +2140,9 @@ def touch_seen(uid):
 
 
 def pending_celebration(con, uid):
-    """Rewards the user hasn't been shown yet. Returned ONCE, then marked as seen."""
-    rows = con.execute("SELECT day, place, sol, profit_sol, claimed FROM rewards "
+    """Return unseen reward events; the client acknowledges only after showing the celebration."""
+    rows = con.execute("SELECT id,day,place,sol,profit_sol,claimed FROM rewards "
                        "WHERE user_id=? AND seen=0 ORDER BY id", (uid,)).fetchall()
-    if rows:
-        con.execute("UPDATE rewards SET seen=1 WHERE user_id=? AND seen=0", (uid,))
     return [dict(r) for r in rows]
 
 
@@ -2035,7 +2161,7 @@ def user_payload(uid):
         con.close()
     touch_seen(uid)
     return {"username": u["username"], "sol": u["sol"], "auto_claim": bool(u["auto_claim"]),
-            "display_name": u["display_name"] or u["username"], "avatar": u["avatar"],
+            "display_name": u["display_name"] or u["username"], "avatar": avatar_ref(u["username"],u["avatar"]),
             "unclaimed_sol": unc, "celebrate": cele, "new_achievements": new_achievements}
 
 
@@ -2106,12 +2232,17 @@ def api_rewards_claim():
         return jsonify(error="Log in first"), 401
     con = db()
     try:
-        con.execute("BEGIN")
-        amt = con.execute("SELECT COALESCE(SUM(sol),0) AS s FROM rewards WHERE user_id=? AND claimed=0",
-                          (uid,)).fetchone()["s"]
+        con.execute("BEGIN" if isinstance(con, PostgresConnection) else "BEGIN IMMEDIATE")
+        if isinstance(con, PostgresConnection):
+            con.execute("SELECT id FROM users WHERE id=? FOR UPDATE", (uid,)).fetchone()
+        pending = con.execute("SELECT day,SUM(sol) AS amount FROM rewards WHERE user_id=? AND claimed=0 GROUP BY day ORDER BY day",
+                              (uid,)).fetchall()
+        amt = sum(float(row["amount"] or 0) for row in pending)
         if amt > 0:
             con.execute("UPDATE rewards SET claimed=1 WHERE user_id=? AND claimed=0", (uid,))
             con.execute("UPDATE users SET sol = sol + ? WHERE id=?", (amt, uid))
+            for row in pending:
+                record_reward_receipt(con, uid, row["amount"], row["day"])
         bal = con.execute("SELECT sol FROM users WHERE id=?", (uid,)).fetchone()["sol"]
         con.execute("COMMIT")
     except Exception:
@@ -2120,6 +2251,19 @@ def api_rewards_claim():
     finally:
         con.close()
     return jsonify(ok=True, claimed_sol=amt, balance_sol=bal)
+
+
+@app.post("/api/rewards/seen")
+def api_rewards_seen():
+    uid = session.get("uid")
+    if not uid:
+        return jsonify(error="Log in first"), 401
+    con = db()
+    try:
+        con.execute("UPDATE rewards SET seen=1 WHERE user_id=? AND seen=0", (uid,))
+    finally:
+        con.close()
+    return jsonify(ok=True)
 
 
 @app.post("/api/account/reset")
@@ -2227,7 +2371,8 @@ def settings_page():
 
 @app.route("/profile/edit")
 def profile_edit_page():
-    return render_template("profile_edit.html", active="settings")
+    onboarding = bool(session.pop("signup_onboarding", False))
+    return render_template("profile_edit.html", active="settings", onboarding=onboarding)
 
 
 @app.route("/profile/<username>")
@@ -2251,12 +2396,13 @@ def about():
 def api_activity():
     con = db()
     try:
-        rows = con.execute("""SELECT t.id, u.username, t.side, t.symbol, t.ca, t.sol, t.pnl_sol, t.ts
+        rows = con.execute("""SELECT t.id, u.username, u.display_name, u.avatar IS NOT NULL AS has_avatar, t.side, t.symbol, t.ca, t.sol, t.pnl_sol, t.ts
                               FROM trades t JOIN users u ON u.id = t.user_id
+                              WHERE t.side IN ('buy','sell','reward')
                               ORDER BY t.id DESC LIMIT 15""").fetchall()
     finally:
         con.close()
-    return jsonify([dict(r) for r in rows])
+    return jsonify([{**dict(r), "avatar": avatar_ref(r["username"],r["has_avatar"])} for r in rows])
 
 
 @app.get("/api/stats")
@@ -2264,8 +2410,8 @@ def api_stats():
     con = db()
     try:
         traders = con.execute("SELECT COUNT(*) AS c FROM users").fetchone()["c"]
-        trades = con.execute("SELECT COUNT(*) AS c FROM trades").fetchone()["c"]
-        rewarded = con.execute("SELECT COALESCE(SUM(sol),0) AS s FROM rewards").fetchone()["s"]
+        trades = con.execute("SELECT COUNT(*) AS c FROM trades WHERE side IN ('buy','sell')").fetchone()["c"]
+        rewarded = con.execute("SELECT COALESCE(SUM(sol),0) AS s FROM rewards WHERE claimed=1").fetchone()["s"]
     finally:
         con.close()
     return jsonify(traders=traders, trades=trades, rewarded=rewarded)

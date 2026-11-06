@@ -1,21 +1,40 @@
 const $e = id => document.getElementById(id);
 let avatarData = null, profileLoaded = false;
+const THEME_META=[
+  {id:'theme_slate',name:'Slate',rank:'RANK I · STARTER',unlock:'New Arrival · unlocked at signup',accent:'#a9b6c8'},
+  {id:'theme_ocean',name:'Tidal',rank:'RANK II · RISING',unlock:'Earn Regular, One Week Strong or Getting Active',accent:'#52d5e6'},
+  {id:'theme_ember',name:'Ember',rank:'RANK III · PRO',unlock:'Earn Veteran or Monthly Regular',accent:'#ff9a68'},
+  {id:'theme_gold',name:'Aurum',rank:'RANK IV · ELITE',unlock:'Earn OG, Century or Dedicated',accent:'#f2ce70'},
+  {id:'theme_legend',name:'Nebula',rank:'RANK V · LEGEND',unlock:'Earn Legend, Consistent Closer or Terminal Veteran',accent:'#bd91ff'}
+];
+const onboarding=$e('profileEditor')?.dataset.onboarding==='1';
+let selectedTheme='theme_slate';
 function paintAvatar(name) { $e('editAvatar').innerHTML = avatarData ? `<img src="${esc(avatarData)}" alt="Profile picture">` : `<span>${esc((name||'?').slice(0,1).toUpperCase())}</span>`; }
 function updateCount(){ $e('bioCount').textContent=String($e('profileBio').value.length); }
+function paintThemes(available){
+  const select=$e('profileTheme'),grid=$e('profileThemeGrid');
+  const unlocked=new Set(available||['theme_slate']);
+  const allowed=THEME_META.filter(t=>unlocked.has(t.id));
+  select.innerHTML=allowed.map(t=>`<option value="${t.id}">${t.name}</option>`).join('');
+  if(!unlocked.has(selectedTheme))selectedTheme='theme_slate';
+  select.value=selectedTheme;
+  grid.innerHTML=THEME_META.map(t=>{const open=unlocked.has(t.id),active=t.id===selectedTheme;return `<button class="profile-theme-option${active?' selected':''}${open?'':' locked'}" type="button" data-theme="${t.id}" data-unlocked="${open?1:0}" aria-pressed="${active}" ${open?'':'disabled'} style="--theme-swatch:${t.accent}"><span class="theme-option-art ${t.id}"><i></i><i></i><i></i></span><span class="theme-option-copy"><small>${t.rank}</small><b>${t.name}</b><span>${open?'Unlocked · '+t.unlock.split('·')[0].trim():t.unlock}</span></span><span class="theme-option-state">${open?(active?'✓':'＋'):'🔒'}</span></button>`;}).join('');
+}
 async function loadProfile(){
   if(!window.ME){$e('profileSaveState').textContent='Log in to edit your profile.';$e('saveProfile').disabled=true;return;}
   try{const r=await fetch('/api/profile/me');if(!r.ok)throw new Error('Could not load profile');const d=await r.json();$e('displayName').value=d.display_name||d.username;$e('profileBio').value=d.bio||'';avatarData=d.avatar||null;
-    const themes={theme_slate:'Slate · Starter',theme_ocean:'Ocean',theme_ember:'Ember',theme_gold:'Gold',theme_legend:'Legend'};
-    const select=$e('profileTheme');select.innerHTML='';(d.available_themes||['theme_slate']).forEach(t=>{const o=document.createElement('option');o.value=t;o.textContent=themes[t]||t;o.selected=t===(d.profile_theme||'theme_slate');select.appendChild(o);});paintAvatar(d.display_name||d.username);updateCount();profileLoaded=true;}
+    selectedTheme=d.profile_theme||'theme_slate';paintThemes(d.available_themes);paintAvatar(d.display_name||d.username);updateCount();profileLoaded=true;
+    const profileLink=$e('signupViewProfile');if(profileLink)profileLink.href='/profile/'+encodeURIComponent(d.username);}
   catch(e){toast(e.message);}
 }
 async function fileToAvatar(file){
   if(!file || !/^image\/(png|jpeg|webp)$/.test(file.type)){toast('Choose a PNG, JPG or WebP image');return;}
   const img=new Image(), url=URL.createObjectURL(file);
-  img.onload=()=>{const canvas=document.createElement('canvas');canvas.width=256;canvas.height=256;const ctx=canvas.getContext('2d');const side=Math.min(img.width,img.height);const sx=(img.width-side)/2,sy=(img.height-side)/2;ctx.drawImage(img,sx,sy,side,side,0,0,256,256);canvas.toBlob(blob=>{URL.revokeObjectURL(url);if(!blob){toast('Could not process image');return;}if(blob.size>140000){toast('Image is still too large. Choose a smaller image.');return;}const reader=new FileReader();reader.onload=()=>{avatarData=reader.result;paintAvatar($e('displayName').value||window.ME.username);};reader.readAsDataURL(blob);},'image/webp',.82);};
+  img.onload=()=>{const canvas=document.createElement('canvas');canvas.width=160;canvas.height=160;const ctx=canvas.getContext('2d');const side=Math.min(img.width,img.height);const sx=(img.width-side)/2,sy=(img.height-side)/2;ctx.drawImage(img,sx,sy,side,side,0,0,160,160);canvas.toBlob(blob=>{URL.revokeObjectURL(url);if(!blob){toast('Could not process image');return;}if(blob.size>50000){toast('Image is still too large. Choose a smaller image.');return;}const reader=new FileReader();reader.onload=()=>{avatarData=reader.result;paintAvatar($e('displayName').value||window.ME.username);};reader.readAsDataURL(blob);},'image/webp',.76);};
   img.onerror=()=>{URL.revokeObjectURL(url);toast('Could not open that image');};img.src=url;
 }
 $e('avatarFile').addEventListener('change',e=>fileToAvatar(e.target.files[0]));
+$e('profileThemeGrid').addEventListener('click',e=>{const b=e.target.closest('.profile-theme-option[data-unlocked="1"]');if(!b)return;selectedTheme=b.dataset.theme;$e('profileTheme').value=selectedTheme;$e('profileThemeGrid').querySelectorAll('.profile-theme-option').forEach(x=>{const active=x===b;x.classList.toggle('selected',active);x.setAttribute('aria-pressed',String(active));x.querySelector('.theme-option-state').textContent=active?'✓':x.dataset.unlocked==='1'?'＋':'🔒';});});
 $e('removeAvatar').addEventListener('click',()=>{avatarData='';paintAvatar($e('displayName').value||window.ME?.username);});
 $e('displayName').addEventListener('input',()=>paintAvatar($e('displayName').value||window.ME?.username));
 $e('profileBio').addEventListener('input',updateCount);
@@ -27,7 +46,12 @@ $e('profileForm').addEventListener('submit',async e=>{
   if(!res.ok){$e('profileSaveState').textContent=res.data.error||'Could not save profile';return;}
   $e('profileSaveState').textContent='Saved · your public profile is updated';
   if(window.ME){window.ME.display_name=res.data.display_name;window.ME.avatar=res.data.avatar;paintAuth();}
-  toast('Profile updated');
+  toast('Profile updated');if(onboarding)showWelcome();
 });
+
+function showWelcome(){const modal=$e('signupWelcome');if(!modal)return;modal.hidden=false;if(typeof confetti==='function')setTimeout(()=>confetti(window.innerWidth/2,window.innerHeight/3,42),180);}
+if($e('skipProfileSetup'))$e('skipProfileSetup').addEventListener('click',showWelcome);
+if($e('signupWelcomeClose'))$e('signupWelcomeClose').addEventListener('click',()=>$e('signupWelcome').hidden=true);
+if($e('signupWelcome'))$e('signupWelcome').addEventListener('click',e=>{if(e.target.id==='signupWelcome')e.currentTarget.hidden=true;});
 document.addEventListener('me',loadProfile);
 if(window.ME_LOADED)loadProfile();

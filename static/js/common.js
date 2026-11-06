@@ -3,6 +3,13 @@ function esc(s) {
   return String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 }
 
+function profileAvatarHTML(src, name, cls = "user-avatar") {
+  const safeSrc = typeof src === "string" && (/^data:image\//i.test(src) || /^https:\/\//i.test(src) || src.startsWith("/static/") || /^\/api\/avatar\/[A-Za-z0-9_]{3,16}(\?v=[a-f0-9]+)?$/.test(src)) ? src : "";
+  return safeSrc
+    ? `<span class="${cls}"><img src="${esc(safeSrc)}" alt="" loading="lazy"></span>`
+    : `<span class="${cls} fallback">${esc((name || "?").slice(0, 1).toUpperCase())}</span>`;
+}
+
 // 3000 -> "3K", 1250000 -> "1.3M"
 function compact(n) {
   if (n == null) return "–";
@@ -94,7 +101,7 @@ async function updateSol() {
     const d = await r.json();
     if (d.price) {
       window.SOL_PRICE = d.price;
-      document.getElementById("solPrice").innerHTML = '<span class="lab">SOL </span>$' + d.price.toFixed(2);
+      document.getElementById("solPrice").innerHTML = '<i class="sol-live-dot" aria-hidden="true"></i><span class="sol-live-label">LIVE SOL</span><b>$' + d.price.toFixed(2) + '</b>';
       document.dispatchEvent(new Event("solprice"));
     }
   } catch (e) { /* keep the old price on network errors */ }
@@ -211,20 +218,21 @@ document.addEventListener("keydown", e => { if (e.key === "Escape") closeAuth();
 $a("authForm").addEventListener("submit", async e => {
   e.preventDefault();
   $a("aErr").textContent = "";
-  const res = await api(authMode === "login" ? "/api/login" : "/api/signup",
+  const creatingAccount = authMode === "signup";
+  const res = await api(creatingAccount ? "/api/signup" : "/api/login",
                         { username: $a("aUser").value, password: $a("aPass").value });
   if (!res.ok) { $a("aErr").textContent = res.data.error || "Something went wrong"; return; }
   window.ME = res.data.user;
   $a("aPass").value = "";
   closeAuth();
+  if (creatingAccount) { location.assign("/profile/edit"); return; }
   paintAuth();
   document.dispatchEvent(new Event("me"));
   window.notifyAchievementUnlocks(window.ME.new_achievements);
   if (window.ME.celebrate && window.ME.celebrate.length) showCelebration(window.ME.celebrate);
   window.ME.celebrate = null;
   ping();
-  toast(authMode === "signup" ? "Welcome! You got 1 demo SOL" : "Welcome back, " + window.ME.username);
-  if (authMode === "signup") confetti(window.innerWidth / 2, window.innerHeight / 3, 46);
+  toast("Welcome back, " + window.ME.username);
 });
 
 loadMe();
@@ -522,7 +530,7 @@ function bindSearch(form, input, sug, onDone) {
     input.setAttribute("aria-expanded", "false");
     sug.innerHTML = "";
   };
-  let timer = null;
+  let timer = null, searchController = null;
 
   async function suggest() {
     const q = input.value.trim();
@@ -531,14 +539,17 @@ function bindSearch(form, input, sug, onDone) {
     let html;
     if (CA_TEST.test(q)) {
       html = `<div class="gs-item" data-ca="${esc(q)}"><span class="gs-ic">⌕</span><div><b>Open this token</b><small>${esc(q.slice(0, 6))}…${esc(q.slice(-6))}</small></div></div>`;
-    } else if (/^[A-Za-z0-9_]{1,16}$/.test(q)) {
+    } else if (q.length <= 32 && !CA_TEST.test(q)) {
       let users = [];
       form.classList.add("search-loading");
-      try { users = (await (await fetch("/api/search?q=" + encodeURIComponent(q))).json()).users || []; } catch (e) {}
-      finally { form.classList.remove("search-loading"); }
+      if (searchController) searchController.abort();
+      searchController = new AbortController();
+      const controller = searchController;
+      try { users = (await (await fetch("/api/search?q=" + encodeURIComponent(q), {signal:controller.signal})).json()).users || []; } catch (e) {}
+      finally { if(searchController===controller) form.classList.remove("search-loading"); }
       if (input.value.trim() !== q) return;
       html = users.length
-        ? users.map(u => `<div class="gs-item" data-user="${esc(u.username)}"><span class="gs-ic">◉</span><div><b>${dotHTML(u.online)}${esc(u.username)}</b><small>${u.online ? "Online now" : "Offline"} · tap to see their stats</small></div></div>`).join("")
+        ? users.map(u => `<a class="gs-item" href="/profile/${encodeURIComponent(u.username)}" data-user="${esc(u.username)}">${profileAvatarHTML(u.avatar,u.display_name||u.username,"gs-avatar")}<div><b>${dotHTML(u.online)}${esc(u.display_name||u.username)}</b><small>@${esc(u.username)} · ${u.online ? "Online now" : "Offline"}</small></div><span class="gs-arrow">↗</span></a>`).join("")
         : `<div class="gs-item none"><span class="gs-ic">⌁</span><div><b>No trader found</b><small>Paste a contract address to find a coin</small></div></div>`;
     } else {
       html = `<div class="gs-item none"><span class="gs-ic">⌁</span><div><b>Try a contract address or a username</b></div></div>`;
@@ -558,7 +569,7 @@ function bindSearch(form, input, sug, onDone) {
   input.addEventListener("input", () => {
     clearTimeout(timer);
     form.classList.add("search-active");
-    timer = setTimeout(suggest, 160);
+    timer = setTimeout(suggest, 105);
   });
   input.addEventListener("focus", () => {
     form.classList.add("search-active");
@@ -621,6 +632,7 @@ function showCelebration(list) {
   $c("celeClaim").hidden = unclaimed <= 0;
   $c("celeClose").textContent = unclaimed > 0 ? "Not now" : "Awesome!";
   $c("celeModal").hidden = false;
+  api("/api/rewards/seen").catch(() => {});
   setTimeout(() => confetti(window.innerWidth / 2, window.innerHeight / 3, 80), 250);
   setTimeout(() => confetti(window.innerWidth / 3, window.innerHeight / 2, 40), 650);
   setTimeout(() => { const modal=$c("celeModal"); if(modal && !modal.hidden) modal.hidden=true; }, 9000);
@@ -662,7 +674,7 @@ document.getElementById("celeClaim").addEventListener("click", async () => {
     const fresh=rows.filter(x=>Number(x.id)>newestActivity);
     if(newestActivity && fresh.length) unread=Math.min(99,unread+fresh.length);
     newestActivity=Math.max(newestActivity,...rows.map(x=>Number(x.id)||0));
-    list.innerHTML=rows.length?rows.map(x=>`<div class="notice-item"><span class="notice-dot ${x.side==='buy'?'buy':'sell'}"></span><div><b>${esc(x.username)}</b> ${x.side==='buy'?'bought':'sold'} <b>${esc(x.symbol||'TOKEN')}</b><small>${Number(x.sol||0).toFixed(4)} demo SOL · ${fmtAgo(x.ts)}</small></div></div>`).join(''):'<div class="notice-empty">No trades yet. Be the first!</div>';
+    list.innerHTML=rows.length?rows.map(x=>`<a class="notice-item" href="/profile/${encodeURIComponent(x.username)}">${profileAvatarHTML(x.avatar,x.display_name||x.username,"notice-avatar")}<span class="notice-dot ${x.side==='buy'?'buy':x.side==='reward'?'reward':'sell'}"></span><div><b>${esc(x.display_name||x.username)}</b> ${x.side==='buy'?'bought':x.side==='reward'?'received a leaderboard reward':'sold'}${x.side==='reward'?'':` <b>${esc(x.symbol||'TOKEN')}</b>`}<small>@${esc(x.username)} · ${Number(x.sol||0).toFixed(4)} demo SOL · ${fmtAgo(x.ts)}</small></div></a>`).join(''):'<div class="notice-empty">No trades yet. Be the first!</div>';
     paintBadge();
   }
   async function refreshTraction(){

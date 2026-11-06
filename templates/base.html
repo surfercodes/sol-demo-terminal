@@ -15,6 +15,7 @@
   <link rel="stylesheet" href="{{ url_for('static', filename='css/v2.css', v=23) }}">
   <link rel="stylesheet" href="{{ url_for('static', filename='css/v3.css', v=23) }}">
   <link rel="stylesheet" href="{{ url_for('static', filename='css/v4.css', v=4) }}">
+  <link rel="stylesheet" href="{{ url_for('static', filename='css/v5.css', v=2) }}">
 </head>
 <body class="{% block bodyclass %}{% endblock %}">
   <header class="nav">
@@ -34,7 +35,7 @@
     <div class="seg" id="curSeg" title="Show balance and trade amounts in USD or SOL">
       <button data-cur="USD">USD</button><button data-cur="SOL">SOL</button>
     </div>
-    <div class="solprice" id="solPrice">SOL $--</div>
+    <div class="solprice" id="solPrice" aria-label="Live Solana market price"><i class="sol-live-dot" aria-hidden="true"></i><span class="sol-live-label">LIVE SOL</span><b>$--</b></div>
     <div class="notice-wrap"><button class="notice-btn" id="noticeBtn" type="button" aria-label="Activity and traction alerts">♢<i id="noticeCount" hidden>0</i></button><div class="notice-panel" id="noticePanel" hidden><div class="notice-head"><b>Activity centre</b><button type="button" id="noticeRead">Mark read</button></div><div class="notice-tabs"><button type="button" class="on" data-notice-tab="activity">Activity</button><button type="button" data-notice-tab="traction">Traction alerts</button></div><div id="noticeList"><div class="notice-empty">Loading activity…</div></div><div id="tractionList" hidden><div class="notice-empty">Watching for tokens gaining traction…</div></div></div></div>
     <div class="auth" id="auth"></div>
   </header>
@@ -102,9 +103,9 @@
   </div>
   <button class="app-install" id="appInstall" type="button" hidden><span>＋</span> Install SOL Demo</button>
   <div class="toast" id="toast"></div>
-  <script src="{{ url_for('static', filename='js/common.js', v=25) }}"></script>
+  <script src="{{ url_for('static', filename='js/common.js', v=27) }}"></script>
   <script src="{{ url_for('static', filename='js/pnl-card.js', v=1) }}"></script>
   {% block scripts %}{% endblock %}
-  <script src="{{ url_for('static', filename='js/motion.js', v=24) }}"></script>
+  <script src="{{ url_for('static', filename='js/motion.js', v=26) }}"></script>
 </body>
 </html>

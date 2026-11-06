@@ -4,6 +4,7 @@
   "short_name": "SOL Demo",
   "description": "A live-market Solana paper-trading simulator.",
   "start_url": "/?source=pwa",
+  "launch_handler": {"client_mode": ["navigate-new"]},
   "scope": "/",
   "display": "standalone",
   "display_override": ["standalone", "minimal-ui"],

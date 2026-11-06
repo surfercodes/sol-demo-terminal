@@ -4,6 +4,7 @@ const $p = id => document.getElementById(id);
 const solVal = n => window.SOL_PRICE ? (Number(n || 0).toFixed(4) + ' SOL') : (Number(n || 0).toFixed(4) + ' SOL');
 const signed = n => (Number(n || 0) >= 0 ? '+' : '') + Number(n || 0).toFixed(3) + ' SOL';
 function avatarHTML(url, name) { return url ? `<img src="${esc(url)}" alt="${esc(name)}">` : `<span>${esc((name || '?').slice(0,1).toUpperCase())}</span>`; }
+const themeRanks={theme_slate:'RANK I · STARTER',theme_ocean:'RANK II · RISING',theme_ember:'RANK III · PRO',theme_gold:'RANK IV · ELITE',theme_legend:'RANK V · LEGEND'};
 const badgeGlyphs={new_arrival:'✦',regular:'◈',veteran:'✧',og:'♛',legend:'♛',streak_3:'↗',streak_7:'⌁',streak_14:'✧',streak_30:'♨',streak_100:'♛',first_trade:'⇄',trades_10:'↗',trades_100:'✳',first_profit:'↗',profits_10:'✦',time_1h:'◷',time_5h:'◷',time_25h:'◷',time_50h:'◷'};
 function badgeTier(id){return /legend|og|_100|_50h|_30|_25h|profits_10/.test(id||'')?'legend':/veteran|trades_10|streak_14|time_5h|first_profit/.test(id||'')?'pro':'starter';}
 function badgeType(id){return (id||'').startsWith('streak_')?'STREAK':(id||'').includes('trade')||(id||'').includes('profit')?'TRADING':(id||'').startsWith('time_')?'PRESENCE':'MILESTONE';}
@@ -24,6 +25,7 @@ function render(d) {
   document.title = `${d.display_name} (@${d.username}) · SOL Demo`;
   $p('publicProfile').classList.remove('theme_slate','theme_ocean','theme_ember','theme_gold','theme_legend');
   $p('publicProfile').classList.add(['theme_slate','theme_ocean','theme_ember','theme_gold','theme_legend'].includes(d.profile_theme)?d.profile_theme:'theme_slate');
+  $p('prThemeRank').textContent=themeRanks[d.profile_theme]||themeRanks.theme_slate;
   $p('prAvatar').innerHTML = avatarHTML(d.avatar, d.display_name);
   $p('prAvatar').classList.toggle('is-online', !!d.online);
   $p('prName').textContent = d.display_name;
@@ -74,6 +76,7 @@ async function load() {
     if(!r.ok)throw new Error(d.error||'Profile not found');
     $p('prError').hidden=true;
     render(d);
+    if(d.valuation_pending&&document.visibilityState==='visible')setTimeout(load,2200);
   }
   catch(e){$p('prError').textContent=e.message||'Could not load profile';$p('prError').hidden=false;}
   finally{profileLoading=false;}
