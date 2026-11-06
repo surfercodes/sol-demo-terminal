@@ -58,10 +58,14 @@ function tradeRow(t) {
     const other = String(t.symbol || '@trader').replace(/^@/, '');
     const amount = Number(t.sol || t.tokens || 0);
     const amountText = amount.toFixed(6).replace(/0+$/, '').replace(/\.$/, '');
+    const quote = Number(t.sol_price || 0);
+    const usdText = quote > 0 ? ` <small class="tip-ledger-usd">≈ ${new Intl.NumberFormat('en-US',{style:'currency',currency:'USD',maximumFractionDigits:2}).format(amount * quote)}</small>` : '';
+    const noteText = String(t.note || '').trim();
+    const noteHTML = noteText ? `<small class="tip-ledger-note">“${esc(noteText)}”</small>` : `<small class="tip-ledger-note">Community demo transfer</small>`;
     return `<div class="tr tip-transaction ${sent ? 'tip-out' : 'tip-in'}">
       <span class="tag ${sent ? 'tip-sent' : 'tip-received'}">${sent ? 'TIP SENT' : 'TIP RECEIVED'}</span>
-      <span><b>${sent ? 'Tipped' : 'Received from'} @${esc(other)}</b><small class="tip-ledger-note">Community demo transfer</small></span>
-      <span class="${sent ? 'dn' : 'up'}">${sent ? '−' : '+'}${amountText} demo SOL</span>
+      <span><b>${sent ? 'Tipped' : 'Received from'} @${esc(other)}</b>${noteHTML}</span>
+      <span class="${sent ? 'dn' : 'up'}">${sent ? '−' : '+'}${amountText} demo SOL${usdText}</span>
       <span class="tm mut">${ago(t.ts)}</span>
     </div>`;
   }

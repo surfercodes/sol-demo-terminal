@@ -857,7 +857,35 @@ def init_db():
                 mcap DOUBLE PRECISION, entry_mcap DOUBLE PRECISION)""")
             con.execute("CREATE INDEX IF NOT EXISTS idx_trades_user ON trades(user_id, ts)")
             con.execute("CREATE INDEX IF NOT EXISTS idx_trades_user_ca_id ON trades(user_id, ca, id)")
+            # Tip notes are stored on both ledger entries so sender and receiver
+            # can see the same message in their own portfolio history.
+            con.execute("ALTER TABLE trades ADD COLUMN IF NOT EXISTS note TEXT NOT NULL DEFAULT ''")
             con.execute("CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value TEXT)")
+            con.execute("""CREATE TABLE IF NOT EXISTS tip_notifications(
+                id BIGSERIAL PRIMARY KEY, user_id BIGINT NOT NULL, sender_username TEXT NOT NULL,
+                amount_sol DOUBLE PRECISION NOT NULL, created_at BIGINT NOT NULL,
+                source_trade_id BIGINT NOT NULL UNIQUE, seen_at BIGINT,
+                note TEXT NOT NULL DEFAULT '', sol_price DOUBLE PRECISION NOT NULL DEFAULT 0)""")
+            con.execute("ALTER TABLE tip_notifications ADD COLUMN IF NOT EXISTS note TEXT NOT NULL DEFAULT ''")
+            con.execute("ALTER TABLE tip_notifications ADD COLUMN IF NOT EXISTS sol_price DOUBLE PRECISION NOT NULL DEFAULT 0")
+            con.execute("CREATE INDEX IF NOT EXISTS idx_tip_notifications_pending ON tip_notifications(user_id, seen_at, id)")
+            # Backfill legacy incoming tips once. The marker and copy are atomic,
+            # so normal startups do not repeatedly scan the complete trade ledger.
+            con.execute("BEGIN")
+            try:
+                backfill = con.execute("INSERT INTO meta(key,value) VALUES('tip_notification_backfill_v1','1') ON CONFLICT(key) DO NOTHING")
+                if getattr(backfill, "rowcount", 0) > 0:
+                    con.execute("""INSERT INTO tip_notifications(user_id,sender_username,amount_sol,created_at,source_trade_id,note,sol_price)
+                        SELECT t.user_id,
+                               CASE WHEN LEFT(COALESCE(t.symbol,''),1)='@' THEN SUBSTRING(t.symbol FROM 2) ELSE COALESCE(t.symbol,'trader') END,
+                               t.sol,t.ts,t.id,COALESCE(t.note,''),COALESCE(t.sol_price,0)
+                        FROM trades t
+                        WHERE t.side='tip_received'
+                          AND NOT EXISTS (SELECT 1 FROM tip_notifications n WHERE n.source_trade_id=t.id)""")
+                con.execute("COMMIT")
+            except Exception:
+                con.execute("ROLLBACK")
+                raise
             con.execute("""CREATE TABLE IF NOT EXISTS rewards(
                 id BIGSERIAL PRIMARY KEY, day TEXT NOT NULL, user_id BIGINT NOT NULL, place INTEGER NOT NULL,
                 sol DOUBLE PRECISION NOT NULL, profit_sol DOUBLE PRECISION NOT NULL,
@@ -961,9 +989,16 @@ def init_db():
         user_id INTEGER NOT NULL, ca TEXT NOT NULL, symbol TEXT, image TEXT,
         side TEXT NOT NULL, tokens REAL NOT NULL, price_usd REAL NOT NULL,
         sol REAL NOT NULL, sol_price REAL NOT NULL,
-        pnl_sol REAL, pnl_pct REAL, ts INTEGER NOT NULL, exit_reason TEXT, entry_price_usd REAL);
+        pnl_sol REAL, pnl_pct REAL, ts INTEGER NOT NULL, exit_reason TEXT, entry_price_usd REAL,
+        note TEXT NOT NULL DEFAULT '');
     CREATE INDEX IF NOT EXISTS idx_trades_user ON trades(user_id, ts);
     CREATE INDEX IF NOT EXISTS idx_trades_user_ca_id ON trades(user_id, ca, id);
+    CREATE TABLE IF NOT EXISTS tip_notifications(
+        id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER NOT NULL, sender_username TEXT NOT NULL,
+        amount_sol REAL NOT NULL, created_at INTEGER NOT NULL,
+        source_trade_id INTEGER NOT NULL UNIQUE, seen_at INTEGER,
+        note TEXT NOT NULL DEFAULT '', sol_price REAL NOT NULL DEFAULT 0);
+    CREATE INDEX IF NOT EXISTS idx_tip_notifications_pending ON tip_notifications(user_id, seen_at, id);
     CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value TEXT);
     CREATE TABLE IF NOT EXISTS rewards(
         id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -1000,6 +1035,9 @@ def init_db():
                              ("positions", "tp_pct", "REAL"),
                              ("trades", "exit_reason", "TEXT"),
                              ("trades", "entry_price_usd", "REAL"),
+                             ("trades", "note", "TEXT NOT NULL DEFAULT ''"),
+                             ("tip_notifications", "note", "TEXT NOT NULL DEFAULT ''"),
+                             ("tip_notifications", "sol_price", "REAL NOT NULL DEFAULT 0"),
                              ("users", "display_name", "TEXT"),
                              ("users", "bio", "TEXT"),
                              ("users", "avatar", "TEXT"),
@@ -1017,6 +1055,22 @@ def init_db():
     con.execute("CREATE INDEX IF NOT EXISTS idx_trades_user_id_desc ON trades(user_id,id DESC)")
     con.execute("CREATE INDEX IF NOT EXISTS idx_rewards_user_claimed_day ON rewards(user_id,claimed,day)")
     con.execute("CREATE INDEX IF NOT EXISTS idx_rewards_day_place ON rewards(day,place)")
+    # Backfill legacy incoming tips once, atomically with the migration marker.
+    con.execute("BEGIN")
+    try:
+        backfill = con.execute("INSERT INTO meta(key,value) VALUES('tip_notification_backfill_v1','1') ON CONFLICT(key) DO NOTHING")
+        if backfill.rowcount > 0:
+            con.execute("""INSERT INTO tip_notifications(user_id,sender_username,amount_sol,created_at,source_trade_id,note,sol_price)
+                SELECT t.user_id,
+                       CASE WHEN SUBSTR(COALESCE(t.symbol,''),1,1)='@' THEN SUBSTR(t.symbol,2) ELSE COALESCE(t.symbol,'trader') END,
+                       t.sol,t.ts,t.id,COALESCE(t.note,''),COALESCE(t.sol_price,0)
+                FROM trades t
+                WHERE t.side='tip_received'
+                  AND NOT EXISTS (SELECT 1 FROM tip_notifications n WHERE n.source_trade_id=t.id)""")
+        con.execute("COMMIT")
+    except Exception:
+        con.execute("ROLLBACK")
+        raise
     con.execute("CREATE INDEX IF NOT EXISTS idx_users_display_name_lower ON users(LOWER(display_name))")
     con.execute("CREATE TABLE IF NOT EXISTS achievement_unlocks(user_id INTEGER NOT NULL, achievement TEXT NOT NULL, unlocked_at INTEGER NOT NULL, notified INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(user_id,achievement))")
     unlock_columns = [r["name"] for r in con.execute("PRAGMA table_info(achievement_unlocks)")]
@@ -2682,43 +2736,75 @@ def api_search():
 
 @app.post("/api/tip")
 def api_tip():
-    """Transfer simulated demo SOL between two accounts; no real funds move."""
+    """Transfer simulated demo SOL; USD input is converted at the server quote."""
     sender_id = session.get("uid")
     if not sender_id:
         return jsonify(error="Log in first"), 401
     data = request.get_json(silent=True) or {}
     recipient_name = str(data.get("recipient", "")).strip()
     request_id = str(data.get("request_id", "")).strip()
+    currency = str(data.get("currency", "sol")).strip().lower()
+    if currency not in ("sol", "usd"):
+        return jsonify(error="Choose SOL or USD"), 400
     if not USER_RE.fullmatch(recipient_name):
         return jsonify(error="Enter a valid username"), 400
     if not re.fullmatch(r"[A-Za-z0-9_-]{16,64}", request_id):
         return jsonify(error="Please retry the tip"), 400
-    if isinstance(data.get("amount_sol"), bool):
-        return jsonify(error="Enter a valid demo SOL amount"), 400
+
+    raw_amount = data.get("amount", data.get("amount_sol"))
+    if isinstance(raw_amount, bool):
+        return jsonify(error="Enter a valid tip amount"), 400
     try:
-        amount = float(data.get("amount_sol"))
+        amount_input = float(raw_amount)
     except (TypeError, ValueError):
-        return jsonify(error="Enter a valid demo SOL amount"), 400
+        return jsonify(error="Enter a valid tip amount"), 400
+    if not math.isfinite(amount_input) or amount_input <= 0:
+        return jsonify(error="Enter a valid tip amount"), 400
+
+    note = str(data.get("note", "") or "").replace("\r\n", "\n").replace("\r", "\n")
+    note = "".join(ch for ch in note if ch.isprintable() or ch in "\n\t").strip()
+    if len(note) > 180:
+        return jsonify(error="Notes must be 180 characters or fewer"), 400
+
+    # Capture a single conversion quote for this transaction. SOL tips remain
+    # possible during a temporary price-feed outage; USD tips require a quote.
+    try:
+        quote = sol_price() or _sp_cached() or 0.0
+    except Exception:
+        quote = _sp_cached() or 0.0
+    try:
+        quote = float(quote)
+    except (TypeError, ValueError):
+        quote = 0.0
+    if not math.isfinite(quote) or quote <= 0:
+        quote = 0.0
+    if currency == "usd":
+        if quote <= 0:
+            return jsonify(error="The live SOL/USD price is unavailable. Please try again shortly."), 503
+        amount = round(amount_input / quote, 6)
+    else:
+        amount = round(amount_input, 6)
     if not math.isfinite(amount) or amount < 0.001 or amount > 100000:
-        return jsonify(error="Tips must be at least 0.001 demo SOL"), 400
-    amount = round(amount, 6)
-    if amount < 0.001:
-        return jsonify(error="Tips must be at least 0.001 demo SOL"), 400
+        return jsonify(error="Tips must be at least 0.001 demo SOL and no more than 100,000 demo SOL"), 400
+    amount_usd = round(amount * quote, 2) if quote > 0 else None
 
     con = db()
     try:
         con.execute("BEGIN" if isinstance(con, PostgresConnection) else "BEGIN IMMEDIATE")
         reference = "tip:" + request_id
-        # A replay with the same idempotency key returns the original transfer,
-        # even if the client resubmits altered form values after a timeout.
-        previous = con.execute("SELECT id,sol,symbol FROM trades WHERE user_id=? AND ca=? AND side='tip_sent' LIMIT 1",
+        # Idempotent replay returns the original transfer, including its note and
+        # quote, instead of applying changed retry form values a second time.
+        previous = con.execute("SELECT id,sol,symbol,sol_price,note FROM trades WHERE user_id=? AND ca=? AND side='tip_sent' LIMIT 1",
                                (sender_id, reference)).fetchone()
         if previous:
             sender = con.execute("SELECT sol FROM users WHERE id=?", (sender_id,)).fetchone()
             con.execute("COMMIT")
-            original_recipient = str(previous["symbol"] or "@trader").lstrip("@")
-            return jsonify(ok=True,already_processed=True,balance_sol=sender["sol"],
-                           amount_sol=float(previous["sol"] or amount),recipient=original_recipient)
+            old_sol = float(previous["sol"] or 0)
+            old_quote = float(previous["sol_price"] or 0)
+            return jsonify(ok=True, already_processed=True, balance_sol=sender["sol"],
+                           amount_sol=old_sol, amount_usd=(round(old_sol * old_quote, 2) if old_quote > 0 else None),
+                           sol_price=old_quote, note=previous["note"] or "",
+                           recipient=str(previous["symbol"] or "@trader").lstrip("@"))
 
         recipient = con.execute("SELECT id,username FROM users WHERE LOWER(username)=LOWER(?)",
                                 (recipient_name,)).fetchone()
@@ -2733,16 +2819,18 @@ def api_tip():
         if isinstance(con, PostgresConnection):
             id_sql += " FOR UPDATE"
         accounts = con.execute(id_sql, (sender_id, recipient["id"])).fetchall()
-        # Re-check idempotency after locking both accounts. Two concurrent retries
-        # can pass the earlier lookup; the sender-row lock serializes this check.
-        previous = con.execute("SELECT id,sol,symbol FROM trades WHERE user_id=? AND ca=? AND side='tip_sent' LIMIT 1",
+        # Re-check after row locks so simultaneous retries cannot double debit.
+        previous = con.execute("SELECT id,sol,symbol,sol_price,note FROM trades WHERE user_id=? AND ca=? AND side='tip_sent' LIMIT 1",
                                (sender_id, reference)).fetchone()
         if previous:
             sender_after_retry = con.execute("SELECT sol FROM users WHERE id=?", (sender_id,)).fetchone()
             con.execute("COMMIT")
-            original_recipient = str(previous["symbol"] or "@trader").lstrip("@")
-            return jsonify(ok=True,already_processed=True,balance_sol=sender_after_retry["sol"],
-                           amount_sol=float(previous["sol"] or amount),recipient=original_recipient)
+            old_sol = float(previous["sol"] or 0)
+            old_quote = float(previous["sol_price"] or 0)
+            return jsonify(ok=True, already_processed=True, balance_sol=sender_after_retry["sol"],
+                           amount_sol=old_sol, amount_usd=(round(old_sol * old_quote, 2) if old_quote > 0 else None),
+                           sol_price=old_quote, note=previous["note"] or "",
+                           recipient=str(previous["symbol"] or "@trader").lstrip("@"))
         account_by_id = {int(row["id"]): row for row in accounts}
         sender = account_by_id.get(int(sender_id))
         receiver = account_by_id.get(int(recipient["id"]))
@@ -2752,18 +2840,21 @@ def api_tip():
         balance = float(sender["sol"] or 0)
         if amount > balance:
             con.execute("ROLLBACK")
-            return jsonify(error="Not enough demo SOL in your cash balance",balance_sol=balance), 400
+            return jsonify(error="Not enough demo SOL in your cash balance", balance_sol=balance), 400
         now = int(time.time())
         con.execute("UPDATE users SET sol=sol-? WHERE id=?", (amount, sender_id))
         con.execute("UPDATE users SET sol=sol+? WHERE id=?", (amount, recipient["id"]))
         con.execute("""INSERT INTO trades(user_id,ca,symbol,image,side,tokens,price_usd,sol,sol_price,
-                       pnl_sol,pnl_pct,ts) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)""",
+                       pnl_sol,pnl_pct,ts,note) VALUES(?,?,?,?,?,?,?,?,?,?,?, ?,?)""",
                     (sender_id, reference, "@" + receiver["username"], None, "tip_sent",
-                     amount, 0.0, amount, 0.0, None, None, now))
-        con.execute("""INSERT INTO trades(user_id,ca,symbol,image,side,tokens,price_usd,sol,sol_price,
-                       pnl_sol,pnl_pct,ts) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)""",
+                     amount, 0.0, amount, quote, None, None, now, note))
+        receiver_trade = con.execute("""INSERT INTO trades(user_id,ca,symbol,image,side,tokens,price_usd,sol,sol_price,
+                       pnl_sol,pnl_pct,ts,note) VALUES(?,?,?,?,?,?,?,?,?,?,?, ?,?) RETURNING id""",
                     (receiver["id"], reference, "@" + sender["username"], None, "tip_received",
-                     amount, 0.0, amount, 0.0, None, None, now))
+                     amount, 0.0, amount, quote, None, None, now, note)).fetchone()
+        con.execute("""INSERT INTO tip_notifications(user_id,sender_username,amount_sol,created_at,source_trade_id,note,sol_price)
+                       VALUES(?,?,?,?,?,?,?)""",
+                    (receiver["id"], sender["username"], amount, now, receiver_trade["id"], note, quote))
         new_balance = con.execute("SELECT sol FROM users WHERE id=?", (sender_id,)).fetchone()["sol"]
         con.execute("COMMIT")
     except Exception:
@@ -2773,8 +2864,55 @@ def api_tip():
     finally:
         con.close()
     invalidate_public_cache()
-    return jsonify(ok=True,already_processed=False,balance_sol=new_balance,amount_sol=amount,
-                   recipient=receiver["username"])
+    return jsonify(ok=True, already_processed=False, balance_sol=new_balance,
+                   amount_sol=amount, amount_usd=amount_usd, sol_price=quote,
+                   note=note, currency=currency, recipient=receiver["username"])
+
+
+@app.get("/api/tips/incoming")
+def api_incoming_tips():
+    """Return unacknowledged incoming demo-SOL tips for the signed-in recipient."""
+    uid = session.get("uid")
+    if not uid:
+        return jsonify(error="Log in first"), 401
+    con = db()
+    try:
+        rows = con.execute(
+            """SELECT id, sender_username, amount_sol, created_at, note, sol_price
+               FROM tip_notifications
+               WHERE user_id=? AND seen_at IS NULL
+               ORDER BY id ASC LIMIT 20""", (uid,)).fetchall()
+        user = con.execute("SELECT sol FROM users WHERE id=?", (uid,)).fetchone()
+        notifications = [{
+            "id": int(row["id"]),
+            "sender_username": row["sender_username"],
+            "amount_sol": float(row["amount_sol"] or 0),
+            "sol_price": float(row["sol_price"] or 0),
+            "amount_usd": (round(float(row["amount_sol"] or 0) * float(row["sol_price"] or 0), 2)
+                           if float(row["sol_price"] or 0) > 0 else None),
+            "note": row["note"] or "",
+            "created_at": int(row["created_at"] or 0),
+        } for row in rows]
+        balance_sol = float(user["sol"] or 0) if user else None
+    finally:
+        con.close()
+    return jsonify(notifications=notifications, balance_sol=balance_sol)
+
+
+@app.post("/api/tips/incoming/<int:notification_id>/ack")
+def api_ack_incoming_tip(notification_id):
+    """Mark an incoming-tip popup as acknowledged only after the recipient closes it."""
+    uid = session.get("uid")
+    if not uid:
+        return jsonify(error="Log in first"), 401
+    now = int(time.time())
+    con = db()
+    try:
+        con.execute("UPDATE tip_notifications SET seen_at=? WHERE id=? AND user_id=? AND seen_at IS NULL",
+                    (now, notification_id, uid))
+    finally:
+        con.close()
+    return jsonify(ok=True)
 
 
 @app.get("/api/px/<ca>")
@@ -3082,6 +3220,7 @@ def api_account_reset():
         # earned profile cosmetics, community task records and achievements.
         con.execute("DELETE FROM positions WHERE user_id=?", (uid,))
         con.execute("DELETE FROM trades WHERE user_id=?", (uid,))
+        con.execute("DELETE FROM tip_notifications WHERE user_id=?", (uid,))
         con.execute("DELETE FROM rewards WHERE user_id=?", (uid,))
         con.execute("UPDATE users SET sol=?, start_sol=?, last_reset=? WHERE id=?",
                     (START_SOL, START_SOL, now, uid))

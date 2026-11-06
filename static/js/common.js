@@ -159,11 +159,55 @@ async function api(url, body) {
   }
 }
 
-// ---- simulated demo-SOL tipping ----
-let activeTipRecipient = "", tipRequestId = "", tipSaving = false;
+// ---- simulated demo-SOL tipping (SOL or USD input, optional personal note) ----
+let activeTipRecipient = "", tipRequestId = "", tipSaving = false, tipCurrency = "sol";
 function makeTipRequestId() {
   if (window.crypto && typeof window.crypto.randomUUID === "function") return window.crypto.randomUUID().replace(/-/g, "");
   return "tip" + Date.now().toString(36) + Math.random().toString(36).slice(2, 18);
+}
+function tipUsd(value) {
+  return new Intl.NumberFormat("en-US", { style: "currency", currency: "USD", maximumFractionDigits: 2 }).format(value);
+}
+function updateTipConversionPreview() {
+  const input = document.getElementById("tipAmount");
+  const preview = document.getElementById("tipConversionPreview");
+  if (!input || !preview) return;
+  const value = Number(input.value), price = Number(window.SOL_PRICE || 0);
+  if (!input.value || !Number.isFinite(value) || value <= 0) {
+    preview.textContent = price > 0 ? `Live quote: 1 demo SOL ≈ ${tipUsd(price)}.` : "Enter an amount to preview the conversion.";
+    return;
+  }
+  if (price <= 0) {
+    preview.textContent = tipCurrency === "usd" ? "Live SOL/USD quote unavailable. USD tips are temporarily unavailable." : "USD equivalent will appear when the live SOL quote is available.";
+    return;
+  }
+  if (tipCurrency === "usd") {
+    const sol = value / price;
+    preview.textContent = `You will send approximately ${sol.toFixed(6).replace(/0+$/, "").replace(/\.$/, "")} demo SOL (${tipUsd(value)}).`;
+  } else {
+    preview.textContent = `USD equivalent: approximately ${tipUsd(value * price)}.`;
+  }
+}
+function setTipCurrency(currency) {
+  tipCurrency = currency === "usd" ? "usd" : "sol";
+  const input = document.getElementById("tipAmount");
+  if (!input) return;
+  const price = Number(window.SOL_PRICE || 0);
+  const usd = tipCurrency === "usd";
+  document.querySelectorAll("[data-tip-currency]").forEach(button => {
+    const active = button.dataset.tipCurrency === tipCurrency;
+    button.classList.toggle("active", active);
+    button.setAttribute("aria-pressed", active ? "true" : "false");
+  });
+  document.getElementById("tipAmountLabel").textContent = usd ? "Amount in USD" : "Amount in demo SOL";
+  document.getElementById("tipAmountPrefix").textContent = usd ? "$" : "◎";
+  document.getElementById("tipAmountSuffix").textContent = usd ? "USD" : "DEMO SOL";
+  input.min = usd && price > 0 ? String((price * 0.001).toFixed(6)) : (usd ? "0.01" : "0.001");
+  input.max = usd && price > 0 ? String(100000 * price) : (usd ? "100000000" : "100000");
+  input.step = "any";
+  input.placeholder = usd ? "1.00" : "0.100";
+  input.value = "";
+  updateTipConversionPreview();
 }
 window.openTipModal = function(username) {
   if (!window.ME) { openAuth("login"); return; }
@@ -173,11 +217,15 @@ window.openTipModal = function(username) {
   activeTipRecipient = name; tipRequestId = makeTipRequestId();
   document.getElementById("tipRecipientLabel").textContent = "@" + name;
   document.getElementById("tipAmount").value = "";
+  document.getElementById("tipNote").value = "";
+  document.getElementById("tipNoteCount").textContent = "0 / 180";
   document.getElementById("tipError").textContent = "";
-  document.getElementById("tipBalanceNote").textContent = "Available cash: " + Number(window.ME.sol || 0).toFixed(4) + " demo SOL";
+  const balance = Number(window.ME.sol || 0), price = Number(window.SOL_PRICE || 0);
+  document.getElementById("tipBalanceNote").textContent = "Available cash: " + balance.toFixed(4) + " demo SOL" + (price > 0 ? " (≈ " + tipUsd(balance * price) + ")" : "");
+  setTipCurrency("sol");
   document.getElementById("tipSend").disabled = false;
   document.getElementById("tipSend").classList.remove("is-sending");
-  document.getElementById("tipSend").textContent = "✦ Send demo SOL";
+  document.getElementById("tipSend").textContent = "✦ Send demo tip";
   document.getElementById("tipModal").hidden = false;
   setTimeout(() => document.getElementById("tipAmount").focus(), 80);
 };
@@ -188,30 +236,58 @@ window.openTipModal = function(username) {
   document.getElementById("tipClose").addEventListener("click", close);
   modal.addEventListener("click", e => { if (e.target === modal) close(); });
   document.addEventListener("keydown", e => { if (e.key === "Escape" && !modal.hidden) close(); });
+  document.querySelectorAll("[data-tip-currency]").forEach(button => button.addEventListener("click", () => setTipCurrency(button.dataset.tipCurrency)));
+  document.getElementById("tipAmount").addEventListener("input", updateTipConversionPreview);
+  document.getElementById("tipNote").addEventListener("input", e => {
+    document.getElementById("tipNoteCount").textContent = e.target.value.length + " / 180";
+  });
+  document.addEventListener("solprice", () => {
+    if (!modal.hidden) {
+      const balance = Number(window.ME && window.ME.sol || 0), price = Number(window.SOL_PRICE || 0);
+      document.getElementById("tipBalanceNote").textContent = "Available cash: " + balance.toFixed(4) + " demo SOL" + (price > 0 ? " (≈ " + tipUsd(balance * price) + ")" : "");
+      const input = document.getElementById("tipAmount");
+      if (input) {
+        input.min = tipCurrency === "usd" && price > 0 ? String((price * 0.001).toFixed(6)) : (tipCurrency === "usd" ? "0.01" : "0.001");
+        input.max = tipCurrency === "usd" && price > 0 ? String(100000 * price) : (tipCurrency === "usd" ? "100000000" : "100000");
+      }
+      updateTipConversionPreview();
+    }
+  });
   document.getElementById("tipForm").addEventListener("submit", async e => {
     e.preventDefault();
     if (tipSaving || !window.ME || !activeTipRecipient) return;
     const amount = Number(document.getElementById("tipAmount").value);
+    const note = document.getElementById("tipNote").value.trim();
+    const price = Number(window.SOL_PRICE || 0);
     const error = document.getElementById("tipError"), button = document.getElementById("tipSend");
     error.textContent = "";
-    if (!Number.isFinite(amount) || amount < 0.001 || amount > 100000) { error.textContent = "Enter at least 0.001 demo SOL."; return; }
+    if (!Number.isFinite(amount) || amount <= 0) { error.textContent = "Enter a valid tip amount."; return; }
+    if (note.length > 180) { error.textContent = "Notes must be 180 characters or fewer."; return; }
+    if (tipCurrency === "usd" && price <= 0) { error.textContent = "The live SOL/USD quote is unavailable. Please try again shortly."; return; }
+    const estimatedSol = tipCurrency === "usd" ? amount / price : amount;
+    if (!Number.isFinite(estimatedSol) || estimatedSol < 0.001 || estimatedSol > 100000) {
+      error.textContent = tipCurrency === "usd" ? "The USD amount must convert to at least 0.001 and no more than 100,000 demo SOL." : "Enter between 0.001 and 100,000 demo SOL.";
+      return;
+    }
     tipSaving = true; button.disabled = true; button.classList.add("is-sending"); button.textContent = "Sending…";
-    const result = await api("/api/tip", { recipient: activeTipRecipient, amount_sol: amount, request_id: tipRequestId });
+    const result = await api("/api/tip", { recipient: activeTipRecipient, amount, currency: tipCurrency, note, request_id: tipRequestId });
     if (!result.ok) {
       error.textContent = result.data.error || "Tip could not be sent. Please retry.";
-      tipSaving = false; button.disabled = false; button.classList.remove("is-sending"); button.textContent = "✦ Send demo SOL";
+      tipSaving = false; button.disabled = false; button.classList.remove("is-sending"); button.textContent = "✦ Send demo tip";
       if (result.data.balance_sol != null && window.ME) { window.ME.sol = Number(result.data.balance_sol); paintBal(); }
       return;
     }
     window.ME.sol = Number(result.data.balance_sol); paintBal();
-    const sentAmount = Number(result.data.amount_sol || amount);
+    const sentAmount = Number(result.data.amount_sol || estimatedSol);
     const sentText = sentAmount.toFixed(6).replace(/0+$/, "").replace(/\.$/, "");
+    const recipient = result.data.recipient || activeTipRecipient;
     modal.hidden = true; tipSaving = false; tipRequestId = "";
     button.classList.remove("is-sending");
-    toast(`${sentText} demo SOL sent to @${result.data.recipient || activeTipRecipient}`);
+    const usdDetail = result.data.amount_usd != null ? ` (≈ ${tipUsd(Number(result.data.amount_usd))} USD)` : "";
+    toast(`${sentText} demo SOL${usdDetail} sent to @${recipient}`);
     confetti(window.innerWidth / 2, window.innerHeight / 2, 44);
     document.dispatchEvent(new CustomEvent("demo-tip-sent", { detail: result.data }));
-    button.disabled = false; button.textContent = "✦ Send demo SOL";
+    button.disabled = false; button.textContent = "✦ Send demo tip";
   });
 })();
 
@@ -266,6 +342,7 @@ async function loadMe() {
   paintAuth();
   document.dispatchEvent(new Event("me"));
   if (window.ME) {
+    pollIncomingTips();
     window.notifyAchievementUnlocks(window.ME.new_achievements);
     if (window.ME.celebrate && window.ME.celebrate.length) showCelebration(window.ME.celebrate);
     window.ME.celebrate = null;
@@ -273,6 +350,89 @@ async function loadMe() {
     activityHeartbeat(0);
   }
 }
+
+// Durable incoming-tip popups: fetch after login, keep them pending until dismissed,
+// and poll periodically so an already-open recipient session is notified too.
+let incomingTipQueue = [], incomingTipIds = new Set(), incomingTipActive = null, incomingTipBusy = false, incomingTipPollBusy = false;
+async function pollIncomingTips() {
+  if (!window.ME || incomingTipPollBusy) return;
+  incomingTipPollBusy = true;
+  try {
+    const response = await fetch("/api/tips/incoming", { cache: "no-store" });
+    if (response.status === 401) return;
+    if (!response.ok) return;
+    const data = await response.json();
+    if (data.balance_sol != null) {
+      const balance = Number(data.balance_sol);
+      if (Number.isFinite(balance)) { window.ME.sol = balance; paintBal(); }
+    }
+    for (const item of (Array.isArray(data.notifications) ? data.notifications : [])) {
+      const id = Number(item.id);
+      if (!Number.isSafeInteger(id) || id <= 0 || incomingTipIds.has(id)) continue;
+      incomingTipIds.add(id);
+      incomingTipQueue.push({ ...item, id });
+    }
+    showNextIncomingTip();
+  } catch (e) { /* pending server notifications are retried on the next poll */ }
+  finally { incomingTipPollBusy = false; }
+}
+function showNextIncomingTip() {
+  if (incomingTipBusy || !incomingTipQueue.length || !window.ME) return;
+  // Don't stack this dialog on top of login, achievement or reward dialogs.
+  const competing = ["authModal", "achievementInfoModal", "celeModal", "tipModal"]
+    .some(id => { const el = document.getElementById(id); return el && !el.hidden; });
+  if (competing) { setTimeout(showNextIncomingTip, 900); return; }
+  const modal = document.getElementById("tipReceivedModal");
+  if (!modal) return;
+  incomingTipBusy = true;
+  incomingTipActive = incomingTipQueue.shift();
+  const item = incomingTipActive;
+  const amount = Number(item.amount_sol || 0);
+  const amountText = amount.toLocaleString("en-US", { minimumFractionDigits: 3, maximumFractionDigits: 6 });
+  const sender = "@" + String(item.sender_username || "A user");
+  document.getElementById("tipReceivedMessage").textContent = sender + " sent you a demo tip. Check your balance — it's already been updated.";
+  document.getElementById("tipReceivedAmount").textContent = "+" + amountText + " demo SOL";
+  const quote = Number(item.sol_price || 0);
+  document.getElementById("tipReceivedUsd").textContent = quote > 0
+    ? "≈ " + tipUsd(amount * quote) + " USD at the transfer-time quote"
+    : "USD equivalent unavailable for this transfer";
+  const note = String(item.note || "").trim();
+  document.getElementById("tipReceivedNoteText").textContent = note;
+  document.getElementById("tipReceivedPersonalNote").hidden = !note;
+  modal.hidden = false;
+  requestAnimationFrame(() => setTimeout(() => confetti(window.innerWidth / 2, window.innerHeight / 3, 54), 120));
+}
+async function closeIncomingTipNotice() {
+  const modal = document.getElementById("tipReceivedModal");
+  if (!modal || modal.hidden || !incomingTipActive) return;
+  const item = incomingTipActive;
+  modal.hidden = true;
+  incomingTipActive = null;
+  incomingTipBusy = false;
+  try {
+    const response = await fetch("/api/tips/incoming/" + encodeURIComponent(item.id) + "/ack", {
+      method: "POST", headers: { "Content-Type": "application/json" }, body: "{}", cache: "no-store"
+    });
+    if (response.ok) incomingTipIds.delete(item.id);
+    else setTimeout(() => { incomingTipQueue.unshift(item); showNextIncomingTip(); }, 5000);
+  } catch (e) {
+    // If acknowledgement fails, keep the same notification retryable in this session.
+    setTimeout(() => { incomingTipQueue.unshift(item); showNextIncomingTip(); }, 5000);
+  }
+  setTimeout(showNextIncomingTip, 250);
+}
+(function bindIncomingTipNotice() {
+  const modal = document.getElementById("tipReceivedModal");
+  if (!modal) return;
+  document.getElementById("tipReceivedCloseX").addEventListener("click", closeIncomingTipNotice);
+  document.getElementById("tipReceivedCheck").addEventListener("click", async () => {
+    await closeIncomingTipNotice();
+    setTimeout(() => { location.assign("/portfolio"); }, 120);
+  });
+  modal.addEventListener("click", e => { if (e.target === modal) closeIncomingTipNotice(); });
+  document.addEventListener("keydown", e => { if (e.key === "Escape" && !modal.hidden) closeIncomingTipNotice(); });
+})();
+setInterval(pollIncomingTips, 30000);
 
 let heartbeatBusy=false;
 async function activityHeartbeat(){if(!window.ME||heartbeatBusy||document.visibilityState!=="visible")return;heartbeatBusy=true;try{const r=await fetch("/api/activity/heartbeat",{method:"POST",headers:{"Content-Type":"application/json"},body:"{}",cache:"no-store"});if(r.ok){const d=await r.json();window.notifyAchievementUnlocks(d.new_achievements);if(Array.isArray(d.celebrate)&&d.celebrate.length)showCelebration(d.celebrate);}}catch(e){}finally{heartbeatBusy=false;}}
@@ -350,6 +510,7 @@ $a("authForm").addEventListener("submit", async e => {
   if (creatingAccount) { location.assign("/profile/edit"); return; }
   paintAuth();
   document.dispatchEvent(new Event("me"));
+  pollIncomingTips();
   window.notifyAchievementUnlocks(window.ME.new_achievements);
   if (window.ME.celebrate && window.ME.celebrate.length) showCelebration(window.ME.celebrate);
   window.ME.celebrate = null;

@@ -1,0 +1,22 @@
+SOL DEMO TERMINAL — TIP CURRENCY + NOTES UPDATE
+
+Included changes
+- Send-tip modal now lets users enter the amount in demo SOL or USD.
+- USD inputs are converted server-side to demo SOL using the live SOL/USD quote at send time.
+- The conversion quote and resulting demo-SOL amount are saved with the paired sender/receiver ledger entries.
+- Senders can add an optional message of up to 180 characters.
+- The receiver's incoming-tip popup displays the sender, amount in demo SOL, USD equivalent at the transfer-time quote, and the optional message.
+- The sender's and receiver's portfolio histories display the note and USD equivalent.
+- Existing databases are migrated additively; existing user balances and transaction rows are not reset.
+- Old incoming tip notifications remain readable; their USD equivalent is shown as unavailable when no historical price quote exists.
+
+Validation performed in this environment
+- Python compilation passed.
+- JavaScript syntax checks passed for common.js and portfolio.js.
+- Jinja template compilation passed.
+- Duplicate HTML ID scan passed.
+- SQLite migration / transfer ledger simulation passed, including USD conversion, paired note persistence, recipient-only notification acknowledgement, and transfer-time USD quote.
+- ZIP archive integrity checked.
+
+Deployment note
+A live Flask test-client and live Render/PostgreSQL integration test could not be run in this environment because Flask was not installed and network package installation was unavailable. Deploy to a staging service first if possible, then verify one SOL-denominated tip and one USD-denominated tip between test accounts. No real SOL or wallet funds move; all transfers remain simulated demo-balance changes.

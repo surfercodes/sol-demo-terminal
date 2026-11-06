@@ -233,3 +233,15 @@ STAGE 24 — ATLAS PARTNER QUEST, THEME AWARDS & DEMO TIPPING
 STAGE 24 TEST NOTES / LIMITATIONS
 - Python syntax compilation, JavaScript syntax checks and Jinja template parsing passed in the build environment.
 - Full Flask test-client and live Render/PostgreSQL integration tests could not be run in this environment because Flask and psycopg2 are not installed here and package installation is unavailable. Deploy to a staging service or verify against Render after pushing; do not reset or replace the production database.
+
+INCOMING DEMO-SOL TIP NOTIFICATIONS
+-----------------------------------
+Incoming tips now create a durable notification in the same database transaction
+as the recipient's tip_received portfolio record. When the recipient logs in,
+the shared frontend fetches pending notices, refreshes the displayed demo-SOL
+balance, and shows a blue incoming-tip popup with the sender and amount. The
+notice stays pending until the recipient closes it or chooses Check my balance;
+failed acknowledgements are retried, and already-recorded incoming tips are
+backfilled into the notification queue at startup. The notification API is
+session-protected and only allows the receiving account to acknowledge its own
+notice. No real SOL or wallet funds are transferred.
