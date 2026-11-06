@@ -30,17 +30,14 @@ function render() {
   $("pfGrid").innerHTML = last.positions.length ? last.positions.map(p => {
     const cls = p.pnl_sol >= 0 ? "up" : "dn";
     const pct = (p.pnl_pct >= 0 ? "+" : "") + p.pnl_pct.toFixed(1) + "%";
-    return `<div class="card portfolio-position-card" data-ca="${esc(p.ca)}">
+    return `<div class="card" data-ca="${esc(p.ca)}">
       <div class="top">${imgHTML(p)}
         <div><div class="sym">${esc(p.symbol)}</div><div class="nm">${esc(compact(p.tokens))} tokens</div></div></div>
       <div class="mc">${s2(p.value_sol)}</div>
-      <div class="row"><span>Market cap</span><b class="card-live-mcap" data-mcap-value="">—</b></div>
       <div class="row"><span>P&amp;L</span><span class="${cls}">${s2p(p.pnl_sol)} (${pct})</span></div>
     </div>`;
   }).join("") : '<div class="empty">No open positions yet. Find a coin on Discover and buy it!</div>';
   $("pfGrid").querySelectorAll("img").forEach(im => im.addEventListener("error", () => im.remove()));
-  if (typeof refreshCardMarketCaps === "function") refreshCardMarketCaps();
-  if (typeof refreshCardMarketCaps === "function") refreshCardMarketCaps();
 
   if (!historyInitialized) {
     historyRows = last.trades.slice();

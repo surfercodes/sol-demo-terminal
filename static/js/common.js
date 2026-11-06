@@ -72,43 +72,14 @@ function toast(msg) {
   toast._t = setTimeout(() => t.classList.remove("show"), 2800);
 }
 
-// Achievement details are reusable from unlock popups and the public badge collection.
-let achievementQueue = [], achievementDialogBusy = false;
-window.showAchievementInfo = function(item, unlocked = true) {
-  if (!item) return;
-  const modal = document.getElementById("achievementInfoModal");
-  if (!modal) { toast((unlocked ? "🏅 Unlocked · " : "🏅 ") + (item.name || "Achievement")); return; }
-  document.getElementById("achievementInfoTitle").textContent = item.name || "Achievement";
-  modal.querySelector(".profile-eyebrow").textContent = unlocked ? "ACHIEVEMENT UNLOCKED" : "ACHIEVEMENT DETAILS";
-  document.getElementById("achievementInfoText").textContent = item.description || "A milestone in your demo terminal journey.";
-  document.getElementById("achievementInfoEmblem").textContent = item.glyph || "✦";
-  const reward = document.getElementById("achievementInfoReward");
-  reward.textContent = item.theme && String(item.theme).startsWith("theme_")
-    ? "Cosmetic reward: " + item.theme.replace("theme_", "").replaceAll("_", " ") + " profile theme"
-    : (unlocked ? "Added to your achievement collection." : "Achievement details");
-  modal.hidden = false;
-  modal.dataset.unlocked = unlocked ? "1" : "0";
-};
-function showNextAchievement() {
-  if (!achievementQueue.length) { achievementDialogBusy = false; return; }
-  achievementDialogBusy = true;
-  const item = achievementQueue.shift();
-  window.showAchievementInfo(item, true);
-}
+// Server-backed unlock notices are consumed once and queued so one earned
+// achievement cannot overwrite another in the shared toast.
 window.notifyAchievementUnlocks = function (items) {
   if (!Array.isArray(items) || !items.length) return;
-  achievementQueue.push(...items);
-  if (!achievementDialogBusy) setTimeout(showNextAchievement, 450);
+  items.forEach((item, index) => {
+    setTimeout(() => toast("🏅 New achievement unlocked · " + (item.name || "Badge")), 1500 + index * 3100);
+  });
 };
-(function bindAchievementDialog() {
-  const modal = document.getElementById("achievementInfoModal");
-  if (!modal) return;
-  const close = () => { modal.hidden = true; if (achievementDialogBusy) setTimeout(showNextAchievement, 220); };
-  document.getElementById("achievementInfoClose").addEventListener("click", close);
-  document.getElementById("achievementInfoDone").addEventListener("click", close);
-  modal.addEventListener("click", e => { if (e.target === modal) close(); });
-  document.addEventListener("keydown", e => { if (e.key === "Escape" && !modal.hidden) close(); });
-})();
 
 // send JSON to the server, never throws
 async function api(url, body) {
@@ -131,8 +102,7 @@ async function updateSol() {
     const d = await r.json();
     if (d.price) {
       window.SOL_PRICE = d.price;
-      const priceNode = document.querySelector("#solPrice .sol-live-price");
-      if (priceNode) priceNode.textContent = "$" + d.price.toFixed(2);
+      document.getElementById("solPrice").innerHTML = '<i class="sol-live-dot" aria-hidden="true"></i><span class="sol-live-label">LIVE SOL</span><b>$' + d.price.toFixed(2) + '</b>';
       document.dispatchEvent(new Event("solprice"));
     }
   } catch (e) { /* keep the old price on network errors */ }
@@ -353,7 +323,7 @@ function tokenCard(t, i, animate) {
   return `<div class="card v2 ${animate ? "enter" : ""}" ${delay} data-ca="${esc(t.ca)}" data-go="/token/${esc(t.ca)}">
     <div class="top">${img}<div class="ti"><div class="sym">${esc(t.symbol)}</div><div class="nm">${esc(t.name)}</div></div>
       <span class="chgp ${cls}">${chgTxt}</span></div>
-    <div class="mc"><span data-mcap-value>${t.mcap != null ? "$" + compact(t.mcap) : "—"}</span> <small>MC</small></div>
+    <div class="mc">${t.mcap ? "$" + compact(t.mcap) : "–"} <small>MC</small></div>
     <div class="row"><span>Vol 6h</span><span>$${compact(t.vol6)}</span></div>
     <div class="pr"><i class="b" style="width:${bp}%"></i><i class="s" style="width:${100 - bp}%"></i></div>
     <div class="row sm"><span class="up">${bp}% buys</span><span class="dn">${100 - bp}% sells</span></div>
@@ -389,7 +359,7 @@ function tokenCard(t, i, animate) {
     <div class="top">${img}
       <div class="who"><div class="sym">${esc(t.symbol)}</div><div class="nm">${esc(t.name)}</div></div>
       <span class="pill ${cls}">${txt}</span></div>
-    <div class="mc"><small>MC</small> <span data-mcap-value>${t.mcap != null ? "$" + compact(t.mcap) : "—"}</span></div>
+    <div class="mc"><small>MC</small> $${compact(t.mcap)}</div>
     ${bar}
     <div class="mini"><span>Vol 6h $${compact(t.vol6)}</span><span>Liq ${t.liq != null ? "$" + compact(t.liq) : "N/A"}</span></div>
   </div>`;
@@ -422,57 +392,6 @@ async function searchCA(raw, errEl) {
     location.href = "/token/" + d.ca;
   } catch (e) { if (errEl) errEl.textContent = "Network error, try again."; }
 }
-
-// Shared market-cap-only refresh for visible token/position cards. One batched request
-// keeps cards aligned to the same deepest-pool selection used by the token page.
-let cardMcapBusy = false;
-async function refreshCardMarketCaps() {
-  if (cardMcapBusy || document.visibilityState === "hidden") return;
-  const cards = [...document.querySelectorAll("[data-ca] [data-mcap-value]")];
-  if (!cards.length) return;
-  const cas = [...new Set(cards.map(node => node.closest("[data-ca]")?.dataset.ca).filter(Boolean))];
-  if (!cas.length) return;
-  cardMcapBusy = true;
-  try {
-    for (let i = 0; i < cas.length; i += 30) {
-      const batch = cas.slice(i, i + 30);
-      const r = await fetch("/api/market-caps?ca=" + encodeURIComponent(batch.join(",")), { cache: "no-store" });
-      if (!r.ok) continue;
-      const d = await r.json();
-      const quotes = d.quotes || {};
-      cards.forEach(node => {
-        const ca = node.closest("[data-ca]")?.dataset.ca;
-        if (!batch.includes(ca) || !Object.prototype.hasOwnProperty.call(quotes, ca)) return;
-        const quote = quotes[ca] || {};
-        if (quote.mcap == null) {
-          if (!node.textContent.trim() || node.textContent.trim() === "—") node.textContent = "N/A";
-          return; // do not erase a previous verified value when a source omits MC
-        }
-        node.textContent = "$" + compact(Number(quote.mcap));
-        node.title = "Market cap reported by " + (quote.source || "market data provider");
-      });
-    }
-  } catch (_) {
-    // Preserve the last visible quote during a provider/network interruption.
-  } finally { cardMcapBusy = false; }
-}
-setTimeout(refreshCardMarketCaps, 1200);
-setInterval(refreshCardMarketCaps, 10000);
-document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") refreshCardMarketCaps(); });
-
-// Global presence uses the same heartbeat freshness window as the API's online status.
-async function updateOnlineCount() {
-  const node = document.querySelector("#globalOnline strong");
-  if (!node) return;
-  try {
-    const r = await fetch("/api/stats", { cache: "no-store" });
-    if (!r.ok) return;
-    const d = await r.json();
-    node.textContent = Number(d.online_users || 0).toLocaleString();
-  } catch (_) { /* keep the last known count */ }
-}
-updateOnlineCount();
-setInterval(updateOnlineCount, 15000);
 
 // scrolling bar of trending coins under the header
 async function loadTicker() {

@@ -27,7 +27,7 @@
     <div class="tk-price">
       <div class="px" id="tkMc">–</div>
       <div class="px2"><span id="tkPrice">–</span><span id="tkChg"></span></div>
-      <div class="tk-mc-refresh-row"><div class="quote-source" id="quoteSource">LIVE · DEXSCREENER</div><button class="tk-mc-refresh" id="tkMcRefresh" type="button" aria-label="Refresh market cap only" title="Refresh market cap"><span aria-hidden="true">↻</span><small>Refresh MC</small></button></div>
+      <div class="quote-source" id="quoteSource">LIVE · DEXSCREENER</div>
     </div>
   </div>
   <div class="err" id="tkErr"></div>
@@ -38,13 +38,6 @@
     <div class="tk-snap"><span>24h volume</span><b id="snapVol">–</b></div>
     <div class="tk-snap"><span>24h change</span><b id="snapChg">–</b></div>
   </div>
-
-  <section class="tk-community" id="tkCommunity" aria-labelledby="tkCommunityTitle">
-    <div class="tk-community-head"><div><span class="tk-community-kicker">COMMUNITY PULSE</span><h2 id="tkCommunityTitle">People around this token</h2><p>Demo accounts holding it or marking it as one to watch.</p></div><button class="tk-interest-btn" id="tkInterestBtn" type="button" aria-pressed="false">＋ I'm interested</button></div>
-    <div class="tk-community-counts"><span><b id="tkHolderCount">—</b> holders</span><span><b id="tkInterestedCount">—</b> interested</span><span class="tk-community-updated" id="tkCommunityUpdated">Updating…</span></div>
-    <div class="tk-community-grid"><section><h3>Holding this token</h3><div class="tk-community-list" id="tkHolders"><span class="tk-community-empty">Loading holders…</span></div></section><section><h3>Want to keep an eye on it</h3><div class="tk-community-list" id="tkInterested"><span class="tk-community-empty">Loading interested users…</span></div></section></div>
-    <div class="tk-community-note">Community activity is self-reported and based on demo accounts. It is not a buy/sell signal.</div>
-  </section>
 
   <div class="tk-grid">
     <section class="tk-left">
@@ -183,4 +176,4 @@
 </div>
 <div class="sheet-bg" id="sheetBg"></div>
 {% endblock %}
-{% block scripts %}<script src="{{ url_for('static', filename='js/token.js', v=28) }}"></script>{% endblock %}
+{% block scripts %}<script src="{{ url_for('static', filename='js/token.js', v=25) }}"></script>{% endblock %}

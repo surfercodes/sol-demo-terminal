@@ -33,7 +33,7 @@ app.config["SEND_FILE_MAX_AGE_DEFAULT"] = 3600
 DEX = "https://api.dexscreener.com"
 WSOL = "So11111111111111111111111111111111111111112"
 CA_RE = re.compile(r"^[1-9A-HJ-NP-Za-km-z]{32,44}$")
-PROFILE_THEME_IDS = ("theme_slate", "theme_ocean", "theme_ember", "theme_gold", "theme_legend", "theme_sunset", "theme_cyber", "theme_mint", "theme_violet")
+PROFILE_THEME_IDS = ("theme_slate", "theme_ocean", "theme_ember", "theme_gold", "theme_legend")
 
 _cache = {}  # key -> (timestamp, data)
 
@@ -186,58 +186,6 @@ def gecko_pool_liquidity(pair):
         return None
 
 
-
-
-_gecko_token_request_lock = threading.Lock()
-_gecko_token_last_request = 0.0
-
-def gecko_token_market_data(ca):
-    """Cached GeckoTerminal fallback for token-wide MC/FDV when DexScreener omits them.
-
-    GeckoTerminal's public API has a low shared rate limit, so requests are cached for
-    60 seconds and globally spaced. Missing market cap remains None; FDV is never
-    presented as market cap.
-    """
-    def fetch():
-        global _gecko_token_last_request
-        with _gecko_token_request_lock:
-            now = time.monotonic()
-            if now - _gecko_token_last_request < 6.5:
-                raise RuntimeError("GeckoTerminal token fallback is rate limited")
-            _gecko_token_last_request = now
-        response = requests.get(
-            f"https://api.geckoterminal.com/api/v2/networks/solana/tokens/{ca}",
-            headers={"Accept": "application/json;version=20230203", "User-Agent": "sol-demo/1.0"},
-            timeout=6)
-        response.raise_for_status()
-        attrs = ((response.json().get("data") or {}).get("attributes") or {})
-        market_cap = _number(attrs.get("market_cap_usd"))
-        fdv = _number(attrs.get("fdv_usd"))
-        price = _number(attrs.get("price_usd"))
-        return {
-            "market_cap_usd": market_cap if market_cap and market_cap > 0 else None,
-            "fdv_usd": fdv if fdv and fdv > 0 else None,
-            "price_usd": price if price and price > 0 else None,
-            "source": "GeckoTerminal",
-        }
-    return cached("gecko-token:" + ca, 60, fetch)
-
-def add_gecko_token_fallback(token, ca):
-    """Supplement only missing MC/FDV fields, preserving DexScreener quote authority."""
-    if not token or (token.get("mcap") is not None and token.get("fdv") is not None):
-        return token
-    data, _, _, _ = cached_background(
-        "gecko-token:" + ca, 60, lambda: gecko_token_market_data(ca), default={})
-    data = data or {}
-    if token.get("mcap") is None and data.get("market_cap_usd") is not None:
-        token["mcap"] = data["market_cap_usd"]
-        token["mcap_source"] = "GeckoTerminal"
-    if token.get("fdv") is None and data.get("fdv_usd") is not None:
-        token["fdv"] = data["fdv_usd"]
-        token["fdv_source"] = "GeckoTerminal"
-    return token
-
-
 def _pairs_for_token(ca):
     """DexScreener's current token-pairs endpoint, scoped to Solana."""
     data = dex_get(f"/token-pairs/v1/solana/{ca}")
@@ -309,7 +257,6 @@ def get_token(ca):
     if not pairs:
         return None
     token = slim(max(pairs, key=_pair_score))
-    add_gecko_token_fallback(token, ca)
     # Keep the fast DexScreener response non-blocking. GeckoTerminal is only a
     # reserve fallback when DexScreener omits liquidity; its result is cached.
     if token.get("liq") is None and token.get("pair"):
@@ -456,159 +403,6 @@ def api_traction_alerts():
     return response
 
 
-@app.get("/api/market-caps")
-def api_market_caps():
-    """Refresh card market caps in one DexScreener request (up to 30 Solana CAs).
-
-    Only the provider's marketCap field is used. FDV is never substituted for MC.
-    The deepest pool selection matches get_token(), keeping card numbers consistent
-    with the token-page quote source.
-    """
-    raw = request.args.get("ca", "")
-    cas = list(dict.fromkeys(x.strip() for x in raw.split(",") if CA_RE.match(x.strip())))[:30]
-    if not cas:
-        return jsonify(quotes={}, warming=False)
-
-    cache_key = "mcap-batch:" + ",".join(sorted(cas))
-
-    def fetch_caps():
-        raw_pairs = dex_get("/tokens/v1/solana/" + ",".join(cas))
-        pairs = raw_pairs if isinstance(raw_pairs, list) else (raw_pairs.get("pairs") or [])
-        wanted = set(cas)
-        best = {}
-        for pair in pairs:
-            if pair.get("chainId") != "solana":
-                continue
-            address = (pair.get("baseToken") or {}).get("address")
-            if address not in wanted or not pair.get("pairAddress"):
-                continue
-            if address not in best or _pair_score(pair) > _pair_score(best[address]):
-                best[address] = pair
-        quotes = {}
-        for address in wanted:
-            pair = best.get(address)
-            if not pair:
-                continue
-            mcap = _number(pair.get("marketCap"))
-            if not mcap or mcap <= 0:
-                mcap = None
-            source = "DexScreener" if mcap is not None else None
-            if mcap is None:
-                fallback, _, _, _ = cached_background(
-                    "gecko-token:" + address, 60,
-                    lambda address=address: gecko_token_market_data(address), default={})
-                fallback = fallback or {}
-                mcap = fallback.get("market_cap_usd")
-                if not mcap or mcap <= 0:
-                    mcap = None
-                if mcap is not None:
-                    source = "GeckoTerminal"
-            quotes[address] = {
-                "mcap": mcap,
-                "pair": pair.get("pairAddress"),
-                "source": source or "Not reported",
-            }
-        return quotes
-
-    quotes, warming, _, cache_ts = cached_background(
-        cache_key, 7, fetch_caps, default={}, empty_ttl=3)
-    response = jsonify(quotes=quotes or {}, warming=warming,
-                       ts=int(cache_ts or time.time()))
-    response.headers["Cache-Control"] = "no-store, max-age=0"
-    return response
-
-
-@app.get("/api/mcap/<ca>/refresh")
-def api_mcap_refresh(ca):
-    """User-triggered fresh MC read. It changes only the MC widget in the browser."""
-    if not CA_RE.match(ca):
-        return jsonify(error="Invalid contract address"), 400
-    try:
-        token = cached("mcap-refresh:" + ca, 3, lambda: get_token(ca))
-    except Exception:
-        return jsonify(error="Market-cap refresh unavailable. Try again shortly."), 503
-    if not token:
-        return jsonify(error="No indexed Solana pool was found for this token."), 404
-    stamp = time.time()
-    # Do not mutate the full token quote cache: the UI action is intentionally MC-only.
-    response = jsonify(mcap=token.get("mcap"), pair=token.get("pair"),
-                       source=token.get("mcap_source") or ("DexScreener" if token.get("mcap") is not None else "Not reported"), ts=stamp)
-    response.headers["Cache-Control"] = "no-store, max-age=0"
-    return response
-
-
-@app.get("/api/token/<ca>/community")
-def api_token_community(ca):
-    """Public community snapshot: accounts holding or following this demo token."""
-    if not CA_RE.match(ca):
-        return jsonify(error="Invalid contract address"), 400
-    uid = session.get("uid")
-    con = db()
-    try:
-        holding_count = con.execute(
-            "SELECT COUNT(*) AS n FROM positions WHERE ca=? AND tokens>0", (ca,)).fetchone()["n"]
-        interest_count = con.execute(
-            "SELECT COUNT(*) AS n FROM token_interests WHERE ca=?", (ca,)).fetchone()["n"]
-        holder_rows = con.execute(
-            """SELECT u.username,u.display_name,(u.avatar IS NOT NULL) AS has_avatar,
-                      u.last_seen,p.tokens
-               FROM positions p JOIN users u ON u.id=p.user_id
-               WHERE p.ca=? AND p.tokens>0
-               ORDER BY CASE WHEN u.last_seen>? THEN 0 ELSE 1 END,u.last_seen DESC,p.tokens DESC
-               LIMIT 12""", (ca, int(time.time())-ONLINE_WINDOW)).fetchall()
-        interest_rows = con.execute(
-            """SELECT u.username,u.display_name,(u.avatar IS NOT NULL) AS has_avatar,
-                      u.last_seen,i.created_at
-               FROM token_interests i JOIN users u ON u.id=i.user_id
-               WHERE i.ca=?
-               ORDER BY CASE WHEN u.last_seen>? THEN 0 ELSE 1 END,u.last_seen DESC,i.created_at DESC
-               LIMIT 12""", (ca, int(time.time())-ONLINE_WINDOW)).fetchall()
-        mine = False
-        if uid:
-            mine = bool(con.execute("SELECT 1 FROM token_interests WHERE user_id=? AND ca=?",
-                                    (uid, ca)).fetchone())
-    finally:
-        con.close()
-
-    def public_member(row):
-        return {
-            "username": row["username"],
-            "display_name": row["display_name"] or row["username"],
-            "avatar": avatar_ref(row["username"], row["has_avatar"]),
-            "online": is_online(row["last_seen"]),
-            "last_seen": row["last_seen"],
-        }
-
-    response = jsonify(
-        holders=[public_member(r) for r in holder_rows],
-        interested=[public_member(r) for r in interest_rows],
-        holding_count=int(holding_count or 0), interested_count=int(interest_count or 0),
-        me_interested=mine, sampled_at=int(time.time()))
-    response.headers["Cache-Control"] = "no-store, max-age=0"
-    return response
-
-
-@app.post("/api/token/<ca>/interest")
-def api_token_interest(ca):
-    uid = session.get("uid")
-    if not uid:
-        return jsonify(error="Log in to add yourself to the token community list."), 401
-    if not CA_RE.match(ca):
-        return jsonify(error="Invalid contract address"), 400
-    data = request.get_json(silent=True) or {}
-    interested = bool(data.get("interested"))
-    con = db()
-    try:
-        if interested:
-            con.execute("INSERT INTO token_interests(user_id,ca,created_at) VALUES(?,?,?) "
-                        "ON CONFLICT(user_id,ca) DO NOTHING", (uid, ca, int(time.time())))
-        else:
-            con.execute("DELETE FROM token_interests WHERE user_id=? AND ca=?", (uid, ca))
-    finally:
-        con.close()
-    return jsonify(ok=True, interested=interested)
-
-
 @app.route("/api/token/<ca>")
 def api_token(ca):
     if not CA_RE.match(ca):
@@ -634,7 +428,6 @@ def api_token(ca):
     t["quote_stale"] = quote_age > 12
     t["refreshing"] = warming
     t["data_source"] = "DexScreener"
-    t["mcap_source"] = t.get("mcap_source") or ("DexScreener" if t.get("mcap") is not None else "Not reported")
     t["max_buy_usd"] = (t["liq"] * MAX_BUY_LIQ_PCT) if t.get("liq") else None
     try:
         add_extras(t, ca)
@@ -795,12 +588,12 @@ def init_db():
             con.execute("CREATE INDEX IF NOT EXISTS idx_achievement_user ON achievement_unlocks(user_id)")
             con.execute("CREATE TABLE IF NOT EXISTS profile_theme_unlocks(user_id BIGINT NOT NULL, theme TEXT NOT NULL, granted_at BIGINT NOT NULL, PRIMARY KEY(user_id,theme))")
             theme_grant_migration = con.execute("INSERT INTO meta(key,value) VALUES('kryptoing_profile_themes_v1','1') ON CONFLICT(key) DO NOTHING")
-            # Idempotent grant: also adds newly introduced cosmetics to existing owner accounts.
-            for theme in PROFILE_THEME_IDS:
-                con.execute("INSERT INTO profile_theme_unlocks(user_id,theme,granted_at) "
-                            "SELECT id,?,? FROM users WHERE LOWER(username)=LOWER(?) "
-                            "ON CONFLICT(user_id,theme) DO NOTHING",
-                            (theme, int(time.time()), "kryptoing"))
+            if getattr(theme_grant_migration, "rowcount", 0) > 0:
+                for theme in PROFILE_THEME_IDS:
+                    con.execute("INSERT INTO profile_theme_unlocks(user_id,theme,granted_at) "
+                                "SELECT id,?,? FROM users WHERE LOWER(username)=LOWER(?) "
+                                "ON CONFLICT(user_id,theme) DO NOTHING",
+                                (theme, int(time.time()), "kryptoing"))
             # Index the hot leaderboard, profile history, reward-claim and type-ahead paths.
             con.execute("CREATE INDEX IF NOT EXISTS idx_trades_side_ts_user ON trades(side,ts,user_id)")
             con.execute("CREATE INDEX IF NOT EXISTS idx_trades_user_side_ts ON trades(user_id,side,ts DESC)")
@@ -810,8 +603,6 @@ def init_db():
             con.execute("CREATE INDEX IF NOT EXISTS idx_users_display_name_lower ON users(LOWER(display_name))")
             con.execute("CREATE INDEX IF NOT EXISTS idx_users_username_lower_pattern ON users(LOWER(username) text_pattern_ops)")
             con.execute("CREATE INDEX IF NOT EXISTS idx_users_display_name_lower_pattern ON users(LOWER(display_name) text_pattern_ops)")
-            con.execute("CREATE TABLE IF NOT EXISTS token_interests(user_id BIGINT NOT NULL, ca TEXT NOT NULL, created_at BIGINT NOT NULL, PRIMARY KEY(user_id,ca))")
-            con.execute("CREATE INDEX IF NOT EXISTS idx_token_interests_ca ON token_interests(ca,created_at DESC)")
             display_migration = con.execute("INSERT INTO meta(key,value) VALUES('reward_celebration_display_ack_v1','1') ON CONFLICT(key) DO NOTHING")
             if getattr(display_migration, "rowcount", 0) > 0:
                 yesterday = time.strftime("%Y-%m-%d", time.gmtime(int(time.time() // 86400 * 86400) - 86400))
@@ -906,15 +697,13 @@ def init_db():
     con.execute("CREATE TABLE IF NOT EXISTS community_tasks(user_id INTEGER NOT NULL, task TEXT NOT NULL, completed_at INTEGER NOT NULL, PRIMARY KEY(user_id,task))")
     con.execute("CREATE INDEX IF NOT EXISTS idx_achievement_user ON achievement_unlocks(user_id)")
     con.execute("CREATE TABLE IF NOT EXISTS profile_theme_unlocks(user_id INTEGER NOT NULL, theme TEXT NOT NULL, granted_at INTEGER NOT NULL, PRIMARY KEY(user_id,theme))")
-    con.execute("CREATE TABLE IF NOT EXISTS token_interests(user_id INTEGER NOT NULL, ca TEXT NOT NULL, created_at INTEGER NOT NULL, PRIMARY KEY(user_id,ca))")
-    con.execute("CREATE INDEX IF NOT EXISTS idx_token_interests_ca ON token_interests(ca,created_at DESC)")
     theme_grant_migration = con.execute("INSERT INTO meta(key,value) VALUES('kryptoing_profile_themes_v1','1') ON CONFLICT(key) DO NOTHING")
-    # Idempotent grant: also adds newly introduced cosmetics to existing owner accounts.
-    for theme in PROFILE_THEME_IDS:
-        con.execute("INSERT INTO profile_theme_unlocks(user_id,theme,granted_at) "
-                    "SELECT id,?,? FROM users WHERE LOWER(username)=LOWER(?) "
-                    "ON CONFLICT(user_id,theme) DO NOTHING",
-                    (theme, int(time.time()), "kryptoing"))
+    if getattr(theme_grant_migration, "rowcount", 0) > 0:
+        for theme in PROFILE_THEME_IDS:
+            con.execute("INSERT INTO profile_theme_unlocks(user_id,theme,granted_at) "
+                        "SELECT id,?,? FROM users WHERE LOWER(username)=LOWER(?) "
+                        "ON CONFLICT(user_id,theme) DO NOTHING",
+                        (theme, int(time.time()), "kryptoing"))
     display_migration = con.execute("INSERT INTO meta(key,value) VALUES('reward_celebration_display_ack_v1','1') ON CONFLICT(key) DO NOTHING")
     if getattr(display_migration, "rowcount", 0) > 0:
         yesterday = time.strftime("%Y-%m-%d", time.gmtime(int(time.time() // 86400 * 86400) - 86400))
@@ -1940,10 +1729,6 @@ ACHIEVEMENTS = {
     "time_5h": ("Regular Screen Time", "Spend 5 active hours in the terminal", "theme_ocean"),
     "time_25h": ("Dedicated", "Spend 25 active hours in the terminal", "theme_gold"),
     "time_50h": ("Terminal Veteran", "Spend 50 active hours in the terminal", "theme_legend"),
-    "exit_liquidity_champ": ("Exit Liquidity Champ", "Record 3 demo sells below entry. A tongue-in-cheek sandbox badge, not a goal to repeat.", "theme_sunset"),
-    "red_candle_survivor": ("Red Candle Survivor", "Record 8 demo sells below entry. Review the replays and learn from the rough patch.", "theme_cyber"),
-    "market_scout": ("Market Scout", "Complete demo trades on 5 different tokens.", "theme_mint"),
-    "community_regular": ("Community Regular", "Complete all 3 optional community tasks.", "theme_violet"),
 }
 SOCIAL_TASKS = {"x":"Follow @KRYPTO1NG on X", "tg":"Join the trading Telegram", "share":"Share SOL Demo Terminal"}
 
@@ -1952,12 +1737,9 @@ def refresh_achievements(con, uid):
     if not u: return
     age = max(0, int((time.time()-u["created_at"])/86400))
     counts = con.execute("""SELECT COUNT(*) AS n,
-                           COUNT(CASE WHEN side='sell' AND pnl_sol>0 THEN 1 END) AS wins,
-                           COUNT(CASE WHEN side='sell' AND pnl_sol<0 THEN 1 END) AS losses
+                           COUNT(CASE WHEN side='sell' AND pnl_sol>0 THEN 1 END) AS wins
                            FROM trades WHERE user_id=? AND side IN ('buy','sell')""", (uid,)).fetchone()
-    n, wins, losses = counts["n"], counts["wins"], counts["losses"]
-    distinct_tokens = con.execute("SELECT COUNT(DISTINCT ca) AS n FROM trades WHERE user_id=? AND side='buy'", (uid,)).fetchone()["n"]
-    community_tasks = con.execute("SELECT COUNT(*) AS n FROM community_tasks WHERE user_id=?", (uid,)).fetchone()["n"]
+    n, wins = counts["n"], counts["wins"]
     candidates = ["new_arrival"]
     if age >= 7: candidates.append("regular")
     if age >= 30: candidates.append("veteran")
@@ -1973,22 +1755,15 @@ def refresh_achievements(con, uid):
     if n >= 100: candidates.append("trades_100")
     if wins >= 1: candidates.append("first_profit")
     if wins >= 10: candidates.append("profits_10")
-    if losses >= 3: candidates.append("exit_liquidity_champ")
-    if losses >= 8: candidates.append("red_candle_survivor")
-    if distinct_tokens >= 5: candidates.append("market_scout")
-    if community_tasks >= len(SOCIAL_TASKS): candidates.append("community_regular")
     for seconds, key in ((3600,"time_1h"),(18000,"time_5h"),(90000,"time_25h"),(180000,"time_50h")):
         if int(u["active_seconds"] or 0) >= seconds: candidates.append(key)
     if candidates:
-        # Set notified explicitly: upgraded databases may retain a legacy DEFAULT 1
-        # on this column, while fresh databases use DEFAULT 0. Newly earned badges
-        # must be queued for their one-time popup in either case.
-        values = ",".join("(?,?,?,0)" for _ in candidates)
+        values = ",".join("(?,?,?)" for _ in candidates)
         params = []
         unlocked_at = int(time.time())
         for key in candidates:
             params.extend((uid, key, unlocked_at))
-        con.execute("INSERT INTO achievement_unlocks(user_id,achievement,unlocked_at,notified) VALUES " + values +
+        con.execute("INSERT INTO achievement_unlocks(user_id,achievement,unlocked_at) VALUES " + values +
                     " ON CONFLICT(user_id,achievement) DO NOTHING", tuple(params))
 
 
@@ -2001,8 +1776,7 @@ def take_achievement_notices(con, uid):
     for row in rows:
         key = row["achievement"]
         definition = ACHIEVEMENTS.get(key, (key, "", ""))
-        notices.append({"id": key, "name": definition[0], "description": definition[1],
-                        "theme": definition[2], "unlocked_at": row["unlocked_at"]})
+        notices.append({"id": key, "name": definition[0], "unlocked_at": row["unlocked_at"]})
     if keys:
         placeholders = ",".join("?" for _ in keys)
         con.execute("UPDATE achievement_unlocks SET notified=1 WHERE user_id=? AND notified=0 "
@@ -2034,11 +1808,9 @@ def api_community_task(task):
     try:
         cur=con.execute("INSERT INTO community_tasks(user_id,task,completed_at) VALUES(?,?,?) ON CONFLICT(user_id,task) DO NOTHING",(uid,task,int(time.time())))
         newly_earned = getattr(cur,"rowcount",0)>0
-        refresh_achievements(con, uid)
-        new_achievements = take_achievement_notices(con, uid)
     finally: con.close()
     return jsonify(ok=True,task=task,verified=(task=="share"),newly_earned=newly_earned,
-                   name=SOCIAL_TASKS[task],new_achievements=new_achievements)
+                   name=SOCIAL_TASKS[task])
 
 @app.post("/api/activity/heartbeat")
 def api_activity_heartbeat():
@@ -2121,10 +1893,7 @@ def api_trader(username):
         curve.append({"label": label, "value": round(cumulative, 8)})
     unrealized = sum(float(p["pnl_sol"] or 0) for p in snap["positions"])
     roi = ((snap["total_sol"] / u["start_sol"] - 1) * 100) if u["start_sol"] else 0.0
-    achievement_data = [{"id":r["achievement"],"name":ACHIEVEMENTS.get(r["achievement"],(r["achievement"],"",""))[0],
-                         "description":ACHIEVEMENTS.get(r["achievement"],(r["achievement"],"",""))[1],
-                         "theme":ACHIEVEMENTS.get(r["achievement"],(r["achievement"],"",""))[2],
-                         "unlocked_at":r["unlocked_at"]} for r in unlocked_rows]
+    achievement_data = [{"id":r["achievement"],"name":ACHIEVEMENTS.get(r["achievement"],(r["achievement"],))[0],"unlocked_at":r["unlocked_at"]} for r in unlocked_rows]
     task_data = [{"id":r["task"],"name":SOCIAL_TASKS.get(r["task"],r["task"]),"completed_at":r["completed_at"]} for r in task_rows]
     return jsonify(username=u["username"], display_name=u["display_name"] or u["username"],
                    bio=u["bio"] or "", avatar=avatar_ref(u["username"],u["avatar"]), joined=u["created_at"],
@@ -2460,9 +2229,7 @@ def api_px(ca):
         return jsonify(error="Token not found"), 404
     payload = {"price": t["price"], "mcap": t["mcap"], "fdv": t["fdv"],
                "liq": t["liq"], "pair": t["pair"], "ts": _cache["tok:" + ca][0],
-               "source": "DexScreener",
-               "market_cap_source": t.get("mcap_source") or ("DexScreener" if t.get("mcap") is not None else "Not reported"),
-               "liquidity_source": t.get("liq_source") or "Unavailable"}
+               "source": "DexScreener", "liquidity_source": t.get("liq_source") or "Unavailable"}
     response = jsonify(payload)
     response.headers["Cache-Control"] = "no-store, max-age=0"
     return response
@@ -2871,10 +2638,9 @@ def api_stats(_refresh=False):
         traders = con.execute("SELECT COUNT(*) AS c FROM users").fetchone()["c"]
         trades = con.execute("SELECT COUNT(*) AS c FROM trades WHERE side IN ('buy','sell')").fetchone()["c"]
         rewarded = con.execute("SELECT COALESCE(SUM(sol),0) AS s FROM rewards WHERE claimed=1").fetchone()["s"]
-        online_users = con.execute("SELECT COUNT(*) AS c FROM users WHERE last_seen>?", (int(time.time())-ONLINE_WINDOW,)).fetchone()["c"]
     finally:
         con.close()
-    payload = dict(traders=traders, trades=trades, rewarded=rewarded, online_users=online_users)
+    payload = dict(traders=traders, trades=trades, rewarded=rewarded)
     _cache["stats:api"] = (time.time(), payload)
     response = jsonify(payload)
     response.headers["Cache-Control"] = "no-store, max-age=0"

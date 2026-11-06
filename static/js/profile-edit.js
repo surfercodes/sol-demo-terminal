@@ -5,11 +5,7 @@ const THEME_META=[
   {id:'theme_ocean',name:'Tidal',rank:'RANK II · RISING',unlock:'Earn Regular, One Week Strong or Getting Active',accent:'#52d5e6'},
   {id:'theme_ember',name:'Ember',rank:'RANK III · PRO',unlock:'Earn Veteran or Monthly Regular',accent:'#ff9a68'},
   {id:'theme_gold',name:'Aurum',rank:'RANK IV · ELITE',unlock:'Earn OG, Century or Dedicated',accent:'#f2ce70'},
-  {id:'theme_legend',name:'Nebula',rank:'RANK V · LEGEND',unlock:'Earn Legend, Consistent Closer or Terminal Veteran',accent:'#bd91ff'},
-  {id:'theme_sunset',name:'Afterglow',rank:'BONUS · EXIT LIQUIDITY',unlock:'Earn Exit Liquidity Champ',accent:'#ff6e91'},
-  {id:'theme_cyber',name:'Cyberwave',rank:'BONUS · RED CANDLE',unlock:'Earn Red Candle Survivor',accent:'#a78bfa'},
-  {id:'theme_mint',name:'Mint Circuit',rank:'BONUS · EXPLORER',unlock:'Earn Market Scout',accent:'#64e8b4'},
-  {id:'theme_violet',name:'Ultraviolet',rank:'BONUS · COMMUNITY',unlock:'Earn Community Regular',accent:'#d18cff'}
+  {id:'theme_legend',name:'Nebula',rank:'RANK V · LEGEND',unlock:'Earn Legend, Consistent Closer or Terminal Veteran',accent:'#bd91ff'}
 ];
 const onboarding=$e('profileEditor')?.dataset.onboarding==='1';
 let selectedTheme='theme_slate';
