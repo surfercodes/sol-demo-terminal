@@ -677,7 +677,9 @@ class PostgresConnection:
     def __init__(self, raw, pool):
         self.raw = raw
         self.pool = pool
-        self.raw.autocommit = True
+        # db() configures autocommit before running its health-check query.
+        # Do not change it here: a query on a default psycopg2 connection can
+        # already have opened a transaction by the time this wrapper is built.
 
     def execute(self, sql, params=()):
         # App SQL uses SQLite-style positional ? placeholders; psycopg2 uses %s.
@@ -727,6 +729,18 @@ def db():
             try:
                 if raw.closed:
                     raise psycopg2.OperationalError("Pooled PostgreSQL connection is closed")
+                # Return pooled connections to a known idle state before changing
+                # session settings. psycopg2 starts with autocommit disabled;
+                # running SELECT 1 first opens a transaction, so setting
+                # autocommit afterwards raises:
+                #   ProgrammingError: set_session cannot be used inside a transaction
+                status = raw.get_transaction_status()
+                if status != psycopg2.extensions.TRANSACTION_STATUS_IDLE:
+                    raw.rollback()
+                if not raw.autocommit:
+                    raw.autocommit = True
+                # Validate the socket only after autocommit is configured, so
+                # this health check cannot leave an implicit transaction open.
                 with raw.cursor() as cur:
                     cur.execute("SELECT 1")
                     cur.fetchone()
