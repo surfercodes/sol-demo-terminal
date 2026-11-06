@@ -80,3 +80,117 @@
   *,*::before,*::after{scroll-behavior:auto!important;animation-duration:.01ms!important;animation-iteration-count:1!important;transition-duration:.01ms!important}
   .tap-pressed,.tap-click{transform:none!important}
 }
+
+
+/* Stage 22: live market-cap controls, token community panel, richer themes and small-screen polish. */
+.global-online{display:inline-flex;align-items:center;gap:4px;margin-left:7px;padding-left:8px;border-left:1px solid rgba(255,255,255,.13);color:#b7efcf;font-size:10px;white-space:nowrap}
+.global-online i{width:6px;height:6px;border-radius:50%;background:#70e6a3;box-shadow:0 0 8px rgba(112,230,163,.55)}
+.global-online strong{font-size:11px;font-weight:900;font-variant-numeric:tabular-nums}
+.global-online small{font-size:9px;color:#a6b6af}
+.solprice .sol-live-price{font-variant-numeric:tabular-nums}
+.card-live-mcap{color:#b6d8c5;font-size:12px;font-variant-numeric:tabular-nums}
+.portfolio-position-card .row{display:flex;justify-content:space-between;align-items:center;gap:12px}
+.portfolio-position-card .row b{font-weight:750}
+
+.tk-mc-refresh-row{display:flex;align-items:center;justify-content:flex-end;gap:10px;margin-top:7px}
+.tk-mc-refresh{display:inline-flex;align-items:center;gap:5px;min-height:36px;padding:4px 9px;border:1px solid rgba(120,220,165,.22);border-radius:999px;background:rgba(100,205,145,.075);color:#a8edc4;font:inherit;cursor:pointer}
+.tk-mc-refresh span{font-size:16px;line-height:1}
+.tk-mc-refresh small{font-size:9px;font-weight:800;letter-spacing:.04em}
+.tk-mc-refresh:disabled{opacity:.55;cursor:wait}
+.tk-mc-refresh.is-fresh{border-color:rgba(112,230,163,.55);box-shadow:0 0 16px rgba(112,230,163,.12)}
+
+.tk-community{margin:18px 0 22px;padding:clamp(15px,2.4vw,22px);border:1px solid rgba(255,255,255,.08);border-radius:20px;background:radial-gradient(ellipse at 100% 0,rgba(83,174,132,.09),transparent 48%),linear-gradient(145deg,#171f25,#10161b);box-shadow:0 16px 38px rgba(0,0,0,.13)}
+.tk-community-head{display:flex;align-items:flex-start;justify-content:space-between;gap:16px}
+.tk-community-kicker{color:#87dca9;font-size:9px;font-weight:900;letter-spacing:.17em}
+.tk-community-head h2{margin:4px 0 4px;color:#edf7f1;font-size:clamp(17px,2.4vw,21px);letter-spacing:-.025em}
+.tk-community-head p{color:#93a29c;font-size:12px;line-height:1.5}
+.tk-interest-btn{display:inline-flex;align-items:center;justify-content:center;gap:5px;flex:none;min-height:44px;padding:8px 13px;border:1px solid rgba(114,222,157,.3);border-radius:12px;background:rgba(102,210,146,.1);color:#a8edc4;font:inherit;font-size:11px;font-weight:850;cursor:pointer}
+.tk-interest-btn[aria-pressed="true"]{border-color:rgba(117,232,166,.58);background:linear-gradient(135deg,rgba(72,196,125,.24),rgba(70,135,180,.12));color:#d7ffe5}
+.tk-interest-btn:disabled{opacity:.55;cursor:wait}
+.tk-community-counts{display:flex;align-items:center;flex-wrap:wrap;gap:10px;margin:15px 0 12px;color:#8d9c95;font-size:10px}
+.tk-community-counts>span:not(.tk-community-updated){padding:6px 9px;border:1px solid rgba(255,255,255,.065);border-radius:999px;background:rgba(255,255,255,.025)}
+.tk-community-counts b{color:#d7f3e2;font-size:12px}
+.tk-community-updated{margin-left:auto;color:#76867f}
+.tk-community-grid{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+.tk-community-grid>section{min-width:0;padding:12px;border:1px solid rgba(255,255,255,.06);border-radius:14px;background:rgba(5,12,15,.3)}
+.tk-community-grid h3{margin:0 0 9px;color:#dbe7e0;font-size:11px;font-weight:850}
+.tk-community-list{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+.tk-community-member{display:flex;align-items:center;gap:7px;min-width:0;padding:6px;border-radius:10px;background:rgba(255,255,255,.035);color:#e2ece6;text-decoration:none}
+.tk-community-member:hover{background:rgba(255,255,255,.075)}
+.tk-community-avatar{position:relative;display:grid;place-items:center;width:31px;height:31px;flex:0 0 31px;overflow:hidden;border-radius:50%;background:linear-gradient(135deg,#4e9e78,#1c4236);color:#effff4;font-size:11px;font-weight:900}
+.tk-community-avatar img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover}
+.tk-community-avatar i{position:absolute;right:0;bottom:0;width:8px;height:8px;border:1.5px solid #111a17;border-radius:50%;background:#65736c}
+.tk-community-avatar i.on{background:#68e49c;box-shadow:0 0 7px rgba(104,228,156,.65)}
+.tk-community-copy{display:grid;min-width:0;gap:2px}
+.tk-community-copy b{overflow:hidden;color:#e1eee6;font-size:11px;text-overflow:ellipsis;white-space:nowrap}
+.tk-community-copy small{overflow:hidden;color:#8fa097;font-size:10px;text-overflow:ellipsis;white-space:nowrap}
+.tk-community-empty{grid-column:1/-1;padding:9px;color:#84928b;font-size:10px}
+.tk-community-note{margin-top:11px;color:#6f7f76;font-size:9px;line-height:1.45}
+
+.achievement-info-card{position:relative;width:min(420px,100%);padding:clamp(24px,5vw,34px);border:1px solid rgba(135,224,171,.2);border-radius:24px;background:radial-gradient(ellipse at 50% 0,rgba(119,220,157,.15),transparent 48%),linear-gradient(150deg,#1a2429,#0d1418);box-shadow:0 30px 90px rgba(0,0,0,.55);text-align:center;animation:welcome-pop .38s cubic-bezier(.16,1,.3,1) both}
+.achievement-info-card .x{position:absolute;top:10px;right:10px;min-width:40px;min-height:40px}
+.achievement-info-emblem{display:grid;place-items:center;width:58px;height:58px;margin:0 auto 14px;border:1px solid rgba(135,224,171,.3);border-radius:18px;background:linear-gradient(145deg,#c4ffda,#5ecb8d);color:#092014;font-size:27px;font-weight:900;box-shadow:0 12px 35px rgba(91,204,137,.16)}
+.achievement-info-card h2{margin:8px 0 10px;color:#effaf3;font-size:clamp(21px,6vw,27px);letter-spacing:-.04em}
+.achievement-info-card p{color:#aebdb4;font-size:13px;line-height:1.7}
+.achievement-info-card>small{display:block;margin-top:13px;color:#96d8b0;font-size:10px;text-transform:capitalize}
+.achievement-info-done{justify-content:center;min-width:135px;margin-top:18px}
+.achievement-card{width:100%;font:inherit;color:inherit;text-align:left;cursor:pointer}
+.achievement-card:hover{border-color:rgba(145,230,177,.3);transform:translateY(-2px)}
+.achievement-card:focus-visible{outline:2px solid #8de0ad;outline-offset:3px}
+.theme_sunset{--profile-accent:#ff6e91;--theme-swatch:#ff6e91}
+.theme_cyber{--profile-accent:#a78bfa;--theme-swatch:#a78bfa}
+.theme_mint{--profile-accent:#64e8b4;--theme-swatch:#64e8b4}
+.theme_violet{--profile-accent:#d18cff;--theme-swatch:#d18cff}
+.theme_sunset .profile-avatar{box-shadow:0 0 0 3px rgba(255,110,145,.28),0 0 28px rgba(255,110,145,.2)}
+.theme_cyber .profile-avatar{box-shadow:0 0 0 3px rgba(167,139,250,.28),0 0 28px rgba(167,139,250,.2)}
+.theme_mint .profile-avatar{box-shadow:0 0 0 3px rgba(100,232,180,.28),0 0 28px rgba(100,232,180,.2)}
+.theme_violet .profile-avatar{box-shadow:0 0 0 3px rgba(209,140,255,.28),0 0 28px rgba(209,140,255,.2)}
+
+@media(max-width:900px){
+  .global-online{gap:3px;margin-left:4px;padding-left:5px;font-size:9px}
+  .global-online small{display:none}
+  .global-online strong{font-size:10px}
+}
+@media(max-width:680px){
+  .tk-community{margin:12px 0 18px;padding:14px;border-radius:16px}
+  .tk-community-head{align-items:flex-start;gap:8px}
+  .tk-community-head h2{font-size:17px}
+  .tk-community-head p{max-width:35ch;font-size:10px}
+  .tk-interest-btn{min-height:44px;padding:8px 11px;font-size:11px}
+  .tk-community-counts{gap:6px;margin:12px 0 9px;font-size:9px}
+  .tk-community-updated{width:100%;margin-left:0}
+  .tk-community-grid{grid-template-columns:1fr;gap:9px}
+  .tk-community-grid>section{padding:10px}
+  .tk-community-list{grid-template-columns:repeat(2,minmax(0,1fr));gap:6px}
+  .tk-community-member{gap:6px;padding:5px}
+  .tk-community-avatar{width:28px;height:28px;flex-basis:28px}
+  .tk-mc-refresh-row{gap:6px;margin-top:5px}
+  .tk-mc-refresh{min-height:44px;min-width:44px;padding:6px 11px}
+  .tk-mc-refresh small{font-size:8px}
+  .achievement-info-card{width:100%;max-width:420px;border-radius:20px}
+  .achievement-info-done{width:100%}
+  .achievement-card{min-width:0}
+}
+@media(max-width:380px){
+  .tk-community-head{flex-direction:column}
+  .tk-interest-btn{width:100%}
+  .tk-community-list{grid-template-columns:1fr}
+  .global-online{padding-left:4px}
+  .tk-mc-refresh small{display:none}
+  .tk-mc-refresh{width:44px;min-width:44px;min-height:44px;justify-content:center;padding:4px}
+}
+@media(prefers-reduced-motion:reduce){.achievement-info-card{animation:none}}
+
+
+/* Stage 23: Kryptoing Prestige exclusive profile theme. */
+.theme_kryptoing{--profile-accent:#f4c76b;--theme-swatch:#f4c76b}
+.theme_kryptoing .profile-hero{background:radial-gradient(ellipse at 88% 0,rgba(244,199,107,.34),transparent 48%),radial-gradient(ellipse at 8% 100%,rgba(190,126,38,.16),transparent 45%),linear-gradient(145deg,#292318,#11151b 68%)}
+.theme_kryptoing .profile-section{background:linear-gradient(145deg,rgba(244,199,107,.075),#111820 65%);border-color:rgba(244,199,107,.18)}
+.theme_kryptoing .profile-avatar{border:2px solid #f4d78f;box-shadow:0 0 0 4px rgba(244,199,107,.2),0 0 0 8px rgba(244,199,107,.07),0 0 34px rgba(244,199,107,.35),inset 0 0 0 2px rgba(255,255,255,.3)}
+.theme_kryptoing .profile-avatar::after{inset:-9px;border:2px solid rgba(244,199,107,.82);border-radius:32px;box-shadow:0 0 0 3px rgba(244,199,107,.12),0 0 28px rgba(244,199,107,.4)}
+.theme_kryptoing .profile-rank-tag{background:linear-gradient(110deg,rgba(244,199,107,.2),rgba(255,235,178,.08));border-color:rgba(244,199,107,.65);color:#ffe5a5}
+.theme_kryptoing .profile-eyebrow{color:#f4d58f}
+.theme_kryptoing .profile-theme-option{--theme-swatch:#f4c76b}
+.theme-option-art.theme_kryptoing{border-color:rgba(244,199,107,.85);background:radial-gradient(circle at 50% 8%,rgba(255,224,151,.7),transparent 58%),linear-gradient(150deg,#5a421e,#17130c);box-shadow:inset 0 1px rgba(255,255,255,.25),0 0 18px rgba(244,199,107,.16)}
+.theme-option-art.theme_kryptoing i{background:linear-gradient(180deg,#fff0b9,#d69b38);box-shadow:0 0 12px rgba(244,199,107,.65)}
+@media(max-width:680px){.theme_kryptoing .profile-avatar::after{inset:-7px}.theme_kryptoing .profile-avatar{box-shadow:0 0 0 3px rgba(244,199,107,.22),0 0 22px rgba(244,199,107,.3)}}

@@ -191,3 +191,20 @@ STAGE 22 — POSITION REPLAY, UNLOCK NOTICES AND ROUTE MOTION
 - Added a compact same-origin route loading transition and made buy/sell fill animation timings slightly quicker.
 - The daily leaderboard winner celebration already appeared once on the first app open after settlement and auto-closed after nine seconds; that behavior is retained.
 - The mobile scroll progress, direction-aware navigation and section reveals remain enabled, with reduced-motion preferences respected.
+
+STAGE 22 — LIVE MARKET-CAP CONSISTENCY, COMMUNITY PULSE & PROFILE COSMETICS
+- Token cards and portfolio position cards now have a batched market-cap-only refresh. Requests are limited to the provider's documented batch size, refresh on a short interval, and preserve the last verified value when a provider temporarily omits market cap.
+- The manual token-page refresh control updates only market-cap fields; it does not replace the full token quote or mutate price, volume, chart or trade controls.
+- Market-cap selection follows the same deepest-pool rule used by the token page and simulated fills. DexScreener remains the primary quote source. GeckoTerminal token market cap is used only when DexScreener does not report market cap; FDV is kept separate and is never substituted for market cap. The GeckoTerminal fallback is cached and globally rate-spaced.
+- GeckoTerminal remains the fallback for selected-pool liquidity when DexScreener omits it and the indexed OHLCV source for the selected-pool ATH. Missing or unavailable provider values remain unavailable instead of being fabricated.
+- A token community panel lists public demo accounts with an open simulated position and accounts that explicitly opt into watching the token. It shows online/last-seen state and clearly labels activity as self-reported demo-account activity, not a trading signal.
+- Added a market-cap refresh control, clickable achievement detail popups, four additional milestones and four earned profile themes. Loss-related badge copy makes clear that negative demo outcomes are not goals to repeat.
+- Public profiles now show last-seen information, and the shared header displays the count of accounts active within the app's online heartbeat window.
+- The new community, refresh, profile and achievement UI has phone-specific layouts, larger touch targets, stacked mobile panels and reduced-motion support.
+
+STAGE 22 LIMITATIONS / DATA NOTES
+- This is still a paper-trading demo. It does not connect wallets, broadcast blockchain transactions, or handle real funds.
+- DexScreener and GeckoTerminal can omit or delay market-cap and liquidity fields, particularly for very new or thinly indexed pools. When neither source reports market cap, the UI shows the last verified value or N/A; FDV is not used as a substitute.
+- GeckoTerminal's public API is rate-limited, so fallback token data is cached and requests are spaced. Updates may therefore be slower than DexScreener's primary quote.
+- Pump.fun's developer API requires an approved organisation and a server-side API key; it is not treated as an unrestricted public market-data endpoint. GMGN's general data API is not exposed as an unrestricted public API in its official FAQ. This build avoids undocumented scraping and does not embed private API credentials.
+- Community holdings and interest are based only on accounts in this demo app. They do not represent on-chain holder counts or wallet ownership.
