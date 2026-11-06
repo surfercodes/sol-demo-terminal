@@ -4,7 +4,7 @@ const $p = id => document.getElementById(id);
 const solVal = n => window.SOL_PRICE ? (Number(n || 0).toFixed(4) + ' SOL') : (Number(n || 0).toFixed(4) + ' SOL');
 const signed = n => (Number(n || 0) >= 0 ? '+' : '') + Number(n || 0).toFixed(3) + ' SOL';
 function avatarHTML(url, name) { return url ? `<img src="${esc(url)}" alt="${esc(name)}">` : `<span>${esc((name || '?').slice(0,1).toUpperCase())}</span>`; }
-const themeRanks={theme_slate:'RANK I · STARTER',theme_ocean:'RANK II · RISING',theme_ember:'RANK III · PRO',theme_gold:'RANK IV · ELITE',theme_legend:'RANK V · LEGEND',theme_sunset:'BONUS · AFTERGLOW',theme_cyber:'BONUS · CYBERWAVE',theme_mint:'BONUS · MINT CIRCUIT',theme_violet:'BONUS · ULTRAVIOLET',theme_kryptoing:'EXCLUSIVE · KRYPTOING PRESTIGE'};
+const themeRanks={theme_slate:'RANK I · STARTER',theme_ocean:'RANK II · RISING',theme_ember:'RANK III · PRO',theme_gold:'RANK IV · ELITE',theme_legend:'RANK V · LEGEND',theme_sunset:'BONUS · AFTERGLOW',theme_cyber:'BONUS · CYBERWAVE',theme_mint:'BONUS · MINT CIRCUIT',theme_violet:'BONUS · ULTRAVIOLET',theme_kryptoing:'EXCLUSIVE · KRYPTOING PRESTIGE',theme_atlas:'PREMIUM · ATLAS BLUE'};
 const badgeGlyphs={new_arrival:'✦',regular:'◈',veteran:'✧',og:'♛',legend:'♛',streak_3:'↗',streak_7:'⌁',streak_14:'✧',streak_30:'♨',streak_100:'♛',first_trade:'⇄',trades_10:'↗',trades_100:'✳',first_profit:'↗',profits_10:'✦',time_1h:'◷',time_5h:'◷',time_25h:'◷',time_50h:'◷',exit_liquidity_champ:'☠',red_candle_survivor:'🕯',market_scout:'⌕',community_regular:'✺'};
 function badgeTier(id){return /legend|og|_100|_50h|_30|_25h|profits_10/.test(id||'')?'legend':/veteran|trades_10|streak_14|time_5h|first_profit/.test(id||'')?'pro':'starter';}
 function badgeType(id){return (id||'').startsWith('streak_')?'STREAK':(id||'').includes('trade')||(id||'').includes('profit')?'TRADING':(id||'').startsWith('time_')?'PRESENCE':'MILESTONE';}
@@ -23,8 +23,8 @@ function renderCurve(points) {
 }
 function render(d) {
   document.title = `${d.display_name} (@${d.username}) · SOL Demo`;
-  $p('publicProfile').classList.remove('theme_slate','theme_ocean','theme_ember','theme_gold','theme_legend','theme_sunset','theme_cyber','theme_mint','theme_violet');
-  const themeIds=['theme_slate','theme_ocean','theme_ember','theme_gold','theme_legend','theme_sunset','theme_cyber','theme_mint','theme_violet','theme_kryptoing'];
+  $p('publicProfile').classList.remove('theme_slate','theme_ocean','theme_ember','theme_gold','theme_legend','theme_sunset','theme_cyber','theme_mint','theme_violet','theme_kryptoing','theme_atlas');
+  const themeIds=['theme_slate','theme_ocean','theme_ember','theme_gold','theme_legend','theme_sunset','theme_cyber','theme_mint','theme_violet','theme_kryptoing','theme_atlas'];
   $p('publicProfile').classList.add(themeIds.includes(d.profile_theme)?d.profile_theme:'theme_slate');
   $p('prThemeRank').textContent=themeRanks[d.profile_theme]||themeRanks.theme_slate;
   $p('prAvatar').innerHTML = avatarHTML(d.avatar, d.display_name);
@@ -68,7 +68,10 @@ function render(d) {
   $p('prPositions').innerHTML = positions.length ? positions.map(p=>`<a class="profile-position" href="/token/${encodeURIComponent(p.ca)}"><span class="profile-token-avatar">${p.image?`<img src="${esc(p.image)}" alt="">`:esc((p.symbol||'?').slice(0,1))}</span><span class="profile-token-name"><b>${esc(p.symbol||'TOKEN')}</b><small>${esc(p.name||'Solana token')}</small></span><span class="profile-token-value"><b>${solVal(p.value_sol)}</b><small class="${Number(p.pnl_sol)>=0?'up':'dn'}">${signed(p.pnl_sol)} · ${Number(p.pnl_pct||0).toFixed(1)}%</small></span></a>`).join('') : '<div class="profile-chart-empty">No open positions right now.</div>';
   const trades = d.recent_trades || [];
   $p('prTrades').innerHTML = trades.length ? trades.map(t=>`<div class="profile-trade"><span class="profile-trade-icon">${esc((t.symbol||'?').slice(0,1))}</span><span class="profile-trade-name"><b>${esc(t.symbol||'TOKEN')}</b><small>${new Date(t.ts*1000).toLocaleString()}</small></span><span class="profile-trade-pnl ${Number(t.pnl_sol)>=0?'up':'dn'}"><b>${signed(t.pnl_sol)}</b><small>${Number(t.pnl_pct||0)>=0?'+':''}${Number(t.pnl_pct||0).toFixed(1)}%</small></span><a class="mini" href="/replay/${t.id}">Replay ↗</a></div>`).join('') : '<div class="profile-chart-empty">No closed trades to replay yet.</div>';
-  if (window.ME && window.ME.username.toLowerCase()===d.username.toLowerCase()) $p('prEdit').hidden=false;
+  const ownProfile = !!(window.ME && window.ME.username.toLowerCase()===d.username.toLowerCase());
+  $p('prEdit').hidden = !ownProfile;
+  $p('prTip').hidden = !window.ME || ownProfile;
+  $p('prTip').dataset.tipUser = d.username;
 }
 $p('prAchievements').addEventListener('click',e=>{
   const card=e.target.closest('[data-achievement]'); if(!card)return;
@@ -89,6 +92,7 @@ async function load() {
   catch(e){$p('prError').textContent=e.message||'Could not load profile';$p('prError').hidden=false;}
   finally{profileLoading=false;}
 }
+$p('prTip').addEventListener('click',()=>{if($p('prTip').dataset.tipUser&&window.openTipModal)window.openTipModal($p('prTip').dataset.tipUser);});
 $p('prShare').addEventListener('click', async()=>{
   const url=location.href;
   try { if(navigator.share) await navigator.share({title:'SOL Demo trader profile',url}); else {await navigator.clipboard.writeText(url);toast('Profile link copied');} }

@@ -32,7 +32,7 @@ app.config["SEND_FILE_MAX_AGE_DEFAULT"] = 3600
 DEX = "https://api.dexscreener.com"
 WSOL = "So11111111111111111111111111111111111111112"
 CA_RE = re.compile(r"^[1-9A-HJ-NP-Za-km-z]{32,44}$")
-PROFILE_THEME_IDS = ("theme_slate", "theme_ocean", "theme_ember", "theme_gold", "theme_legend", "theme_sunset", "theme_cyber", "theme_mint", "theme_violet", "theme_kryptoing")
+PROFILE_THEME_IDS = ("theme_slate", "theme_ocean", "theme_ember", "theme_gold", "theme_legend", "theme_sunset", "theme_cyber", "theme_mint", "theme_violet", "theme_kryptoing", "theme_atlas")
 
 _cache = {}  # key -> (timestamp, data)
 
@@ -902,7 +902,7 @@ def init_db():
             con.execute("ALTER TABLE achievement_unlocks ADD COLUMN IF NOT EXISTS notified INTEGER NOT NULL DEFAULT 1")
             con.execute("BEGIN")
             try:
-                popup_replay = con.execute("INSERT INTO meta(key,value) VALUES('achievement_popup_retry_all_v1','1') ON CONFLICT(key) DO NOTHING")
+                popup_replay = con.execute("INSERT INTO meta(key,value) VALUES('achievement_popup_retry_all_v2','1') ON CONFLICT(key) DO NOTHING")
                 if getattr(popup_replay, "rowcount", 0) > 0:
                     con.execute("UPDATE achievement_unlocks SET notified=0")
                 con.execute("COMMIT")
@@ -919,6 +919,9 @@ def init_db():
                             "SELECT id,?,? FROM users WHERE LOWER(username)=LOWER(?) "
                             "ON CONFLICT(user_id,theme) DO NOTHING",
                             (theme, int(time.time()), "kryptoing"))
+            con.execute("INSERT INTO profile_theme_unlocks(user_id,theme,granted_at) "
+                        "SELECT id,'theme_atlas',? FROM users WHERE LOWER(username)=LOWER('atlasmarketlabs') "
+                        "ON CONFLICT(user_id,theme) DO NOTHING", (int(time.time()),))
             # Index the hot leaderboard, profile history, reward-claim and type-ahead paths.
             con.execute("CREATE INDEX IF NOT EXISTS idx_trades_side_ts_user ON trades(side,ts,user_id)")
             con.execute("CREATE INDEX IF NOT EXISTS idx_trades_user_side_ts ON trades(user_id,side,ts DESC)")
@@ -1021,7 +1024,7 @@ def init_db():
         con.execute("ALTER TABLE achievement_unlocks ADD COLUMN notified INTEGER NOT NULL DEFAULT 1")
     con.execute("BEGIN")
     try:
-        popup_replay = con.execute("INSERT INTO meta(key,value) VALUES('achievement_popup_retry_all_v1','1') ON CONFLICT(key) DO NOTHING")
+        popup_replay = con.execute("INSERT INTO meta(key,value) VALUES('achievement_popup_retry_all_v2','1') ON CONFLICT(key) DO NOTHING")
         if popup_replay.rowcount > 0:
             con.execute("UPDATE achievement_unlocks SET notified=0")
         con.execute("COMMIT")
@@ -1040,6 +1043,9 @@ def init_db():
                     "SELECT id,?,? FROM users WHERE LOWER(username)=LOWER(?) "
                     "ON CONFLICT(user_id,theme) DO NOTHING",
                     (theme, int(time.time()), "kryptoing"))
+    con.execute("INSERT INTO profile_theme_unlocks(user_id,theme,granted_at) "
+                "SELECT id,'theme_atlas',? FROM users WHERE LOWER(username)=LOWER('atlasmarketlabs') "
+                "ON CONFLICT(user_id,theme) DO NOTHING", (int(time.time()),))
     display_migration = con.execute("INSERT INTO meta(key,value) VALUES('reward_celebration_display_ack_v1','1') ON CONFLICT(key) DO NOTHING")
     if getattr(display_migration, "rowcount", 0) > 0:
         yesterday = time.strftime("%Y-%m-%d", time.gmtime(int(time.time() // 86400 * 86400) - 86400))
@@ -2076,14 +2082,31 @@ ACHIEVEMENTS = {
     "community_regular": ("Community Regular", "Complete all 3 optional community tasks.", "theme_violet"),
 }
 SOCIAL_TASKS = {"x":"Follow @KRYPTO1NG on X", "tg":"Join the trading Telegram", "share":"Share SOL Demo Terminal"}
+ADS_TASKS = {"atlas_discord":"Join Atlas Discord"}
+ALL_COMMUNITY_TASKS = {**SOCIAL_TASKS, **ADS_TASKS}
+
+
+def ensure_owner_profile_themes(con, uid):
+    """Keep the two project-owner cosmetics granted without relying on client state."""
+    user = con.execute("SELECT username FROM users WHERE id=?", (uid,)).fetchone()
+    if not user:
+        return
+    username = str(user["username"] or "").lower()
+    now = int(time.time())
+    if username == "kryptoing":
+        grants = ("theme_kryptoing", "theme_atlas")
+    elif username == "atlasmarketlabs":
+        grants = ("theme_atlas",)
+    else:
+        grants = ()
+    for theme in grants:
+        con.execute("INSERT INTO profile_theme_unlocks(user_id,theme,granted_at) VALUES(?,?,?) "
+                    "ON CONFLICT(user_id,theme) DO NOTHING", (uid, theme, now))
 
 
 def ensure_prestige_theme(con, uid):
-    """Grant Kryptoing Prestige to any account with all required task records.
-
-    This also repairs older accounts whose task rows were saved but whose theme
-    grant was missed by an earlier release.
-    """
+    """Grant Kryptoing Prestige after the three Support the builder tasks."""
+    ensure_owner_profile_themes(con, uid)
     placeholders = ",".join("?" for _ in SOCIAL_TASKS)
     row = con.execute(
         "SELECT COUNT(DISTINCT task) AS n FROM community_tasks WHERE user_id=? AND task IN (" + placeholders + ")",
@@ -2096,6 +2119,18 @@ def ensure_prestige_theme(con, uid):
                        (uid, "theme_kryptoing")).fetchone() is not None
 
 
+def ensure_atlas_theme(con, uid):
+    """Grant the blue Atlas theme after the Atlas Discord task."""
+    ensure_owner_profile_themes(con, uid)
+    row = con.execute("SELECT 1 FROM community_tasks WHERE user_id=? AND task='atlas_discord'", (uid,)).fetchone()
+    if row:
+        con.execute("INSERT INTO profile_theme_unlocks(user_id,theme,granted_at) VALUES(?,?,?) "
+                    "ON CONFLICT(user_id,theme) DO NOTHING",
+                    (uid, "theme_atlas", int(time.time())))
+    return con.execute("SELECT 1 FROM profile_theme_unlocks WHERE user_id=? AND theme=?",
+                       (uid, "theme_atlas")).fetchone() is not None
+
+
 def refresh_achievements(con, uid):
     u = con.execute("SELECT created_at,active_seconds,streak_days FROM users WHERE id=?", (uid,)).fetchone()
     if not u: return
@@ -2106,7 +2141,9 @@ def refresh_achievements(con, uid):
                            FROM trades WHERE user_id=? AND side IN ('buy','sell')""", (uid,)).fetchone()
     n, wins, losses = counts["n"], counts["wins"], counts["losses"]
     distinct_tokens = con.execute("SELECT COUNT(DISTINCT ca) AS n FROM trades WHERE user_id=? AND side='buy'", (uid,)).fetchone()["n"]
-    community_tasks = con.execute("SELECT COUNT(*) AS n FROM community_tasks WHERE user_id=?", (uid,)).fetchone()["n"]
+    community_task_slots = ",".join("?" for _ in SOCIAL_TASKS)
+    community_tasks = con.execute("SELECT COUNT(DISTINCT task) AS n FROM community_tasks WHERE user_id=? AND task IN (" + community_task_slots + ")",
+                                  (uid, *SOCIAL_TASKS.keys())).fetchone()["n"]
     candidates = ["new_arrival"]
     if age >= 7: candidates.append("regular")
     if age >= 30: candidates.append("veteran")
@@ -2168,10 +2205,13 @@ def api_achievements():
         unlocked={r["achievement"]:r["unlocked_at"] for r in con.execute("SELECT achievement,unlocked_at FROM achievement_unlocks WHERE user_id=?",(uid,)).fetchall()}
         tasks={r["task"]:r["completed_at"] for r in con.execute("SELECT task,completed_at FROM community_tasks WHERE user_id=?",(uid,)).fetchall()}
         theme_unlocked=ensure_prestige_theme(con, uid)
+        atlas_theme_unlocked=ensure_atlas_theme(con, uid)
     finally: con.close()
     items=[{"id":k,"name":v[0],"description":v[1],"theme":v[2],"unlocked_at":unlocked.get(k),"unlocked":k in unlocked} for k,v in ACHIEVEMENTS.items()]
-    task_items=[{"id":k,"name":v,"completed":k in tasks,"completed_at":tasks.get(k)} for k,v in SOCIAL_TASKS.items()]
-    return jsonify(achievements=items,tasks=task_items,unlocked_count=len(unlocked),new_achievements=notices,theme_unlocked=theme_unlocked)
+    task_items=[{"id":k,"name":v,"completed":k in tasks,"completed_at":tasks.get(k),"group":"support"} for k,v in SOCIAL_TASKS.items()]
+    task_items += [{"id":k,"name":v,"completed":k in tasks,"completed_at":tasks.get(k),"group":"ads"} for k,v in ADS_TASKS.items()]
+    return jsonify(achievements=items,tasks=task_items,unlocked_count=len(unlocked),new_achievements=notices,
+                   theme_unlocked=theme_unlocked,atlas_theme_unlocked=atlas_theme_unlocked)
 
 
 @app.post("/api/achievements/ack")
@@ -2203,20 +2243,31 @@ def api_ack_achievement_notices():
 def api_community_task(task):
     uid=session.get("uid")
     if not uid: return jsonify(error="Log in first"),401
-    if task not in SOCIAL_TASKS: return jsonify(error="Unknown task"),404
-    # X/TG completion is user-confirmed because external follow/join status is not publicly verifiable.
+    if task not in ALL_COMMUNITY_TASKS: return jsonify(error="Unknown task"),404
+    # External membership is user-confirmed; these tasks do not claim API verification.
     con=db()
     try:
+        before_prestige = con.execute("SELECT 1 FROM profile_theme_unlocks WHERE user_id=? AND theme='theme_kryptoing'", (uid,)).fetchone() is not None
+        before_atlas = con.execute("SELECT 1 FROM profile_theme_unlocks WHERE user_id=? AND theme='theme_atlas'", (uid,)).fetchone() is not None
         cur=con.execute("INSERT INTO community_tasks(user_id,task,completed_at) VALUES(?,?,?) ON CONFLICT(user_id,task) DO NOTHING",(uid,task,int(time.time())))
         newly_earned = getattr(cur,"rowcount",0)>0
         refresh_achievements(con, uid)
-        task_count = con.execute("SELECT COUNT(DISTINCT task) AS n FROM community_tasks WHERE user_id=?", (uid,)).fetchone()["n"]
+        support_count = con.execute("SELECT COUNT(DISTINCT task) AS n FROM community_tasks WHERE user_id=? AND task IN (?,?,?)",
+                                     (uid, *SOCIAL_TASKS.keys())).fetchone()["n"]
         theme_unlocked = ensure_prestige_theme(con, uid)
+        atlas_theme_unlocked = ensure_atlas_theme(con, uid)
+        acquired_theme = None
+        if not before_prestige and theme_unlocked:
+            acquired_theme = "theme_kryptoing"
+        elif not before_atlas and atlas_theme_unlocked:
+            acquired_theme = "theme_atlas"
         new_achievements = take_achievement_notices(con, uid)
     finally: con.close()
     return jsonify(ok=True,task=task,verified=(task=="share"),newly_earned=newly_earned,
-                   theme_unlocked=theme_unlocked, tasks_completed=min(task_count,len(SOCIAL_TASKS)),
-                   name=SOCIAL_TASKS[task],new_achievements=new_achievements)
+                   theme_unlocked=theme_unlocked,atlas_theme_unlocked=atlas_theme_unlocked,
+                   acquired_theme=acquired_theme, tasks_completed=min(support_count,len(SOCIAL_TASKS)),
+                   name=ALL_COMMUNITY_TASKS[task],new_achievements=new_achievements)
+
 
 @app.post("/api/activity/heartbeat")
 def api_activity_heartbeat():
@@ -2327,6 +2378,7 @@ def api_profile_me():
     try:
         refresh_achievements(con, uid)
         ensure_prestige_theme(con, uid)
+        ensure_atlas_theme(con, uid)
         u = con.execute("SELECT username,display_name,bio,avatar,profile_theme FROM users WHERE id=?", (uid,)).fetchone()
         unlocked = [r["achievement"] for r in con.execute("SELECT achievement FROM achievement_unlocks WHERE user_id=?", (uid,)).fetchall()]
         theme_grants = {r["theme"] for r in con.execute("SELECT theme FROM profile_theme_unlocks WHERE user_id=?", (uid,)).fetchall()}
@@ -2392,6 +2444,7 @@ def api_profile_save():
     con = db()
     try:
         ensure_prestige_theme(con, uid)
+        ensure_atlas_theme(con, uid)
         unlocked = [r["achievement"] for r in con.execute("SELECT achievement FROM achievement_unlocks WHERE user_id=?", (uid,)).fetchall()]
         theme_grants = {r["theme"] for r in con.execute("SELECT theme FROM profile_theme_unlocks WHERE user_id=?", (uid,)).fetchall()}
         allowed = {"theme_slate"} | {ACHIEVEMENTS[k][2] for k in unlocked if k in ACHIEVEMENTS and ACHIEVEMENTS[k][2].startswith("theme_")} | theme_grants
@@ -2625,6 +2678,103 @@ def api_search():
         users = [{"username": r["username"], "display_name": r["display_name"] or r["username"],
                   "avatar": avatar_ref(r["username"],r["has_avatar"]), "online": is_online(r["last_seen"])} for r in rows]
     return jsonify(users=users, is_ca=bool(CA_RE.match(q)))
+
+
+@app.post("/api/tip")
+def api_tip():
+    """Transfer simulated demo SOL between two accounts; no real funds move."""
+    sender_id = session.get("uid")
+    if not sender_id:
+        return jsonify(error="Log in first"), 401
+    data = request.get_json(silent=True) or {}
+    recipient_name = str(data.get("recipient", "")).strip()
+    request_id = str(data.get("request_id", "")).strip()
+    if not USER_RE.fullmatch(recipient_name):
+        return jsonify(error="Enter a valid username"), 400
+    if not re.fullmatch(r"[A-Za-z0-9_-]{16,64}", request_id):
+        return jsonify(error="Please retry the tip"), 400
+    if isinstance(data.get("amount_sol"), bool):
+        return jsonify(error="Enter a valid demo SOL amount"), 400
+    try:
+        amount = float(data.get("amount_sol"))
+    except (TypeError, ValueError):
+        return jsonify(error="Enter a valid demo SOL amount"), 400
+    if not math.isfinite(amount) or amount < 0.001 or amount > 100000:
+        return jsonify(error="Tips must be at least 0.001 demo SOL"), 400
+    amount = round(amount, 6)
+    if amount < 0.001:
+        return jsonify(error="Tips must be at least 0.001 demo SOL"), 400
+
+    con = db()
+    try:
+        con.execute("BEGIN" if isinstance(con, PostgresConnection) else "BEGIN IMMEDIATE")
+        reference = "tip:" + request_id
+        # A replay with the same idempotency key returns the original transfer,
+        # even if the client resubmits altered form values after a timeout.
+        previous = con.execute("SELECT id,sol,symbol FROM trades WHERE user_id=? AND ca=? AND side='tip_sent' LIMIT 1",
+                               (sender_id, reference)).fetchone()
+        if previous:
+            sender = con.execute("SELECT sol FROM users WHERE id=?", (sender_id,)).fetchone()
+            con.execute("COMMIT")
+            original_recipient = str(previous["symbol"] or "@trader").lstrip("@")
+            return jsonify(ok=True,already_processed=True,balance_sol=sender["sol"],
+                           amount_sol=float(previous["sol"] or amount),recipient=original_recipient)
+
+        recipient = con.execute("SELECT id,username FROM users WHERE LOWER(username)=LOWER(?)",
+                                (recipient_name,)).fetchone()
+        if not recipient:
+            con.execute("ROLLBACK")
+            return jsonify(error="That user could not be found"), 404
+        if int(recipient["id"]) == int(sender_id):
+            con.execute("ROLLBACK")
+            return jsonify(error="You can't tip your own account"), 400
+
+        id_sql = "SELECT id,username,sol FROM users WHERE id IN (?,?) ORDER BY id"
+        if isinstance(con, PostgresConnection):
+            id_sql += " FOR UPDATE"
+        accounts = con.execute(id_sql, (sender_id, recipient["id"])).fetchall()
+        # Re-check idempotency after locking both accounts. Two concurrent retries
+        # can pass the earlier lookup; the sender-row lock serializes this check.
+        previous = con.execute("SELECT id,sol,symbol FROM trades WHERE user_id=? AND ca=? AND side='tip_sent' LIMIT 1",
+                               (sender_id, reference)).fetchone()
+        if previous:
+            sender_after_retry = con.execute("SELECT sol FROM users WHERE id=?", (sender_id,)).fetchone()
+            con.execute("COMMIT")
+            original_recipient = str(previous["symbol"] or "@trader").lstrip("@")
+            return jsonify(ok=True,already_processed=True,balance_sol=sender_after_retry["sol"],
+                           amount_sol=float(previous["sol"] or amount),recipient=original_recipient)
+        account_by_id = {int(row["id"]): row for row in accounts}
+        sender = account_by_id.get(int(sender_id))
+        receiver = account_by_id.get(int(recipient["id"]))
+        if not sender or not receiver:
+            con.execute("ROLLBACK")
+            return jsonify(error="One of these accounts no longer exists"), 404
+        balance = float(sender["sol"] or 0)
+        if amount > balance:
+            con.execute("ROLLBACK")
+            return jsonify(error="Not enough demo SOL in your cash balance",balance_sol=balance), 400
+        now = int(time.time())
+        con.execute("UPDATE users SET sol=sol-? WHERE id=?", (amount, sender_id))
+        con.execute("UPDATE users SET sol=sol+? WHERE id=?", (amount, recipient["id"]))
+        con.execute("""INSERT INTO trades(user_id,ca,symbol,image,side,tokens,price_usd,sol,sol_price,
+                       pnl_sol,pnl_pct,ts) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)""",
+                    (sender_id, reference, "@" + receiver["username"], None, "tip_sent",
+                     amount, 0.0, amount, 0.0, None, None, now))
+        con.execute("""INSERT INTO trades(user_id,ca,symbol,image,side,tokens,price_usd,sol,sol_price,
+                       pnl_sol,pnl_pct,ts) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)""",
+                    (receiver["id"], reference, "@" + sender["username"], None, "tip_received",
+                     amount, 0.0, amount, 0.0, None, None, now))
+        new_balance = con.execute("SELECT sol FROM users WHERE id=?", (sender_id,)).fetchone()["sol"]
+        con.execute("COMMIT")
+    except Exception:
+        try: con.execute("ROLLBACK")
+        except Exception: pass
+        raise
+    finally:
+        con.close()
+    invalidate_public_cache()
+    return jsonify(ok=True,already_processed=False,balance_sol=new_balance,amount_sol=amount,
+                   recipient=receiver["username"])
 
 
 @app.get("/api/px/<ca>")
@@ -2904,24 +3054,9 @@ def api_account_reset():
     uid = session.get("uid")
     if not uid:
         return jsonify(error="Log in first"), 401
-    d = request.get_json(silent=True) or {}
-    usd = d.get("usd")
-    if usd is None:
-        new_sol = START_SOL
-    else:
-        try:
-            usd = float(usd)
-        except (TypeError, ValueError):
-            return jsonify(error="Enter a valid amount"), 400
-        if not math.isfinite(usd) or usd < RESET_MIN_USD or usd > RESET_MAX_USD:
-            return jsonify(error="Pick between $%d and $%d" % (RESET_MIN_USD, RESET_MAX_USD)), 400
-        try:
-            sp = sol_price()
-        except Exception:
-            sp = None
-        if not sp:
-            return jsonify(error="SOL price unavailable, try again in a moment"), 503
-        new_sol = round(usd / sp, 6)
+    data = request.get_json(silent=True) or {}
+    if "usd" in data or "sol" in data or "balance" in data:
+        return jsonify(error="Custom balance resets are disabled. An account reset always restores 1 demo SOL."), 400
 
     con = db()
     try:
@@ -2943,23 +3078,25 @@ def api_account_reset():
             return jsonify(error="You've used both account resets for this 7-day period.",
                            resets_remaining=0, reset_wait=wait), 429
 
+        # Remove the account's simulated activity ledger but preserve identity,
+        # earned profile cosmetics, community task records and achievements.
         con.execute("DELETE FROM positions WHERE user_id=?", (uid,))
         con.execute("DELETE FROM trades WHERE user_id=?", (uid,))
+        con.execute("DELETE FROM rewards WHERE user_id=?", (uid,))
         con.execute("UPDATE users SET sol=?, start_sol=?, last_reset=? WHERE id=?",
-                    (new_sol, new_sol, now, uid))
+                    (START_SOL, START_SOL, now, uid))
         con.execute("INSERT INTO account_resets(user_id, ts) VALUES(?,?)", (uid, now))
         con.execute("COMMIT")
         invalidate_public_cache()
     except Exception:
-        try:
-            con.execute("ROLLBACK")
-        except Exception:
-            pass
+        try: con.execute("ROLLBACK")
+        except Exception: pass
         raise
     finally:
         con.close()
-    return jsonify(ok=True, balance_sol=new_sol, start_sol=new_sol,
-                   resets_remaining=max(0, RESET_LIMIT - len(recent) - 1), resets_used=len(recent) + 1)
+    return jsonify(ok=True, balance_sol=START_SOL, start_sol=START_SOL,
+                   resets_remaining=max(0, RESET_LIMIT - len(recent) - 1),
+                   resets_used=len(recent) + 1)
 
 
 # ---------- Pages ----------

@@ -15,7 +15,7 @@
   <link rel="stylesheet" href="{{ url_for('static', filename='css/v2.css', v=23) }}">
   <link rel="stylesheet" href="{{ url_for('static', filename='css/v3.css', v=23) }}">
   <link rel="stylesheet" href="{{ url_for('static', filename='css/v4.css', v=4) }}">
-  <link rel="stylesheet" href="{{ url_for('static', filename='css/v5.css', v=8) }}">
+  <link rel="stylesheet" href="{{ url_for('static', filename='css/v5.css', v=10) }}">
 </head>
 <body class="{% block bodyclass %}{% endblock %}">
   <header class="nav">
@@ -110,12 +110,30 @@
     </div>
   </div>
 
+  <div class="modal" id="tipModal" role="dialog" aria-modal="true" aria-labelledby="tipTitle" hidden>
+    <section class="tip-modal-card">
+      <button class="x" id="tipClose" type="button" aria-label="Close tip dialog">×</button>
+      <div class="tip-modal-orbit" aria-hidden="true">✦</div>
+      <span class="profile-eyebrow">COMMUNITY TRANSFER · DEMO ONLY</span>
+      <h2 id="tipTitle">Send a tip</h2>
+      <p class="tip-recipient-line">You’re sending demo SOL to <b id="tipRecipientLabel">@trader</b>.</p>
+      <form id="tipForm">
+        <label for="tipAmount">Amount in demo SOL</label>
+        <div class="tip-amount-wrap"><input id="tipAmount" type="number" min="0.001" max="100000" step="0.001" inputmode="decimal" placeholder="0.100" required><span>DEMO SOL</span></div>
+        <small class="tip-modal-balance" id="tipBalanceNote">Available cash: — demo SOL</small>
+        <small class="tip-modal-note">Only your available cash balance can be sent. This is a simulated transfer; no real SOL or wallet funds move.</small>
+        <div class="err" id="tipError" role="status"></div>
+        <button class="tip-send-submit" id="tipSend" type="submit">✦ Send demo SOL</button>
+      </form>
+    </section>
+  </div>
+
   <div class="route-loader" id="routeLoader" role="status" aria-live="polite" aria-hidden="true" hidden>
     <div class="route-loader-card"><span class="route-loader-brand">SOL<span>DEMO</span></span><i class="route-loader-ring" aria-hidden="true"></i><small>Opening your terminal…</small></div>
   </div>
   <button class="app-install" id="appInstall" type="button" hidden><span>＋</span> Install SOL Demo</button>
   <div class="toast" id="toast"></div>
-  <script src="{{ url_for('static', filename='js/common.js', v=32) }}"></script>
+  <script src="{{ url_for('static', filename='js/common.js', v=35) }}"></script>
   <script src="{{ url_for('static', filename='js/pnl-card.js', v=1) }}"></script>
   {% block scripts %}{% endblock %}
   <script src="{{ url_for('static', filename='js/motion.js', v=26) }}"></script>

@@ -40,7 +40,6 @@ function render() {
   }).join("") : '<div class="empty">No open positions yet. Find a coin on Discover and buy it!</div>';
   $("pfGrid").querySelectorAll("img").forEach(im => im.addEventListener("error", () => im.remove()));
   if (typeof refreshCardMarketCaps === "function") refreshCardMarketCaps();
-  if (typeof refreshCardMarketCaps === "function") refreshCardMarketCaps();
 
   if (!historyInitialized) {
     historyRows = last.trades.slice();
@@ -54,6 +53,18 @@ function render() {
 }
 
 function tradeRow(t) {
+  if (t.side === 'tip_sent' || t.side === 'tip_received') {
+    const sent = t.side === 'tip_sent';
+    const other = String(t.symbol || '@trader').replace(/^@/, '');
+    const amount = Number(t.sol || t.tokens || 0);
+    const amountText = amount.toFixed(6).replace(/0+$/, '').replace(/\.$/, '');
+    return `<div class="tr tip-transaction ${sent ? 'tip-out' : 'tip-in'}">
+      <span class="tag ${sent ? 'tip-sent' : 'tip-received'}">${sent ? 'TIP SENT' : 'TIP RECEIVED'}</span>
+      <span><b>${sent ? 'Tipped' : 'Received from'} @${esc(other)}</b><small class="tip-ledger-note">Community demo transfer</small></span>
+      <span class="${sent ? 'dn' : 'up'}">${sent ? '−' : '+'}${amountText} demo SOL</span>
+      <span class="tm mut">${ago(t.ts)}</span>
+    </div>`;
+  }
   if(t.side==='reward') {
     const day=String(t.ca||'').replace(/^daily-reward:/,'');
     return `<button class="tr reward-transaction" type="button" data-reward-day="${esc(day)}" aria-label="Show reward celebration for ${esc(day)}"><span class="tag reward">REWARD</span><span><b>Daily leaderboard reward</b> <span class="mut">${esc(day)}</span><small class="reward-reopen-hint">View celebration again</small></span><span class="up">+${Number(t.sol||0).toFixed(2)} demo SOL</span><span class="tm mut">${ago(t.ts)}</span></button>`;
@@ -135,4 +146,5 @@ document.addEventListener("me", start);
 document.addEventListener("solprice", render);
 document.addEventListener("curchange", render);
 document.addEventListener("riskexit", () => { historyInitialized = false; load(); });
+document.addEventListener("demo-tip-sent", () => { historyInitialized = false; load(); });
 if (window.ME_LOADED) start();

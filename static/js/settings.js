@@ -1,6 +1,5 @@
 const $ = id => document.getElementById(id);
-const PRESETS = [10, 25, 50, 100, 250, 500, 1000];
-let S = null, pick = null, built = false, claimSaving = false;     // pick: a number of USD, or null = the default 1 SOL
+let S = null, claimSaving = false;
 
 function renderClaimState() {
   const state = $("autoClaimState"), enabled = !!(S && S.auto_claim);
@@ -12,19 +11,6 @@ function renderClaimState() {
     : "OFF · Prizes will stay here until you claim them.";
 }
 
-function currentUsd() {                          // what the user chose, in USD (or null for default)
-  const c = parseFloat($("stCustom").value);
-  return c > 0 ? c : pick;
-}
-
-function renderPreview() {
-  const usd = currentUsd(), sp = window.SOL_PRICE;
-  if (usd == null) { $("stPrev").textContent = "You'll start with " + (S ? S.default_sol : 1) + " SOL" + (sp ? " (≈ $" + ((S ? S.default_sol : 1) * sp).toFixed(2) + ")" : "") + "."; return; }
-  $("stPrev").textContent = sp
-    ? "You'll start with ≈ " + (usd / sp).toFixed(4) + " SOL ($" + usd.toLocaleString("en-US") + ") at today's price of $" + sp.toFixed(2) + " per SOL."
-    : "Waiting for the SOL price…";
-}
-
 function render() {
   if (!S) return;
   $("stUser").innerHTML = dotHTML(true) + esc(S.username) + " · joined " +
@@ -34,14 +20,7 @@ function render() {
   renderClaimState();
   $("stClaim").hidden = !(S.unclaimed_sol > 0);
   $("stClaimTxt").textContent = "+" + S.unclaimed_sol + " SOL (" + S.unclaimed_n + (S.unclaimed_n === 1 ? " reward)" : " rewards)");
-  $("stNow").textContent = "Started with " + S.start_sol.toFixed(4) + " SOL" +
-    (window.SOL_PRICE ? " (≈ " + money(S.start_sol * window.SOL_PRICE) + ") · now holding " + solMoney(S.sol) + " in cash" : "");
-  $("stRange").textContent = "$" + S.min_usd + " to $" + S.max_usd.toLocaleString("en-US");
-  if (!built) {
-    built = true;
-    $("stChips").innerHTML = '<button data-v="default" class="on">Default (1 SOL)</button>' +
-      PRESETS.map(v => `<button data-v="${v}">$${v.toLocaleString("en-US")}</button>`).join("");
-  }
+  $("stNow").textContent = "Current cash balance: " + Number(S.sol).toFixed(4) + " demo SOL · An account reset restores exactly 1 demo SOL.";
   const remaining = Number(S.resets_remaining ?? 2);
   const used = Number(S.resets_used ?? (2 - remaining));
   if (remaining > 0) {
@@ -54,7 +33,6 @@ function render() {
     $("stWait").textContent = "You've used both resets. One becomes available in about " + waitText + ".";
     $("rstBtn").disabled = true;
   }
-  renderPreview();
 }
 
 async function load() {
@@ -82,19 +60,6 @@ async function syncClaimPreference(fallback) {
   $("autoClaim").checked = fallback;
   renderClaimState();
 }
-
-$("stChips").addEventListener("click", e => {
-  const b = e.target.closest("button[data-v]");
-  if (!b) return;
-  pick = b.dataset.v === "default" ? null : parseFloat(b.dataset.v);
-  $("stCustom").value = "";
-  document.querySelectorAll("#stChips button").forEach(x => x.classList.toggle("on", x === b));
-  renderPreview();
-});
-$("stCustom").addEventListener("input", () => {
-  if ($("stCustom").value) document.querySelectorAll("#stChips button").forEach(x => x.classList.remove("on"));
-  renderPreview();
-});
 
 $("autoClaim").addEventListener("change", async () => {
   if (!S || claimSaving) return;
@@ -139,25 +104,22 @@ $("claimBtn").addEventListener("click", async () => {
   load();
 });
 
-// ---- reset with a typed confirmation ----
+// ---- reset account activity with a typed confirmation ----
 $("rstBtn").addEventListener("click", () => {
-  const usd = currentUsd();
-  if (usd != null && (usd < S.min_usd || usd > S.max_usd)) { toast("Pick between $" + S.min_usd + " and $" + S.max_usd); return; }
-  $("rstText").textContent = "This deletes your positions, trades and win rate and gives you a fresh start with " +
-    (usd == null ? S.default_sol + " SOL" : "$" + usd.toLocaleString("en-US") + " worth of SOL") +
-    ". You have " + S.resets_remaining + " of 2 resets left in this rolling 7-day period. It can't be undone.";
+  $("rstText").textContent = "This permanently clears your open positions, recorded trades, sent and received tips, and reward history. Your cash balance will return to exactly 1 demo SOL. Your profile, earned themes, task badges and achievements remain. You have " + S.resets_remaining + " of 2 resets left in this 7-day period. This cannot be undone.";
   $("rstType").value = ""; $("rstGo").disabled = true; $("rstErr").textContent = "";
   $("rstModal").hidden = false;
 });
 $("rstType").addEventListener("input", () => { $("rstGo").disabled = $("rstType").value.trim().toUpperCase() !== "RESET"; });
 $("rstClose").addEventListener("click", () => { $("rstModal").hidden = true; });
 $("rstGo").addEventListener("click", async () => {
-  const usd = currentUsd();
-  const res = await api("/api/account/reset", { usd });
-  if (!res.ok) { $("rstErr").textContent = res.data.error || "Couldn't reset"; return; }
+  const btn = $("rstGo"); btn.disabled = true; btn.textContent = "Resetting…";
+  const res = await api("/api/account/reset", {});
+  btn.textContent = "Yes, reset to 1 demo SOL";
+  if (!res.ok) { $("rstErr").textContent = res.data.error || "Couldn't reset"; btn.disabled = false; return; }
   $("rstModal").hidden = true;
-  window.ME.sol = res.data.balance_sol; paintBal();
-  toast("Fresh start! You have " + res.data.balance_sol.toFixed(4) + " SOL · " + res.data.resets_remaining + " reset(s) left");
+  window.ME.sol = Number(res.data.balance_sol); paintBal();
+  toast("Account activity cleared · balance restored to 1 demo SOL");
   confetti(window.innerWidth / 2, window.innerHeight / 3, 70);
   load();
 });

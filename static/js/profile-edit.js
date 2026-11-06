@@ -10,7 +10,8 @@ const THEME_META=[
   {id:'theme_cyber',name:'Cyberwave',rank:'BONUS · RED CANDLE',unlock:'Earn Red Candle Survivor',accent:'#a78bfa'},
   {id:'theme_mint',name:'Mint Circuit',rank:'BONUS · EXPLORER',unlock:'Earn Market Scout',accent:'#64e8b4'},
   {id:'theme_violet',name:'Ultraviolet',rank:'BONUS · COMMUNITY',unlock:'Earn Community Regular',accent:'#d18cff'},
-  {id:'theme_kryptoing',name:'Kryptoing Prestige',rank:'EXCLUSIVE · COMMUNITY QUEST',unlock:'Complete all 3 About page community tasks · About → Support the builder',accent:'#f4c76b'}
+  {id:'theme_kryptoing',name:'Kryptoing Prestige',rank:'EXCLUSIVE · COMMUNITY QUEST',unlock:'Complete all 3 Support the builder tasks · About → Support the builder',accent:'#f4c76b',href:'/about#community-tasks'},
+  {id:'theme_atlas',name:'Atlas Blue',rank:'PREMIUM · ATLAS PARTNER QUEST',unlock:'Join Atlas Discord · About → Ads & partner quests',accent:'#2878ff',href:'/about#ads-task'}
 ];
 const onboarding=$e('profileEditor')?.dataset.onboarding==='1';
 let selectedTheme='theme_slate';
@@ -23,7 +24,7 @@ function paintThemes(available){
   select.innerHTML=allowed.map(t=>`<option value="${t.id}">${t.name}</option>`).join('');
   if(!unlocked.has(selectedTheme))selectedTheme='theme_slate';
   select.value=selectedTheme;
-  grid.innerHTML=THEME_META.map(t=>{const open=unlocked.has(t.id),active=t.id===selectedTheme;return `<button class="profile-theme-option${active?' selected':''}${open?'':' locked'}" type="button" data-theme="${t.id}" data-unlocked="${open?1:0}" aria-pressed="${active}" ${open?'':'disabled'} style="--theme-swatch:${t.accent}"><span class="theme-option-art ${t.id}"><i></i><i></i><i></i></span><span class="theme-option-copy"><small>${t.rank}</small><b>${t.name}</b><span>${open?'Unlocked · '+t.unlock.split('·')[0].trim():t.unlock}</span></span><span class="theme-option-state">${open?(active?'✓':'＋'):'🔒'}</span></button>`;}).join('');
+  grid.innerHTML=THEME_META.map(t=>{const open=unlocked.has(t.id),active=t.id===selectedTheme;return `<button class="profile-theme-option${active?' selected':''}${open?'':' locked'}" type="button" data-theme="${t.id}" data-href="${t.href||'/about#community-tasks'}" data-unlocked="${open?1:0}" aria-pressed="${active}" aria-label="${open?'Select':'View unlock task for'} ${t.name}" style="--theme-swatch:${t.accent}"><span class="theme-option-art ${t.id}"><i></i><i></i><i></i></span><span class="theme-option-copy"><small>${t.rank}</small><b>${t.name}</b><span>${open?'Unlocked · '+t.unlock.split('·')[0].trim():'Locked · Click to see how to unlock'}</span></span><span class="theme-option-state">${open?(active?'✓':'＋'):'🔒'}</span></button>`;}).join('');
 }
 async function loadProfile(){
   if(!window.ME){$e('profileSaveState').textContent='Log in to edit your profile.';$e('saveProfile').disabled=true;return;}
@@ -39,7 +40,7 @@ async function fileToAvatar(file){
   img.onerror=()=>{URL.revokeObjectURL(url);toast('Could not open that image');};img.src=url;
 }
 $e('avatarFile').addEventListener('change',e=>fileToAvatar(e.target.files[0]));
-$e('profileThemeGrid').addEventListener('click',e=>{const b=e.target.closest('.profile-theme-option[data-unlocked="1"]');if(!b)return;selectedTheme=b.dataset.theme;$e('profileTheme').value=selectedTheme;$e('profileThemeGrid').querySelectorAll('.profile-theme-option').forEach(x=>{const active=x===b;x.classList.toggle('selected',active);x.setAttribute('aria-pressed',String(active));x.querySelector('.theme-option-state').textContent=active?'✓':x.dataset.unlocked==='1'?'＋':'🔒';});});
+$e('profileThemeGrid').addEventListener('click',e=>{const b=e.target.closest('.profile-theme-option[data-theme]');if(!b)return;if(b.dataset.unlocked!=='1'){location.href=b.dataset.href||'/about#community-tasks';return;}selectedTheme=b.dataset.theme;$e('profileTheme').value=selectedTheme;$e('profileThemeGrid').querySelectorAll('.profile-theme-option').forEach(x=>{const active=x===b;x.classList.toggle('selected',active);x.setAttribute('aria-pressed',String(active));x.querySelector('.theme-option-state').textContent=active?'✓':x.dataset.unlocked==='1'?'＋':'🔒';});});
 $e('removeAvatar').addEventListener('click',()=>{avatarData='';paintAvatar($e('displayName').value||window.ME?.username);});
 $e('displayName').addEventListener('input',()=>paintAvatar($e('displayName').value||window.ME?.username));
 $e('profileBio').addEventListener('input',updateCount);

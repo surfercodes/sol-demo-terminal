@@ -74,21 +74,51 @@
   </div>
   <div class="prog"><div id="progFill"></div></div>
   <div class="prog-txt" id="progTxt">Log in to earn your community badges</div><div class="task-badges" id="taskBadges"></div>
-  <p class="task-note">Follow and Telegram badges are self-confirmed after completing each task. The share badge is awarded after the share or copy-link action succeeds. Kryptoing Prestige is granted automatically once all 3 task badges are recorded.</p>
+  <p class="task-note">Follow and Telegram badges are self-confirmed after completing each task. The share badge is awarded after the share or copy-link action succeeds. Kryptoing Prestige is granted once all 3 Support the builder tasks are recorded.</p>
+</section>
+
+<section class="sec ads-quest-sec" id="ads-task">
+  <div class="ads-quest-head">
+    <div><span class="ads-quest-eyebrow">PARTNER DROP · ATLAS MARKET LAB</span><h2 class="ab-h">Ads &amp; partner quests</h2>
+      <p class="ab-sub left">Join our partner community and unlock the Atlas Blue premium profile theme.</p></div>
+    <span class="ads-quest-mark" aria-hidden="true">A</span>
+  </div>
+  <div class="ads-quest-card step" data-step="atlas_discord">
+    <div class="ads-quest-art" aria-hidden="true"><span>✦</span><i></i><i></i><i></i></div>
+    <div class="ads-quest-copy"><small>ATLAS MARKET LAB · DISCORD</small><b>Join Atlas Discord</b><span>Connect with the Atlas community. Confirm your join here to claim the solid-blue Atlas Blue theme.</span></div>
+    <a class="ads-discord-link" href="https://discord.gg/tUsRAhk6b" target="_blank" rel="noopener noreferrer">Join Discord ↗</a>
+    <button class="task-confirm ads-task-confirm" data-task="atlas_discord" type="button">I joined</button>
+    <span class="ads-task-check" aria-hidden="true">✓</span>
+  </div>
+  <div class="ads-quest-foot"><span id="adsTaskStatus">Log in to unlock this partner quest.</span><span class="ads-theme-pill">🔒 ATLAS BLUE THEME</span></div>
+  <p class="task-note">This is a self-confirmed community task. Atlas Blue is a cosmetic profile theme and has no cash value. It is automatically unlocked for Kryptoing and AtlasMarketLabs.</p>
 </section>
 
 <section class="sec">
   <h2 class="ab-h">Questions</h2>
   <details class="faq"><summary>Is this real money?</summary><p>No. Everything is paper trading with demo SOL, so you can practice without risking a cent. Prices and charts are real, but you can't withdraw anything.</p></details>
+  <details class="faq"><summary>Can I tip another trader?</summary><p>Yes. You can send demo SOL from your available cash balance to another account using its profile or the username search. Tips are simulated, appear in portfolio history for both accounts and never move real SOL.</p></details>
+  <details class="faq"><summary>What happens when I reset my account?</summary><p>Your own positions, portfolio transaction history and reward history are cleared, and your cash balance returns to exactly 1 demo SOL. Your profile, earned themes, community tasks and achievements stay. A reset does not reverse a demo tip already credited to another account.</p></details>
   <details class="faq"><summary>Does demo SOL match the real SOL price?</summary><p>Yes. Your balance is held in SOL and shown in USD at the live SOL price, and you can switch between the two at the top of the page.</p></details>
   <details class="faq"><summary>How do I get on the leaderboard?</summary><p>Everyone can. The daily board ranks traders by the profit they lock in by selling coins that day, and the all-time board ranks total value.</p></details>
   <details class="faq"><summary>When are rewards paid?</summary><p>At every UTC midnight. The top 5 eligible traders receive position-based demo SOL prizes (1st: 0.80, 2nd: 0.50, 3rd: 0.35, 4th: 0.20, 5th: 0.15), with at least 0.01 SOL realised profit.</p></details>
   <details class="faq"><summary>Where does the market data come from?</summary><p>Live prices, liquidity and volume come from DexScreener, and the price history used for all-time highs comes from GeckoTerminal.</p></details>
 </section>
 
+<div class="modal theme-award-modal" id="themeAwardModal" role="dialog" aria-modal="true" aria-labelledby="themeAwardTitle" hidden>
+  <section class="theme-award-card" id="themeAwardCard">
+    <button class="x" id="themeAwardClose" type="button" aria-label="Close">×</button>
+    <div class="theme-award-icon" aria-hidden="true">✦</div>
+    <span class="profile-eyebrow">QUEST COMPLETE</span>
+    <h2 id="themeAwardTitle">Congrats!</h2>
+    <p id="themeAwardText">Thank you for supporting the community. You just acquired a premium profile theme!</p>
+    <a class="cta2 main" href="/profile/edit">Choose your new theme</a>
+  </section>
+</div>
+
 <footer class="ab-foot">
   Built by <b>Kryptoing</b> · Powered by <b>Atlas Market Lab</b><br>
   <small>Demo only. Nothing here is financial advice.</small>
 </footer>
 {% endblock %}
-{% block scripts %}<script src="{{ url_for('static', filename='js/about.js', v=27) }}"></script>{% endblock %}
+{% block scripts %}<script src="{{ url_for('static', filename='js/about.js', v=29) }}"></script>{% endblock %}

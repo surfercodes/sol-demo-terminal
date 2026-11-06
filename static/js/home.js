@@ -1,4 +1,23 @@
 const $ = id => document.getElementById(id);
+const rareGift = $("rareAtlasGift");
+if (rareGift) {
+  // A small animated partner drop. It remains available as a tap target after landing.
+  let giftTimer = null;
+  const dropGift = () => {
+    if (document.visibilityState === "hidden") { giftTimer = setTimeout(dropGift, 12000); return; }
+    rareGift.classList.remove("gift-dropping");
+    void rareGift.offsetWidth;
+    rareGift.classList.add("gift-dropping");
+    giftTimer = setTimeout(dropGift, 36000);
+  };
+  setTimeout(dropGift, 1800);
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "visible" && !rareGift.classList.contains("gift-dropping")) {
+      clearTimeout(giftTimer); giftTimer = setTimeout(dropGift, 900);
+    }
+  });
+}
+
 let P = null, resetAt = 0;
 
 function paint() {

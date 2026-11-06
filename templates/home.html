@@ -1,5 +1,10 @@
 {% extends "base.html" %}
 {% block content %}
+<a class="rare-parachute-gift" id="rareAtlasGift" href="/about#ads-task" aria-label="Open the Atlas partner quest and unlock the Atlas Blue profile theme">
+  <span class="gift-parachute" aria-hidden="true"><i></i><i></i><i></i><b>✦</b></span>
+  <span class="gift-crate" aria-hidden="true">🎁</span>
+  <span class="gift-caption"><b>RARE DROP</b><small>Claim Atlas Blue</small></span>
+</a>
 <!-- new visitors / logged out -->
 <section class="hero" id="homeGuest" {% if session.get('uid') %}hidden{% endif %}>
   <div class="glow g1"></div><div class="glow g2"></div>
@@ -70,4 +75,4 @@
   <button class="cta2 main" id="endStart">Create a free account</button>
 </section>
 {% endblock %}
-{% block scripts %}<script src="{{ url_for('static', filename='js/home.js', v=20) }}"></script>{% endblock %}
+{% block scripts %}<script src="{{ url_for('static', filename='js/home.js', v=22) }}"></script>{% endblock %}

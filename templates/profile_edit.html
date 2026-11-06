@@ -8,7 +8,7 @@
     <form id="profileForm">
       <label class="profile-field">Display name<input id="displayName" maxlength="32" placeholder="How should people see you?"></label>
       <label class="profile-field">Bio<textarea id="profileBio" maxlength="180" rows="3" placeholder="A little about you…"></textarea><small><span id="bioCount">0</span>/180</small></label>
-      <div class="profile-field profile-theme-field"><b>Profile themes</b><small>Collectible profile styles. Complete all 3 tasks on the About page to unlock the exclusive Kryptoing Prestige theme.</small>
+      <div class="profile-field profile-theme-field"><b>Profile themes</b><small>Collectible profile styles. Choose any unlocked theme, or click a locked theme to jump straight to its unlock task on About.</small>
         <div class="profile-theme-grid" id="profileThemeGrid" aria-label="Choose a profile theme"></div>
         <select id="profileTheme" class="visually-hidden" aria-hidden="true" tabindex="-1"><option value="theme_slate">Slate</option></select>
       </div>
@@ -31,4 +31,4 @@
 </div>
 {% endif %}
 {% endblock %}
-{% block scripts %}<script src="{{ url_for('static', filename='js/profile-edit.js', v=23) }}"></script>{% endblock %}
+{% block scripts %}<script src="{{ url_for('static', filename='js/profile-edit.js', v=24) }}"></script>{% endblock %}

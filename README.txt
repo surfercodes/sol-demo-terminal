@@ -218,3 +218,18 @@ STAGE 23 — DATABASE POOL, REWARD WORKER & UNLOCK DELIVERY HOTFIX
 - Kryptoing Prestige is granted idempotently after all three About-page tasks have been recorded. Accounts that had already recorded all three tasks but missed the theme grant receive it automatically when they next load About or Profile Edit.
 - About page now states the three-task requirement explicitly and displays the Prestige unlock notice.
 - Procfile explicitly uses Gunicorn's gthread worker with one worker and eight threads. A custom Render Start Command overrides Procfile, so use the matching command in the dashboard if one is set.
+
+
+STAGE 24 — ATLAS PARTNER QUEST, THEME AWARDS & DEMO TIPPING
+- Added the Atlas partner quest immediately after Support the builder on About. The task links to the supplied Atlas Discord invite and is user-confirmed; the application does not claim to verify Discord membership through Discord's API.
+- Added the Atlas Blue premium profile theme. It is unlocked by recording the Atlas Discord task and is automatically granted to the existing owner usernames Kryptoing and AtlasMarketLabs. Kryptoing Prestige remains a separate theme that requires all three Support the builder tasks.
+- Clicking a locked Prestige or Atlas Blue theme in Edit Profile takes the user to that theme's corresponding About-page task section. Successful completion of the final required task shows a congratulatory theme-acquired modal with a direct link to Edit Profile.
+- Added a second one-time achievement-popup retry migration, so accounts that already ran the Stage 23 retry migration also receive any still-unseen historical achievement popups again after this update.
+- Added a periodic, responsive parachute gift drop on the home page. Selecting it opens the Atlas partner quest. Reduced-motion preferences are respected.
+- Added simulated demo-SOL tipping from username search results and public profile pages. A tip atomically debits the sender's available cash and credits the recipient, writes paired sent/received portfolio-history rows, rejects self-tips and insufficient balances, and uses an idempotency key to prevent duplicate debits on request retries. This never connects a wallet or transfers real SOL.
+- Custom balance resets are disabled. An account reset clears that account's positions, recorded portfolio transactions (including its own tip history) and reward history, then restores exactly 1 demo SOL. It preserves account identity, profile, earned themes, community tasks and achievement unlocks. A reset does not reverse demo SOL already credited to another account. The existing two-resets-per-rolling-seven-day limit remains.
+- Added responsive styles for Atlas Blue, partner quest cards, award modals, tip dialogs, search tip buttons, portfolio tip rows and the parachute drop. Updated static asset and service-worker cache versions.
+
+STAGE 24 TEST NOTES / LIMITATIONS
+- Python syntax compilation, JavaScript syntax checks and Jinja template parsing passed in the build environment.
+- Full Flask test-client and live Render/PostgreSQL integration tests could not be run in this environment because Flask and psycopg2 are not installed here and package installation is unavailable. Deploy to a staging service or verify against Render after pushing; do not reset or replace the production database.

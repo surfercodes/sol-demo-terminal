@@ -23,16 +23,11 @@
   </section>
 
   <section class="st-card">
-    <h3>🔄 Start over</h3>
-    <p class="st-p">Pick how much you want to start with (in USDC). It turns into SOL at today's price, and your account restarts: positions, trades and stats are wiped. You can reset <b>twice in any rolling 7-day period</b>. Rankings use <b>return %</b>, so every starting amount has a fair shot.</p>
+    <h3>🔄 Reset account activity</h3>
+    <p class="st-p">Custom balance resets are disabled. Resetting your account clears your open positions, recorded trades, tips and reward history, then restores the standard <b>1 demo SOL</b> starting balance. Your username, profile, earned themes, task badges and achievements stay with your account. You can reset <b>twice in any rolling 7-day period</b>.</p>
     <div class="st-now" id="stNow"></div>
-    <div class="fchips" id="stChips"></div>
-    <div class="st-custom">
-      <span>$</span><input id="stCustom" type="number" inputmode="decimal" min="5" step="any" placeholder="Custom amount">
-      <small id="stRange"></small>
-    </div>
-    <div class="st-prev" id="stPrev"></div>
-    <button class="cta2 danger" id="rstBtn">Reset my account</button>
+    <div class="st-reset-fixed">RESET BALANCE · 1.0000 DEMO SOL</div>
+    <button class="cta2 danger" id="rstBtn">Reset account activity</button>
     <div class="st-note" id="stWait"></div>
   </section>
 
@@ -45,12 +40,12 @@
 <div class="modal" id="rstModal" hidden>
   <div class="mbox">
     <button class="x" id="rstClose" aria-label="Close">×</button>
-    <h3>Start over?</h3>
+    <h3>Reset account activity?</h3>
     <p class="st-p" id="rstText"></p>
     <input id="rstType" placeholder="Type RESET to confirm" autocomplete="off" spellcheck="false">
     <div class="err" id="rstErr"></div>
-    <button class="cta2 danger wide" id="rstGo" disabled>Yes, wipe and restart</button>
+    <button class="cta2 danger wide" id="rstGo" disabled>Yes, reset to 1 demo SOL</button>
   </div>
 </div>
 {% endblock %}
-{% block scripts %}<script src="{{ url_for('static', filename='js/settings.js', v=20) }}"></script>{% endblock %}
+{% block scripts %}<script src="{{ url_for('static', filename='js/settings.js', v=22) }}"></script>{% endblock %}

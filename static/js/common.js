@@ -159,6 +159,62 @@ async function api(url, body) {
   }
 }
 
+// ---- simulated demo-SOL tipping ----
+let activeTipRecipient = "", tipRequestId = "", tipSaving = false;
+function makeTipRequestId() {
+  if (window.crypto && typeof window.crypto.randomUUID === "function") return window.crypto.randomUUID().replace(/-/g, "");
+  return "tip" + Date.now().toString(36) + Math.random().toString(36).slice(2, 18);
+}
+window.openTipModal = function(username) {
+  if (!window.ME) { openAuth("login"); return; }
+  const name = String(username || "").trim();
+  if (!/^[A-Za-z0-9_]{3,16}$/.test(name)) { toast("That username is not valid"); return; }
+  if (window.ME.username.toLowerCase() === name.toLowerCase()) { toast("You can't tip your own account"); return; }
+  activeTipRecipient = name; tipRequestId = makeTipRequestId();
+  document.getElementById("tipRecipientLabel").textContent = "@" + name;
+  document.getElementById("tipAmount").value = "";
+  document.getElementById("tipError").textContent = "";
+  document.getElementById("tipBalanceNote").textContent = "Available cash: " + Number(window.ME.sol || 0).toFixed(4) + " demo SOL";
+  document.getElementById("tipSend").disabled = false;
+  document.getElementById("tipSend").classList.remove("is-sending");
+  document.getElementById("tipSend").textContent = "✦ Send demo SOL";
+  document.getElementById("tipModal").hidden = false;
+  setTimeout(() => document.getElementById("tipAmount").focus(), 80);
+};
+(function bindTipModal() {
+  const modal = document.getElementById("tipModal");
+  if (!modal) return;
+  const close = () => { if (tipSaving) return; modal.hidden = true; };
+  document.getElementById("tipClose").addEventListener("click", close);
+  modal.addEventListener("click", e => { if (e.target === modal) close(); });
+  document.addEventListener("keydown", e => { if (e.key === "Escape" && !modal.hidden) close(); });
+  document.getElementById("tipForm").addEventListener("submit", async e => {
+    e.preventDefault();
+    if (tipSaving || !window.ME || !activeTipRecipient) return;
+    const amount = Number(document.getElementById("tipAmount").value);
+    const error = document.getElementById("tipError"), button = document.getElementById("tipSend");
+    error.textContent = "";
+    if (!Number.isFinite(amount) || amount < 0.001 || amount > 100000) { error.textContent = "Enter at least 0.001 demo SOL."; return; }
+    tipSaving = true; button.disabled = true; button.classList.add("is-sending"); button.textContent = "Sending…";
+    const result = await api("/api/tip", { recipient: activeTipRecipient, amount_sol: amount, request_id: tipRequestId });
+    if (!result.ok) {
+      error.textContent = result.data.error || "Tip could not be sent. Please retry.";
+      tipSaving = false; button.disabled = false; button.classList.remove("is-sending"); button.textContent = "✦ Send demo SOL";
+      if (result.data.balance_sol != null && window.ME) { window.ME.sol = Number(result.data.balance_sol); paintBal(); }
+      return;
+    }
+    window.ME.sol = Number(result.data.balance_sol); paintBal();
+    const sentAmount = Number(result.data.amount_sol || amount);
+    const sentText = sentAmount.toFixed(6).replace(/0+$/, "").replace(/\.$/, "");
+    modal.hidden = true; tipSaving = false; tipRequestId = "";
+    button.classList.remove("is-sending");
+    toast(`${sentText} demo SOL sent to @${result.data.recipient || activeTipRecipient}`);
+    confetti(window.innerWidth / 2, window.innerHeight / 2, 44);
+    document.dispatchEvent(new CustomEvent("demo-tip-sent", { detail: result.data }));
+    button.disabled = false; button.textContent = "✦ Send demo SOL";
+  });
+})();
+
 // ---- live SOL price in the header (every 5 seconds) ----
 async function updateSol() {
   try {
@@ -666,7 +722,7 @@ function bindSearch(form, input, sug, onDone) {
       finally { if(searchController===controller) form.classList.remove("search-loading"); }
       if (input.value.trim() !== q) return;
       html = users.length
-        ? users.map(u => `<a class="gs-item" href="/profile/${encodeURIComponent(u.username)}" data-user="${esc(u.username)}">${profileAvatarHTML(u.avatar,u.display_name||u.username,"gs-avatar")}<div><b>${dotHTML(u.online)}${esc(u.display_name||u.username)}</b><small>@${esc(u.username)} · ${u.online ? "Online now" : "Offline"}</small></div><span class="gs-arrow">↗</span></a>`).join("")
+        ? users.map(u => `<div class="gs-item gs-user-result" data-user="${esc(u.username)}"><a class="gs-user-main" href="/profile/${encodeURIComponent(u.username)}">${profileAvatarHTML(u.avatar,u.display_name||u.username,"gs-avatar")}<span class="gs-user-copy"><b>${dotHTML(u.online)}${esc(u.display_name||u.username)}</b><small>@${esc(u.username)} · ${u.online ? "Online now" : "Offline"}</small></span><span class="gs-arrow">↗</span></a>${window.ME && window.ME.username.toLowerCase()!==String(u.username).toLowerCase()?`<button class="gs-tip-btn" type="button" data-tip-user="${esc(u.username)}" aria-label="Tip ${esc(u.username)}">✦ Tip</button>`:""}</div>`).join("")
         : `<div class="gs-item none"><span class="gs-ic">⌁</span><div><b>No trader found</b><small>Paste a contract address to find a coin</small></div></div>`;
     } else {
       html = `<div class="gs-item none"><span class="gs-ic">⌁</span><div><b>Try a contract address or a username</b></div></div>`;
@@ -693,7 +749,18 @@ function bindSearch(form, input, sug, onDone) {
     if (input.value.trim()) suggest();
   });
   input.addEventListener("keydown", e => { if (e.key === "Escape") hide(); });
-  sug.addEventListener("click", e => go(e.target.closest(".gs-item")));
+  sug.addEventListener("click", e => {
+    const tipButton = e.target.closest(".gs-tip-btn[data-tip-user]");
+    if (tipButton) {
+      e.preventDefault(); e.stopPropagation();
+      const name = tipButton.dataset.tipUser;
+      input.value = ""; hide(); if (onDone) onDone();
+      if (window.openTipModal) window.openTipModal(name);
+      return;
+    }
+    const item = e.target.closest(".gs-item");
+    if (item) { e.preventDefault(); go(item); }
+  });
   form.addEventListener("submit", async e => {
     e.preventDefault();
     if (!input.value.trim()) return;
