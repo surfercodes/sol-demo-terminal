@@ -1178,10 +1178,11 @@ def settle_rewards(now=None):
                     if old["claimed"]:
                         record_reward_receipt(con, old["user_id"], old["amount"], reward_day, d + 86400)
                 winner_count = len(old_rows)
-            elif not settled or not int(settled["winner_count"] or 0):
-                # Recheck an empty saved settlement once per process/day. This
-                # repairs a prior empty settlement if a deploy raced its ledger
-                # write or the previous version skipped the payout.
+            else:
+                # No reward rows means there is nothing to pay or display yet.
+                # Rebuild from recorded sells even if an older settlement marker
+                # says winners existed; an empty legacy marker must not
+                # permanently hide yesterday's valid winners.
                 winners = con.execute(
                     """SELECT t.user_id, SUM(t.pnl_sol) AS p, SUM(t.pnl_sol) / u.start_sol AS roi, u.auto_claim AS ac
                        FROM trades t JOIN users u ON u.id = t.user_id
@@ -1193,17 +1194,18 @@ def settle_rewards(now=None):
                     prize = REWARD_BY_PLACE.get(place, 0.0)
                     if prize <= 0:
                         continue
-                    claimed = 1 if w["ac"] else 0
+                    receipt_ref = "daily-reward:" + reward_day
+                    already_credited = con.execute(
+                        "SELECT id FROM trades WHERE user_id=? AND ca=? AND side='reward' LIMIT 1",
+                        (w["user_id"], receipt_ref)).fetchone() is not None
+                    claimed = 1 if already_credited or w["ac"] else 0
                     con.execute("INSERT INTO rewards(day,user_id,place,sol,profit_sol,claimed,seen) "
                                 "VALUES(?,?,?,?,?,?,0)",
                                 (reward_day, w["user_id"], place, prize, w["p"], claimed))
-                    if claimed:
+                    if claimed and not already_credited:
                         con.execute("UPDATE users SET sol=sol+? WHERE id=?", (prize, w["user_id"]))
                         record_reward_receipt(con, w["user_id"], prize, reward_day, d + 86400)
                 winner_count = len(winners)
-            else:
-                winner_count = int(settled["winner_count"] or 0)
-
             con.execute("""INSERT INTO reward_settlements(day,settled_at,winner_count) VALUES(?,?,?)
                            ON CONFLICT(day) DO UPDATE SET settled_at=excluded.settled_at,
                            winner_count=excluded.winner_count""",
@@ -1220,6 +1222,7 @@ def settle_rewards(now=None):
             con.execute("ROLLBACK")
         except Exception:
             pass
+        app.logger.exception("Daily reward settlement failed")
     finally:
         con.close()
 
