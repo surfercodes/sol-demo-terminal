@@ -4,8 +4,8 @@ const $p = id => document.getElementById(id);
 const solVal = n => window.SOL_PRICE ? (Number(n || 0).toFixed(4) + ' SOL') : (Number(n || 0).toFixed(4) + ' SOL');
 const signed = n => (Number(n || 0) >= 0 ? '+' : '') + Number(n || 0).toFixed(3) + ' SOL';
 function avatarHTML(url, name) { return url ? `<img src="${esc(url)}" alt="${esc(name)}">` : `<span>${esc((name || '?').slice(0,1).toUpperCase())}</span>`; }
-const themeRanks={theme_slate:'RANK I · STARTER',theme_ocean:'RANK II · RISING',theme_ember:'RANK III · PRO',theme_gold:'RANK IV · ELITE',theme_legend:'RANK V · LEGEND'};
-const badgeGlyphs={new_arrival:'✦',regular:'◈',veteran:'✧',og:'♛',legend:'♛',streak_3:'↗',streak_7:'⌁',streak_14:'✧',streak_30:'♨',streak_100:'♛',first_trade:'⇄',trades_10:'↗',trades_100:'✳',first_profit:'↗',profits_10:'✦',time_1h:'◷',time_5h:'◷',time_25h:'◷',time_50h:'◷'};
+const themeRanks={theme_slate:'RANK I · STARTER',theme_ocean:'RANK II · RISING',theme_ember:'RANK III · PRO',theme_gold:'RANK IV · ELITE',theme_legend:'RANK V · LEGEND',theme_sunset:'BONUS · AFTERGLOW',theme_cyber:'BONUS · CYBERWAVE',theme_mint:'BONUS · MINT CIRCUIT',theme_violet:'BONUS · ULTRAVIOLET'};
+const badgeGlyphs={new_arrival:'✦',regular:'◈',veteran:'✧',og:'♛',legend:'♛',streak_3:'↗',streak_7:'⌁',streak_14:'✧',streak_30:'♨',streak_100:'♛',first_trade:'⇄',trades_10:'↗',trades_100:'✳',first_profit:'↗',profits_10:'✦',time_1h:'◷',time_5h:'◷',time_25h:'◷',time_50h:'◷',exit_liquidity_champ:'☠',red_candle_survivor:'🕯',market_scout:'⌕',community_regular:'✺'};
 function badgeTier(id){return /legend|og|_100|_50h|_30|_25h|profits_10/.test(id||'')?'legend':/veteran|trades_10|streak_14|time_5h|first_profit/.test(id||'')?'pro':'starter';}
 function badgeType(id){return (id||'').startsWith('streak_')?'STREAK':(id||'').includes('trade')||(id||'').includes('profit')?'TRADING':(id||'').startsWith('time_')?'PRESENCE':'MILESTONE';}
 function streakTier(days){return days>=100?'legend':days>=30?'month':days>=14?'fortnight':days>=7?'week':days>=3?'steady':days>=1?'starting':'zero';}
@@ -23,15 +23,19 @@ function renderCurve(points) {
 }
 function render(d) {
   document.title = `${d.display_name} (@${d.username}) · SOL Demo`;
-  $p('publicProfile').classList.remove('theme_slate','theme_ocean','theme_ember','theme_gold','theme_legend');
-  $p('publicProfile').classList.add(['theme_slate','theme_ocean','theme_ember','theme_gold','theme_legend'].includes(d.profile_theme)?d.profile_theme:'theme_slate');
+  $p('publicProfile').classList.remove('theme_slate','theme_ocean','theme_ember','theme_gold','theme_legend','theme_sunset','theme_cyber','theme_mint','theme_violet');
+  const themeIds=['theme_slate','theme_ocean','theme_ember','theme_gold','theme_legend','theme_sunset','theme_cyber','theme_mint','theme_violet'];
+  $p('publicProfile').classList.add(themeIds.includes(d.profile_theme)?d.profile_theme:'theme_slate');
   $p('prThemeRank').textContent=themeRanks[d.profile_theme]||themeRanks.theme_slate;
   $p('prAvatar').innerHTML = avatarHTML(d.avatar, d.display_name);
   $p('prAvatar').classList.toggle('is-online', !!d.online);
   $p('prName').textContent = d.display_name;
   $p('prHandle').textContent = '@' + d.username;
   $p('prBio').textContent = d.bio || 'No bio yet.';
-  $p('prOnline').textContent = d.online ? '● Online now' : '● Offline';
+  const seen = Number(d.last_seen || 0);
+  const ago = seen ? Math.max(0, Math.floor(Date.now()/1000-seen)) : null;
+  const lastSeenText = ago == null ? 'No recent activity' : ago < 60 ? 'Seen just now' : ago < 3600 ? `Seen ${Math.floor(ago/60)}m ago` : ago < 86400 ? `Seen ${Math.floor(ago/3600)}h ago` : `Seen ${Math.floor(ago/86400)}d ago`;
+  $p('prOnline').textContent = d.online ? '● Online now' : '● Offline · ' + lastSeenText;
   $p('prOnline').classList.toggle('is-online', !!d.online);
   const joined = new Date(d.joined*1000).toLocaleDateString(undefined,{month:'short',year:'numeric'});
   $p('prJoined').textContent = 'Joined ' + joined;
@@ -57,7 +61,7 @@ function render(d) {
   $p('prStreak').dataset.tier=streakTier(streak);
   $p('prStreak').setAttribute('aria-label',`${streak} ${streak===1?'day':'days'} of activity in a row`);
   $p('prStreakDays').textContent=streak;
-  $p('prAchievements').innerHTML=achievements.length?achievements.map(a=>`<article class="achievement-card" data-tier="${badgeTier(a.id)}"><span class="ach-medal" aria-hidden="true"><span class="ach-icon">${badgeGlyphs[a.id]||'✦'}</span></span><span class="ach-copy"><small class="ach-type">${badgeType(a.id)}</small><b>${esc(a.name)}</b><small>Earned ${new Date(a.unlocked_at*1000).toLocaleDateString(undefined,{month:'short',day:'numeric',year:'numeric'})}</small></span><span class="ach-check" aria-label="Unlocked">✓</span></article>`).join(''):'<div class="profile-chart-empty">Your first badge is waiting. Keep exploring, trading and showing up to start your collection.</div>';
+  $p('prAchievements').innerHTML=achievements.length?achievements.map(a=>`<button class="achievement-card" type="button" data-achievement="${esc(a.id)}" data-name="${esc(a.name)}" data-description="${esc(a.description||'A milestone in the demo terminal.')}" data-theme="${esc(a.theme||'')}" data-tier="${badgeTier(a.id)}"><span class="ach-medal" aria-hidden="true"><span class="ach-icon">${badgeGlyphs[a.id]||'✦'}</span></span><span class="ach-copy"><small class="ach-type">${badgeType(a.id)}</small><b>${esc(a.name)}</b><small>Earned ${new Date(a.unlocked_at*1000).toLocaleDateString(undefined,{month:'short',day:'numeric',year:'numeric'})} · Tap for details</small></span><span class="ach-check" aria-label="Unlocked">✓</span></button>`).join(''):'<div class="profile-chart-empty">Your first badge is waiting. Keep exploring, trading and showing up to start your collection.</div>';
   const badges=d.community_badges||[]; $p('prCommunityBadges').innerHTML=badges.map(b=>`<span class="community-badge">✦ ${esc(b.name)}</span>`).join('');
   const positions = d.positions || [];
   $p('prPosCount').textContent = positions.length + (positions.length===1?' position':' positions');
@@ -66,6 +70,10 @@ function render(d) {
   $p('prTrades').innerHTML = trades.length ? trades.map(t=>`<div class="profile-trade"><span class="profile-trade-icon">${esc((t.symbol||'?').slice(0,1))}</span><span class="profile-trade-name"><b>${esc(t.symbol||'TOKEN')}</b><small>${new Date(t.ts*1000).toLocaleString()}</small></span><span class="profile-trade-pnl ${Number(t.pnl_sol)>=0?'up':'dn'}"><b>${signed(t.pnl_sol)}</b><small>${Number(t.pnl_pct||0)>=0?'+':''}${Number(t.pnl_pct||0).toFixed(1)}%</small></span><a class="mini" href="/replay/${t.id}">Replay ↗</a></div>`).join('') : '<div class="profile-chart-empty">No closed trades to replay yet.</div>';
   if (window.ME && window.ME.username.toLowerCase()===d.username.toLowerCase()) $p('prEdit').hidden=false;
 }
+$p('prAchievements').addEventListener('click',e=>{
+  const card=e.target.closest('[data-achievement]'); if(!card)return;
+  window.showAchievementInfo({name:card.dataset.name,description:card.dataset.description,theme:card.dataset.theme,glyph:badgeGlyphs[card.dataset.achievement]||'✦'},false);
+});
 let profileLoading=false;
 async function load() {
   if(profileLoading)return;

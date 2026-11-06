@@ -51,6 +51,7 @@ async function loadTrend() {
       nextDelay = warming ? 2500 : 8000;
     }
     fixImgs($("homeTrend"));
+    refreshCardMarketCaps();
   } catch (e) {
     $("homeFeedState").hidden = false;
     $("homeFeedState").textContent = "Market feed is reconnecting · this page is still ready to use";
@@ -137,6 +138,7 @@ async function loadWatch() {
       ? list.map((t, i) => tokenCard(t, i, watchFirst)).join("")
       : pending ? '<div class="feed-status">Syncing saved tokens…</div>' : '<div class="empty">No live watchlist quotes are available.</div>';
     fixImgs($("homeWatch"));
+    refreshCardMarketCaps();
     if (list.length) watchFirst = false;
     clearTimeout(watchRetry);
     if (document.visibilityState === "visible") {

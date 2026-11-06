@@ -44,6 +44,7 @@ function render() {
   $("king").innerHTML = kingHTML(l[0]);
   $("grid").innerHTML = l.slice(1).map((t, i) => tokenCard(t, i, first)).join("");
   fixImgs($("king")); fixImgs($("grid"));
+  refreshCardMarketCaps();
 }
 
 async function loadTrending() {
