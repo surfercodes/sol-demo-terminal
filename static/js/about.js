@@ -34,7 +34,7 @@ let taskState = {};
 async function loadTasks(){
   const host=$("taskBadges");
   if(!window.ME){ $("progTxt").textContent="Log in to earn your community badges"; host.innerHTML=""; return; }
-  try{const r=await fetch("/api/achievements",{cache:"no-store"});if(!r.ok)throw new Error("login");const d=await r.json();window.notifyAchievementUnlocks&&window.notifyAchievementUnlocks(d.new_achievements);taskState={};(d.tasks||[]).forEach(t=>taskState[t.id]=t.completed);paintTasks();}
+  try{const r=await fetch("/api/achievements",{cache:"no-store"});if(!r.ok)throw new Error("login");const d=await r.json();window.notifyAchievementUnlocks&&window.notifyAchievementUnlocks(d.new_achievements);taskState={};(d.tasks||[]).forEach(t=>taskState[t.id]=t.completed);paintTasks();if(d.theme_unlocked){let show=true;try{show=!sessionStorage.getItem("prestige-theme-notice");if(show)sessionStorage.setItem("prestige-theme-notice","1");}catch(e){}if(show)toast("✦ Kryptoing Prestige is unlocked! Choose it in Profile → Edit Profile → Themes.");}}
   catch(e){$("progTxt").textContent="Log in to earn your community badges";}
 }
 function paintTasks(){

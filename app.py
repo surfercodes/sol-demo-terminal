@@ -2,6 +2,7 @@ import math
 import base64
 import binascii
 import os
+import queue
 import re
 import secrets
 import sqlite3
@@ -17,11 +18,9 @@ from werkzeug.security import check_password_hash, generate_password_hash
 try:
     import psycopg2
     from psycopg2.extras import RealDictCursor
-    from psycopg2.pool import ThreadedConnectionPool
 except ImportError:  # SQLite remains available for local development
     psycopg2 = None
     RealDictCursor = None
-    ThreadedConnectionPool = None
 
 _pg_pool = None
 _pg_pool_lock = threading.Lock()
@@ -672,17 +671,110 @@ app.config.update(SESSION_COOKIE_HTTPONLY=True, SESSION_COOKIE_SAMESITE="Lax",
                   PERMANENT_SESSION_LIFETIME=timedelta(days=30))
 
 
+class SafePostgresPool:
+    """Small bounded pool that never holds a Python lock during network I/O.
+
+    psycopg2's ThreadedConnectionPool can open a new socket while holding its
+    internal mutex. A slow TLS connect can then stall every other getconn()
+    caller. This pool uses a semaphore for capacity and a thread-safe idle
+    queue; connects, health checks and closes all happen outside queue locks.
+    """
+    def __init__(self, url, maxconn=12):
+        self.url = url
+        self.maxconn = maxconn
+        self._slots = threading.BoundedSemaphore(maxconn)
+        self._idle = queue.LifoQueue(maxsize=maxconn)
+        self._connect_kwargs = dict(
+            cursor_factory=RealDictCursor,
+            sslmode="require",
+            connect_timeout=8,
+            keepalives=1,
+            keepalives_idle=30,
+            keepalives_interval=10,
+            keepalives_count=5,
+            application_name="sol-demo-terminal",
+        )
+
+    def getconn(self, timeout=8):
+        if not self._slots.acquire(timeout=timeout):
+            raise psycopg2.OperationalError(
+                "PostgreSQL connection pool is busy; timed out waiting for a slot")
+        raw = None
+        try:
+            try:
+                raw = self._idle.get_nowait()
+            except queue.Empty:
+                # This network operation is deliberately outside the queue lock.
+                raw = psycopg2.connect(self.url, **self._connect_kwargs)
+            if raw.closed:
+                raise psycopg2.OperationalError("Pooled PostgreSQL connection is closed")
+            status = raw.get_transaction_status()
+            if status != psycopg2.extensions.TRANSACTION_STATUS_IDLE:
+                raw.rollback()
+            if not raw.autocommit:
+                raw.autocommit = True
+            return raw
+        except Exception:
+            if raw is not None:
+                try:
+                    raw.close()
+                except Exception:
+                    pass
+            self._slots.release()
+            raise
+
+    def putconn(self, raw, close=False):
+        """Return an idle connection, or discard it; always release its slot."""
+        if raw is None:
+            return
+        discard = bool(close)
+        try:
+            if not discard:
+                if raw.closed:
+                    discard = True
+                else:
+                    status = raw.get_transaction_status()
+                    if status != psycopg2.extensions.TRANSACTION_STATUS_IDLE:
+                        raw.rollback()
+                    if not raw.autocommit:
+                        raw.autocommit = True
+            if discard:
+                try:
+                    raw.close()
+                except Exception:
+                    pass
+            else:
+                try:
+                    self._idle.put_nowait(raw)
+                except queue.Full:
+                    try:
+                        raw.close()
+                    except Exception:
+                        pass
+        except Exception:
+            try:
+                raw.close()
+            except Exception:
+                pass
+        finally:
+            self._slots.release()
+
+
+def postgres_pool(url):
+    global _pg_pool
+    with _pg_pool_lock:
+        if _pg_pool is None or getattr(_pg_pool, "url", None) != url:
+            _pg_pool = SafePostgresPool(url, maxconn=12)
+        return _pg_pool
+
+
 class PostgresConnection:
-    """Small compatibility layer so the existing app can use PostgreSQL or local SQLite."""
+    """Compatibility wrapper for PostgreSQL and the app's SQLite-style SQL."""
     def __init__(self, raw, pool):
         self.raw = raw
         self.pool = pool
-        # db() configures autocommit before running its health-check query.
-        # Do not change it here: a query on a default psycopg2 connection can
-        # already have opened a transaction by the time this wrapper is built.
 
     def execute(self, sql, params=()):
-        # App SQL uses SQLite-style positional ? placeholders; psycopg2 uses %s.
         sql = sql.replace("?", "%s")
         cur = self.raw.cursor()
         cur.execute(sql, params)
@@ -702,58 +794,35 @@ class PostgresConnection:
         self.pool.putconn(raw, close=discard)
 
 
-def postgres_pool(url):
-    global _pg_pool
-    with _pg_pool_lock:
-        if _pg_pool is None:
-            _pg_pool = ThreadedConnectionPool(
-                1, 12, url, cursor_factory=RealDictCursor, sslmode="require",
-                connect_timeout=10, keepalives=1, keepalives_idle=30,
-                keepalives_interval=10, keepalives_count=5,
-                application_name="sol-demo-terminal")
-        return _pg_pool
-
-
 def db():
     database_url = os.environ.get("DATABASE_URL", "").strip()
     if database_url:
         if psycopg2 is None:
             raise RuntimeError("Install psycopg2-binary to use DATABASE_URL")
-        # Validate pooled sockets before handing them to application code. A
-        # dropped TLS connection can remain in the pool and otherwise fail on
-        # the first real query with errors such as "bad record mac".
         pool = postgres_pool(database_url)
         last_error = None
         for attempt in range(2):
-            raw = pool.getconn()
+            raw = None
             try:
+                raw = pool.getconn(timeout=8)
                 if raw.closed:
                     raise psycopg2.OperationalError("Pooled PostgreSQL connection is closed")
-                # Return pooled connections to a known idle state before changing
-                # session settings. psycopg2 starts with autocommit disabled;
-                # running SELECT 1 first opens a transaction, so setting
-                # autocommit afterwards raises:
-                #   ProgrammingError: set_session cannot be used inside a transaction
+                # Always restore an idle state before changing autocommit.
                 status = raw.get_transaction_status()
                 if status != psycopg2.extensions.TRANSACTION_STATUS_IDLE:
                     raw.rollback()
                 if not raw.autocommit:
                     raw.autocommit = True
-                # Validate the socket only after autocommit is configured, so
-                # this health check cannot leave an implicit transaction open.
+                # Validate on checkout. TLS failures such as "bad record mac"
+                # cause this socket to be discarded rather than returned to users.
                 with raw.cursor() as cur:
                     cur.execute("SELECT 1")
                     cur.fetchone()
                 return PostgresConnection(raw, pool)
             except Exception as exc:
                 last_error = exc
-                try:
+                if raw is not None:
                     pool.putconn(raw, close=True)
-                except Exception:
-                    try:
-                        raw.close()
-                    except Exception:
-                        pass
                 app.logger.warning(
                     "Discarded an unhealthy PostgreSQL connection (attempt %s/2): %s",
                     attempt + 1, exc)
@@ -831,6 +900,15 @@ def init_db():
             con.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS profile_theme TEXT NOT NULL DEFAULT 'theme_slate'")
             con.execute("CREATE TABLE IF NOT EXISTS achievement_unlocks(user_id BIGINT NOT NULL, achievement TEXT NOT NULL, unlocked_at BIGINT NOT NULL, notified INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(user_id,achievement))")
             con.execute("ALTER TABLE achievement_unlocks ADD COLUMN IF NOT EXISTS notified INTEGER NOT NULL DEFAULT 1")
+            con.execute("BEGIN")
+            try:
+                popup_replay = con.execute("INSERT INTO meta(key,value) VALUES('achievement_popup_retry_all_v1','1') ON CONFLICT(key) DO NOTHING")
+                if getattr(popup_replay, "rowcount", 0) > 0:
+                    con.execute("UPDATE achievement_unlocks SET notified=0")
+                con.execute("COMMIT")
+            except Exception:
+                con.execute("ROLLBACK")
+                raise
             con.execute("CREATE TABLE IF NOT EXISTS community_tasks(user_id BIGINT NOT NULL, task TEXT NOT NULL, completed_at BIGINT NOT NULL, PRIMARY KEY(user_id,task))")
             con.execute("CREATE INDEX IF NOT EXISTS idx_achievement_user ON achievement_unlocks(user_id)")
             con.execute("CREATE TABLE IF NOT EXISTS profile_theme_unlocks(user_id BIGINT NOT NULL, theme TEXT NOT NULL, granted_at BIGINT NOT NULL, PRIMARY KEY(user_id,theme))")
@@ -940,9 +1018,16 @@ def init_db():
     con.execute("CREATE TABLE IF NOT EXISTS achievement_unlocks(user_id INTEGER NOT NULL, achievement TEXT NOT NULL, unlocked_at INTEGER NOT NULL, notified INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(user_id,achievement))")
     unlock_columns = [r["name"] for r in con.execute("PRAGMA table_info(achievement_unlocks)")]
     if "notified" not in unlock_columns:
-        # Existing collections are already known to their owners. Only future
-        # unlocks should appear as fresh notifications after this migration.
         con.execute("ALTER TABLE achievement_unlocks ADD COLUMN notified INTEGER NOT NULL DEFAULT 1")
+    con.execute("BEGIN")
+    try:
+        popup_replay = con.execute("INSERT INTO meta(key,value) VALUES('achievement_popup_retry_all_v1','1') ON CONFLICT(key) DO NOTHING")
+        if popup_replay.rowcount > 0:
+            con.execute("UPDATE achievement_unlocks SET notified=0")
+        con.execute("COMMIT")
+    except Exception:
+        con.execute("ROLLBACK")
+        raise
     con.execute("CREATE TABLE IF NOT EXISTS community_tasks(user_id INTEGER NOT NULL, task TEXT NOT NULL, completed_at INTEGER NOT NULL, PRIMARY KEY(user_id,task))")
     con.execute("CREATE INDEX IF NOT EXISTS idx_achievement_user ON achievement_unlocks(user_id)")
     con.execute("CREATE TABLE IF NOT EXISTS profile_theme_unlocks(user_id INTEGER NOT NULL, theme TEXT NOT NULL, granted_at INTEGER NOT NULL, PRIMARY KEY(user_id,theme))")
@@ -1350,6 +1435,7 @@ REWARD_SOL = 0.80         # legacy display fallback; actual payout is position-b
 MIN_REWARD_PROFIT = 0.01  # you need at least this much realized profit (in SOL) to win
 BOARD_SIZE = 50
 _last_settle_check = {"day": None}
+_settle_rewards_lock = threading.Lock()
 
 
 def day_str(ts):
@@ -1401,7 +1487,7 @@ def claim_pending_rewards(con, uid):
     return amount, balance, claimed
 
 
-def settle_rewards(now=None):
+def _settle_rewards_impl(now=None):
     """Settle each finished UTC day once, repairing the legacy first-run skip safely."""
     now = now or time.time()
     today = day_str(now)
@@ -1496,10 +1582,14 @@ def settle_rewards(now=None):
         con.close()
 
 
-@app.before_request
-def _settle_hook():
-    if request.path.startswith("/api/"):
-        settle_rewards()
+def settle_rewards(now=None):
+    """Run settlement at most once at a time, outside normal request handling."""
+    if not _settle_rewards_lock.acquire(blocking=False):
+        return
+    try:
+        return _settle_rewards_impl(now)
+    finally:
+        _settle_rewards_lock.release()
 
 
 # ---- Pool ATH from indexed daily history ----
@@ -1987,6 +2077,25 @@ ACHIEVEMENTS = {
 }
 SOCIAL_TASKS = {"x":"Follow @KRYPTO1NG on X", "tg":"Join the trading Telegram", "share":"Share SOL Demo Terminal"}
 
+
+def ensure_prestige_theme(con, uid):
+    """Grant Kryptoing Prestige to any account with all required task records.
+
+    This also repairs older accounts whose task rows were saved but whose theme
+    grant was missed by an earlier release.
+    """
+    placeholders = ",".join("?" for _ in SOCIAL_TASKS)
+    row = con.execute(
+        "SELECT COUNT(DISTINCT task) AS n FROM community_tasks WHERE user_id=? AND task IN (" + placeholders + ")",
+        (uid, *SOCIAL_TASKS.keys())).fetchone()
+    if int(row["n"] or 0) >= len(SOCIAL_TASKS):
+        con.execute("INSERT INTO profile_theme_unlocks(user_id,theme,granted_at) VALUES(?,?,?) "
+                    "ON CONFLICT(user_id,theme) DO NOTHING",
+                    (uid, "theme_kryptoing", int(time.time())))
+    return con.execute("SELECT 1 FROM profile_theme_unlocks WHERE user_id=? AND theme=?",
+                       (uid, "theme_kryptoing")).fetchone() is not None
+
+
 def refresh_achievements(con, uid):
     u = con.execute("SELECT created_at,active_seconds,streak_days FROM users WHERE id=?", (uid,)).fetchone()
     if not u: return
@@ -2033,20 +2142,19 @@ def refresh_achievements(con, uid):
 
 
 def take_achievement_notices(con, uid):
-    """Return and mark newly earned achievements so each one is announced once."""
+    """Return pending achievement notices without consuming them prematurely.
+
+    The browser acknowledges each popup only after it is closed. If a page
+    crashes or the user navigates away, the notice remains pending for retry.
+    """
     rows = con.execute("SELECT achievement,unlocked_at FROM achievement_unlocks "
                        "WHERE user_id=? AND notified=0 ORDER BY unlocked_at,achievement", (uid,)).fetchall()
     notices = []
-    keys = [row["achievement"] for row in rows]
     for row in rows:
         key = row["achievement"]
         definition = ACHIEVEMENTS.get(key, (key, "", ""))
         notices.append({"id": key, "name": definition[0], "description": definition[1],
                         "theme": definition[2], "unlocked_at": row["unlocked_at"]})
-    if keys:
-        placeholders = ",".join("?" for _ in keys)
-        con.execute("UPDATE achievement_unlocks SET notified=1 WHERE user_id=? AND notified=0 "
-                    "AND achievement IN (" + placeholders + ")", (uid, *keys))
     return notices
 
 @app.get("/api/achievements")
@@ -2059,10 +2167,37 @@ def api_achievements():
         notices=take_achievement_notices(con,uid)
         unlocked={r["achievement"]:r["unlocked_at"] for r in con.execute("SELECT achievement,unlocked_at FROM achievement_unlocks WHERE user_id=?",(uid,)).fetchall()}
         tasks={r["task"]:r["completed_at"] for r in con.execute("SELECT task,completed_at FROM community_tasks WHERE user_id=?",(uid,)).fetchall()}
+        theme_unlocked=ensure_prestige_theme(con, uid)
     finally: con.close()
     items=[{"id":k,"name":v[0],"description":v[1],"theme":v[2],"unlocked_at":unlocked.get(k),"unlocked":k in unlocked} for k,v in ACHIEVEMENTS.items()]
     task_items=[{"id":k,"name":v,"completed":k in tasks,"completed_at":tasks.get(k)} for k,v in SOCIAL_TASKS.items()]
-    return jsonify(achievements=items,tasks=task_items,unlocked_count=len(unlocked),new_achievements=notices)
+    return jsonify(achievements=items,tasks=task_items,unlocked_count=len(unlocked),new_achievements=notices,theme_unlocked=theme_unlocked)
+
+
+@app.post("/api/achievements/ack")
+def api_ack_achievement_notices():
+    uid=session.get("uid")
+    if not uid: return jsonify(error="Log in first"),401
+    payload=request.get_json(silent=True) or {}
+    raw_ids=payload.get("ids", [])
+    if not isinstance(raw_ids, list):
+        return jsonify(error="Invalid achievement list"),400
+    ids=[]
+    for value in raw_ids[:100]:
+        key=str(value)
+        if key in ACHIEVEMENTS and key not in ids:
+            ids.append(key)
+    if not ids:
+        return jsonify(ok=True,acknowledged=0)
+    con=db()
+    try:
+        placeholders=",".join("?" for _ in ids)
+        cur=con.execute("UPDATE achievement_unlocks SET notified=1 WHERE user_id=? AND notified=0 AND achievement IN ("+placeholders+")",
+                        (uid,*ids))
+        acknowledged=max(0,getattr(cur,"rowcount",0))
+    finally: con.close()
+    return jsonify(ok=True,acknowledged=acknowledged)
+
 
 @app.post("/api/community-task/<task>")
 def api_community_task(task):
@@ -2075,12 +2210,8 @@ def api_community_task(task):
         cur=con.execute("INSERT INTO community_tasks(user_id,task,completed_at) VALUES(?,?,?) ON CONFLICT(user_id,task) DO NOTHING",(uid,task,int(time.time())))
         newly_earned = getattr(cur,"rowcount",0)>0
         refresh_achievements(con, uid)
-        task_count = con.execute("SELECT COUNT(*) AS n FROM community_tasks WHERE user_id=?", (uid,)).fetchone()["n"]
-        theme_unlocked = False
-        if task_count >= len(SOCIAL_TASKS):
-            grant = con.execute("INSERT INTO profile_theme_unlocks(user_id,theme,granted_at) VALUES(?,?,?) ON CONFLICT(user_id,theme) DO NOTHING",
-                                (uid, "theme_kryptoing", int(time.time())))
-            theme_unlocked = getattr(grant, "rowcount", 0) > 0
+        task_count = con.execute("SELECT COUNT(DISTINCT task) AS n FROM community_tasks WHERE user_id=?", (uid,)).fetchone()["n"]
+        theme_unlocked = ensure_prestige_theme(con, uid)
         new_achievements = take_achievement_notices(con, uid)
     finally: con.close()
     return jsonify(ok=True,task=task,verified=(task=="share"),newly_earned=newly_earned,
@@ -2195,6 +2326,7 @@ def api_profile_me():
     con = db()
     try:
         refresh_achievements(con, uid)
+        ensure_prestige_theme(con, uid)
         u = con.execute("SELECT username,display_name,bio,avatar,profile_theme FROM users WHERE id=?", (uid,)).fetchone()
         unlocked = [r["achievement"] for r in con.execute("SELECT achievement FROM achievement_unlocks WHERE user_id=?", (uid,)).fetchall()]
         theme_grants = {r["theme"] for r in con.execute("SELECT theme FROM profile_theme_unlocks WHERE user_id=?", (uid,)).fetchall()}
@@ -2259,6 +2391,7 @@ def api_profile_save():
                 return jsonify(error="Avatar must be under 140 KB"), 413
     con = db()
     try:
+        ensure_prestige_theme(con, uid)
         unlocked = [r["achievement"] for r in con.execute("SELECT achievement FROM achievement_unlocks WHERE user_id=?", (uid,)).fetchall()]
         theme_grants = {r["theme"] for r in con.execute("SELECT theme FROM profile_theme_unlocks WHERE user_id=?", (uid,)).fetchall()}
         allowed = {"theme_slate"} | {ACHIEVEMENTS[k][2] for k in unlocked if k in ACHIEVEMENTS and ACHIEVEMENTS[k][2].startswith("theme_")} | theme_grants
@@ -2929,10 +3062,14 @@ def api_stats(_refresh=False):
 
 
 def start_render_cache_warmer():
-    """Warm frequently visited Render data off the first user's request path."""
+    """Warm public caches and settle daily rewards outside the request path."""
     def warm_loop():
+        last_reward_settle = 0
         while True:
             try:
+                if time.time() - last_reward_settle >= 60:
+                    settle_rewards()
+                    last_reward_settle = time.time()
                 cached_background("sol", 3, lambda: get_token(WSOL))
                 cached_background("trending", 45, build_trending, default=[], empty_ttl=5)
                 cached_background("board:all", 15, alltime_board, default=[])

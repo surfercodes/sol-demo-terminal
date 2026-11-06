@@ -20,7 +20,7 @@ CLOUD HOSTING / 24-7 NOTES
 - Install dependencies from requirements.txt. Set a long random SECRET_KEY environment variable in the host dashboard.
 - IMPORTANT: SQLite stores accounts and trades in sol_demo.db beside app.py. Choose a host with a persistent disk/volume and mount it at the project directory, or migrate the database to managed PostgreSQL before using an ephemeral/serverless host. Without persistent storage, accounts and trades can disappear on redeploy/restart.
 - Keep one Gunicorn worker while using the current in-process price cache and SQLite setup. Multiple workers have separate caches and can cause unnecessary external API calls. Set SESSION_COOKIE_SECURE=1 when the site is served over HTTPS; leave it unset for local HTTP development.
-- Set the service start command to: gunicorn --workers 1 --threads 8 --timeout 120 app:app
+- Set the service start command to: gunicorn --worker-class gthread --workers 1 --threads 8 --timeout 120 --graceful-timeout 30 app:app
 - Add HTTPS at the host/proxy. Do not expose the Flask development server for production.
 - The app depends on third-party market-data APIs and a browser chart CDN; 24/7 hosting does not guarantee those external services are always available.
 
@@ -208,3 +208,13 @@ STAGE 22 LIMITATIONS / DATA NOTES
 - GeckoTerminal's public API is rate-limited, so fallback token data is cached and requests are spaced. Updates may therefore be slower than DexScreener's primary quote.
 - Pump.fun's developer API requires an approved organisation and a server-side API key; it is not treated as an unrestricted public market-data endpoint. GMGN's general data API is not exposed as an unrestricted public API in its official FAQ. This build avoids undocumented scraping and does not embed private API credentials.
 - Community holdings and interest are based only on accounts in this demo app. They do not represent on-chain holder counts or wallet ownership.
+
+STAGE 23 — DATABASE POOL, REWARD WORKER & UNLOCK DELIVERY HOTFIX
+- Replaced psycopg2's internal threaded pool with a bounded queue/semaphore pool. New PostgreSQL sockets are opened outside shared locks, idle TLS connections are health-checked on checkout, stale/broken connections are discarded, and pool-slot waits are bounded.
+- PostgreSQL connections are restored to an idle transaction state before autocommit changes, avoiding the set_session-inside-transaction startup failure.
+- Daily reward settlement no longer runs in Flask's before-request hook. It runs from the background cache-warming loop and is guarded against overlapping settlement attempts, so token/API requests do not wait on payout settlement.
+- Achievement notices now remain pending until the browser closes the corresponding popup and acknowledges it. Failed/missed acknowledgements are retried on a later page load.
+- A one-time database migration requeues existing achievement unlocks for every account so previously missed achievement popups can be shown again. Existing unlock rows, users, trades and balances are preserved.
+- Kryptoing Prestige is granted idempotently after all three About-page tasks have been recorded. Accounts that had already recorded all three tasks but missed the theme grant receive it automatically when they next load About or Profile Edit.
+- About page now states the three-task requirement explicitly and displays the Prestige unlock notice.
+- Procfile explicitly uses Gunicorn's gthread worker with one worker and eight threads. A custom Render Start Command overrides Procfile, so use the matching command in the dashboard if one is set.

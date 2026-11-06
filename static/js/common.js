@@ -72,8 +72,10 @@ function toast(msg) {
   toast._t = setTimeout(() => t.classList.remove("show"), 2800);
 }
 
-// Achievement details are reusable from unlock popups and the public badge collection.
+// Achievement details and durable popup delivery. The server only marks a
+// notice as seen after this browser closes its popup, so reloads can retry it.
 let achievementQueue = [], achievementDialogBusy = false;
+let achievementQueuedIds = new Set(), activeAchievementNotice = null;
 window.showAchievementInfo = function(item, unlocked = true) {
   if (!item) return;
   const modal = document.getElementById("achievementInfoModal");
@@ -89,21 +91,54 @@ window.showAchievementInfo = function(item, unlocked = true) {
   modal.hidden = false;
   modal.dataset.unlocked = unlocked ? "1" : "0";
 };
+async function acknowledgeAchievementNotice(item) {
+  if (!item || !item.id || !window.ME) return;
+  const result = await api("/api/achievements/ack", { ids: [item.id] });
+  if (!result.ok) {
+    // Keep the notice retryable in this tab as well as on the next page load.
+    achievementQueuedIds.delete(item.id);
+    setTimeout(() => window.notifyAchievementUnlocks([item]), 2500);
+  }
+}
 function showNextAchievement() {
-  if (!achievementQueue.length) { achievementDialogBusy = false; return; }
+  if (!achievementQueue.length) {
+    achievementDialogBusy = false;
+    activeAchievementNotice = null;
+    return;
+  }
   achievementDialogBusy = true;
   const item = achievementQueue.shift();
+  activeAchievementNotice = item;
+  const modal = document.getElementById("achievementInfoModal");
+  if (!modal) {
+    toast("🏅 Unlocked · " + (item.name || "Achievement"));
+    activeAchievementNotice = null;
+    acknowledgeAchievementNotice(item);
+    setTimeout(showNextAchievement, 220);
+    return;
+  }
   window.showAchievementInfo(item, true);
 }
 window.notifyAchievementUnlocks = function (items) {
   if (!Array.isArray(items) || !items.length) return;
-  achievementQueue.push(...items);
-  if (!achievementDialogBusy) setTimeout(showNextAchievement, 450);
+  for (const item of items) {
+    if (!item || !item.id || achievementQueuedIds.has(item.id)) continue;
+    achievementQueuedIds.add(item.id);
+    achievementQueue.push(item);
+  }
+  if (!achievementDialogBusy && achievementQueue.length) setTimeout(showNextAchievement, 450);
 };
 (function bindAchievementDialog() {
   const modal = document.getElementById("achievementInfoModal");
   if (!modal) return;
-  const close = () => { modal.hidden = true; if (achievementDialogBusy) setTimeout(showNextAchievement, 220); };
+  const close = () => {
+    if (modal.hidden) return;
+    modal.hidden = true;
+    const finished = activeAchievementNotice;
+    activeAchievementNotice = null;
+    if (finished) acknowledgeAchievementNotice(finished);
+    if (achievementDialogBusy) setTimeout(showNextAchievement, 220);
+  };
   document.getElementById("achievementInfoClose").addEventListener("click", close);
   document.getElementById("achievementInfoDone").addEventListener("click", close);
   modal.addEventListener("click", e => { if (e.target === modal) close(); });
