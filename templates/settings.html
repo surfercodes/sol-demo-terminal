@@ -13,7 +13,7 @@
     <h3>🎁 Leaderboard rewards</h3>
     <div class="st-row">
       <div><b>Claim rewards automatically</b><small>When ON, eligible demo SOL prizes are added to your balance at payout. When OFF, they wait here until you claim them.</small></div>
-      <label class="switch"><input type="checkbox" id="autoClaim" aria-label="Automatically claim leaderboard rewards"><span aria-hidden="true"></span></label>
+      <label class="switch"><input type="checkbox" id="autoClaim" aria-label="Automatically claim leaderboard rewards" disabled><span aria-hidden="true"></span></label>
     </div>
     <div class="st-toggle-state" id="autoClaimState" role="status" aria-live="polite"></div>
     <div class="st-claim" id="stClaim" hidden>
@@ -53,4 +53,4 @@
   </div>
 </div>
 {% endblock %}
-{% block scripts %}<script src="{{ url_for('static', filename='js/settings.js', v=18) }}"></script>{% endblock %}
+{% block scripts %}<script src="{{ url_for('static', filename='js/settings.js', v=20) }}"></script>{% endblock %}

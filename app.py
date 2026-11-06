@@ -17,9 +17,14 @@ from werkzeug.security import check_password_hash, generate_password_hash
 try:
     import psycopg2
     from psycopg2.extras import RealDictCursor
+    from psycopg2.pool import ThreadedConnectionPool
 except ImportError:  # SQLite remains available for local development
     psycopg2 = None
     RealDictCursor = None
+    ThreadedConnectionPool = None
+
+_pg_pool = None
+_pg_pool_lock = threading.Lock()
 
 app = Flask(__name__)
 app.config["TEMPLATES_AUTO_RELOAD"] = True
@@ -35,6 +40,13 @@ _cache = {}  # key -> (timestamp, data)
 _backoff = {}
 _background_refreshes = set()
 _background_refresh_lock = threading.Lock()
+_leaderboard_refresh_lock = threading.Lock()
+_leaderboard_refreshing = False
+
+
+def invalidate_public_cache():
+    for key in ("leaderboard:api", "board:all", "stats:api"):
+        _cache.pop(key, None)
 _traction_scan_lock = threading.Lock()
 _last_traction_scan = 0
 
@@ -454,8 +466,9 @@ app.config.update(SESSION_COOKIE_HTTPONLY=True, SESSION_COOKIE_SAMESITE="Lax",
 
 class PostgresConnection:
     """Small compatibility layer so the existing app can use PostgreSQL or local SQLite."""
-    def __init__(self, url):
-        self.raw = psycopg2.connect(url, cursor_factory=RealDictCursor, sslmode="require")
+    def __init__(self, raw, pool):
+        self.raw = raw
+        self.pool = pool
         self.raw.autocommit = True
 
     def execute(self, sql, params=()):
@@ -466,7 +479,27 @@ class PostgresConnection:
         return cur
 
     def close(self):
-        self.raw.close()
+        raw, self.raw = self.raw, None
+        if raw is None:
+            return
+        discard = bool(raw.closed)
+        if not discard:
+            try:
+                if raw.get_transaction_status() != psycopg2.extensions.TRANSACTION_STATUS_IDLE:
+                    raw.rollback()
+            except Exception:
+                discard = True
+        self.pool.putconn(raw, close=discard)
+
+
+def postgres_pool(url):
+    global _pg_pool
+    with _pg_pool_lock:
+        if _pg_pool is None:
+            _pg_pool = ThreadedConnectionPool(
+                1, 12, url, cursor_factory=RealDictCursor, sslmode="require",
+                keepalives=1, keepalives_idle=30, keepalives_interval=10, keepalives_count=5)
+        return _pg_pool
 
 
 def db():
@@ -475,7 +508,9 @@ def db():
         if psycopg2 is None:
             raise RuntimeError("Install psycopg2-binary to use DATABASE_URL")
         # Supabase pooler connection strings may use postgres://; psycopg2 accepts it.
-        return PostgresConnection(database_url)
+        pool = postgres_pool(database_url)
+        raw = pool.getconn()
+        return PostgresConnection(raw, pool)
     con = sqlite3.connect(DB_PATH, timeout=20, isolation_level=None)
     con.row_factory = sqlite3.Row
     con.execute("PRAGMA busy_timeout=20000")
@@ -550,6 +585,19 @@ def init_db():
             con.execute("ALTER TABLE achievement_unlocks ADD COLUMN IF NOT EXISTS notified INTEGER NOT NULL DEFAULT 1")
             con.execute("CREATE TABLE IF NOT EXISTS community_tasks(user_id BIGINT NOT NULL, task TEXT NOT NULL, completed_at BIGINT NOT NULL, PRIMARY KEY(user_id,task))")
             con.execute("CREATE INDEX IF NOT EXISTS idx_achievement_user ON achievement_unlocks(user_id)")
+            # Index the hot leaderboard, profile history, reward-claim and type-ahead paths.
+            con.execute("CREATE INDEX IF NOT EXISTS idx_trades_side_ts_user ON trades(side,ts,user_id)")
+            con.execute("CREATE INDEX IF NOT EXISTS idx_trades_user_side_ts ON trades(user_id,side,ts DESC)")
+            con.execute("CREATE INDEX IF NOT EXISTS idx_trades_user_id_desc ON trades(user_id,id DESC)")
+            con.execute("CREATE INDEX IF NOT EXISTS idx_rewards_user_claimed_day ON rewards(user_id,claimed,day)")
+            con.execute("CREATE INDEX IF NOT EXISTS idx_rewards_day_place ON rewards(day,place)")
+            con.execute("CREATE INDEX IF NOT EXISTS idx_users_display_name_lower ON users(LOWER(display_name))")
+            con.execute("CREATE INDEX IF NOT EXISTS idx_users_username_lower_pattern ON users(LOWER(username) text_pattern_ops)")
+            con.execute("CREATE INDEX IF NOT EXISTS idx_users_display_name_lower_pattern ON users(LOWER(display_name) text_pattern_ops)")
+            display_migration = con.execute("INSERT INTO meta(key,value) VALUES('reward_celebration_display_ack_v1','1') ON CONFLICT(key) DO NOTHING")
+            if getattr(display_migration, "rowcount", 0) > 0:
+                yesterday = time.strftime("%Y-%m-%d", time.gmtime(int(time.time() // 86400 * 86400) - 86400))
+                con.execute("UPDATE rewards SET seen=0 WHERE day=?", (yesterday,))
         finally:
             con.close()
         return
@@ -624,6 +672,13 @@ def init_db():
         have = [r["name"] for r in con.execute("PRAGMA table_info(%s)" % table)]
         if col not in have:
             con.execute("ALTER TABLE %s ADD COLUMN %s %s" % (table, col, decl))
+    # Index the hot leaderboard, profile history, reward-claim and type-ahead paths.
+    con.execute("CREATE INDEX IF NOT EXISTS idx_trades_side_ts_user ON trades(side,ts,user_id)")
+    con.execute("CREATE INDEX IF NOT EXISTS idx_trades_user_side_ts ON trades(user_id,side,ts DESC)")
+    con.execute("CREATE INDEX IF NOT EXISTS idx_trades_user_id_desc ON trades(user_id,id DESC)")
+    con.execute("CREATE INDEX IF NOT EXISTS idx_rewards_user_claimed_day ON rewards(user_id,claimed,day)")
+    con.execute("CREATE INDEX IF NOT EXISTS idx_rewards_day_place ON rewards(day,place)")
+    con.execute("CREATE INDEX IF NOT EXISTS idx_users_display_name_lower ON users(LOWER(display_name))")
     con.execute("CREATE TABLE IF NOT EXISTS achievement_unlocks(user_id INTEGER NOT NULL, achievement TEXT NOT NULL, unlocked_at INTEGER NOT NULL, notified INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(user_id,achievement))")
     unlock_columns = [r["name"] for r in con.execute("PRAGMA table_info(achievement_unlocks)")]
     if "notified" not in unlock_columns:
@@ -632,6 +687,10 @@ def init_db():
         con.execute("ALTER TABLE achievement_unlocks ADD COLUMN notified INTEGER NOT NULL DEFAULT 1")
     con.execute("CREATE TABLE IF NOT EXISTS community_tasks(user_id INTEGER NOT NULL, task TEXT NOT NULL, completed_at INTEGER NOT NULL, PRIMARY KEY(user_id,task))")
     con.execute("CREATE INDEX IF NOT EXISTS idx_achievement_user ON achievement_unlocks(user_id)")
+    display_migration = con.execute("INSERT INTO meta(key,value) VALUES('reward_celebration_display_ack_v1','1') ON CONFLICT(key) DO NOTHING")
+    if getattr(display_migration, "rowcount", 0) > 0:
+        yesterday = time.strftime("%Y-%m-%d", time.gmtime(int(time.time() // 86400 * 86400) - 86400))
+        con.execute("UPDATE rewards SET seen=0 WHERE day=?", (yesterday,))
     # old positions: estimate what they cost in USD from the buy trades
     for r in con.execute("SELECT user_id, ca, tokens FROM positions WHERE cost_usd=0 AND tokens>0").fetchall():
         b = con.execute("SELECT SUM(tokens*price_usd) AS v, SUM(tokens) AS q FROM trades "
@@ -774,6 +833,7 @@ def api_signup():
         raise
     finally:
         con.close()
+    invalidate_public_cache()
     login_session(uid)
     session["signup_onboarding"] = True
     return jsonify(user=user_payload(uid))
@@ -1052,6 +1112,27 @@ def record_reward_receipt(con, uid, amount, day, ts=None):
                 (uid, ref, "DAILY REWARD", amount, _sp_cached() or 0.0, int(ts or time.time())))
 
 
+def claim_pending_rewards(con, uid):
+    """Credit all pending leaderboard prizes inside the caller's transaction."""
+    lock_sql = "SELECT id FROM users WHERE id=?"
+    if isinstance(con, PostgresConnection):
+        lock_sql += " FOR UPDATE"
+    user = con.execute(lock_sql, (uid,)).fetchone()
+    if not user:
+        return 0.0, 0.0, []
+    pending = con.execute("SELECT id,day,place,sol,profit_sol FROM rewards "
+                          "WHERE user_id=? AND claimed=0 ORDER BY day,place", (uid,)).fetchall()
+    amount = sum(float(row["sol"] or 0) for row in pending)
+    if amount > 0:
+        con.execute("UPDATE rewards SET claimed=1 WHERE user_id=? AND claimed=0", (uid,))
+        con.execute("UPDATE users SET sol=sol+? WHERE id=?", (amount, uid))
+        for row in pending:
+            record_reward_receipt(con, uid, row["sol"], row["day"])
+    balance = con.execute("SELECT sol FROM users WHERE id=?", (uid,)).fetchone()["sol"]
+    claimed = [{**dict(row), "claimed": 1} for row in pending]
+    return amount, balance, claimed
+
+
 def settle_rewards(now=None):
     """Settle each finished UTC day once, repairing the legacy first-run skip safely."""
     now = now or time.time()
@@ -1081,48 +1162,58 @@ def settle_rewards(now=None):
         d, guard = yesterday_start, 0
         while d < today_start and guard < 400:
             reward_day = day_str(d)
-            settled = con.execute("SELECT day FROM reward_settlements WHERE day=?", (reward_day,)).fetchone()
+            settled = con.execute("SELECT day,winner_count FROM reward_settlements WHERE day=?", (reward_day,)).fetchone()
             existing = con.execute("SELECT COUNT(*) AS n FROM rewards WHERE day=?", (reward_day,)).fetchone()["n"]
-            if not settled:
-                if existing:
-                    # Older releases credited these winners but had no receipt in
-                    # trade history. Rebuild receipts and re-offer yesterday's
-                    # celebration because the old GET marked it seen before the
-                    # browser could confirm it was actually displayed.
-                    old_rows = con.execute("SELECT user_id,SUM(sol) AS amount,MAX(claimed) AS claimed "
-                                           "FROM rewards WHERE day=? GROUP BY user_id", (reward_day,)).fetchall()
+            if existing:
+                # Repair missing receipts from earlier releases without crediting
+                # the balance a second time.
+                old_rows = con.execute("SELECT user_id,SUM(sol) AS amount,MAX(claimed) AS claimed "
+                                       "FROM rewards WHERE day=? GROUP BY user_id", (reward_day,)).fetchall()
+                if not settled:
+                    # Earlier clients marked a reward seen before confirming that
+                    # its celebration had actually painted. Re-offer yesterday's
+                    # event once as the new display acknowledgement ships.
                     con.execute("UPDATE rewards SET seen=0 WHERE day=?", (reward_day,))
-                    for old in old_rows:
-                        if old["claimed"]:
-                            record_reward_receipt(con, old["user_id"], old["amount"], reward_day, d + 86400)
-                    winner_count = len(old_rows)
-                else:
-                    winners = con.execute(
-                        """SELECT t.user_id, SUM(t.pnl_sol) AS p, SUM(t.pnl_sol) / u.start_sol AS roi, u.auto_claim AS ac
-                           FROM trades t JOIN users u ON u.id = t.user_id
-                           WHERE t.side='sell' AND t.ts>=? AND t.ts<?
-                           GROUP BY t.user_id HAVING SUM(t.pnl_sol) >= ?
-                           ORDER BY roi DESC, p DESC, t.user_id ASC LIMIT 5""",
-                        (d, d + 86400, MIN_REWARD_PROFIT)).fetchall()
-                    for place, w in enumerate(winners, 1):
-                        prize = REWARD_BY_PLACE.get(place, 0.0)
-                        if prize <= 0:
-                            continue
-                        claimed = 1 if w["ac"] else 0
-                        con.execute("INSERT INTO rewards(day,user_id,place,sol,profit_sol,claimed,seen) "
-                                    "VALUES(?,?,?,?,?,?,0)",
-                                    (reward_day, w["user_id"], place, prize, w["p"], claimed))
-                        if claimed:
-                            con.execute("UPDATE users SET sol=sol+? WHERE id=?", (prize, w["user_id"]))
-                            record_reward_receipt(con, w["user_id"], prize, reward_day, d + 86400)
-                    winner_count = len(winners)
-                con.execute("INSERT INTO reward_settlements(day,settled_at,winner_count) VALUES(?,?,?)",
-                            (reward_day, int(now), winner_count))
+                for old in old_rows:
+                    if old["claimed"]:
+                        record_reward_receipt(con, old["user_id"], old["amount"], reward_day, d + 86400)
+                winner_count = len(old_rows)
+            elif not settled or not int(settled["winner_count"] or 0):
+                # Recheck an empty saved settlement once per process/day. This
+                # repairs a prior empty settlement if a deploy raced its ledger
+                # write or the previous version skipped the payout.
+                winners = con.execute(
+                    """SELECT t.user_id, SUM(t.pnl_sol) AS p, SUM(t.pnl_sol) / u.start_sol AS roi, u.auto_claim AS ac
+                       FROM trades t JOIN users u ON u.id = t.user_id
+                       WHERE t.side='sell' AND t.ts>=? AND t.ts<?
+                       GROUP BY t.user_id HAVING SUM(t.pnl_sol) >= ?
+                       ORDER BY roi DESC, p DESC, t.user_id ASC LIMIT 5""",
+                    (d, d + 86400, MIN_REWARD_PROFIT)).fetchall()
+                for place, w in enumerate(winners, 1):
+                    prize = REWARD_BY_PLACE.get(place, 0.0)
+                    if prize <= 0:
+                        continue
+                    claimed = 1 if w["ac"] else 0
+                    con.execute("INSERT INTO rewards(day,user_id,place,sol,profit_sol,claimed,seen) "
+                                "VALUES(?,?,?,?,?,?,0)",
+                                (reward_day, w["user_id"], place, prize, w["p"], claimed))
+                    if claimed:
+                        con.execute("UPDATE users SET sol=sol+? WHERE id=?", (prize, w["user_id"]))
+                        record_reward_receipt(con, w["user_id"], prize, reward_day, d + 86400)
+                winner_count = len(winners)
+            else:
+                winner_count = int(settled["winner_count"] or 0)
+
+            con.execute("""INSERT INTO reward_settlements(day,settled_at,winner_count) VALUES(?,?,?)
+                           ON CONFLICT(day) DO UPDATE SET settled_at=excluded.settled_at,
+                           winner_count=excluded.winner_count""",
+                        (reward_day, int(now), winner_count))
             last = max(last, d)
             d += 86400
             guard += 1
         con.execute("UPDATE meta SET value=? WHERE key='last_settled'", (str(last),))
         con.execute("COMMIT")
+        invalidate_public_cache()
         _last_settle_check["day"] = today
     except Exception:
         try:
@@ -1420,6 +1511,7 @@ def api_trade():
         left = con.execute("SELECT tokens, cost_sol, cost_usd, sl_pct, tp_pct FROM positions WHERE user_id=? AND ca=?",
                            (user["id"], ca)).fetchone()
         con.execute("COMMIT")
+        invalidate_public_cache()
         return jsonify(ok=True, side=side, symbol=t["symbol"], tokens=tokens, price=price,
                        sol=sol_amount, usd=usd, pnl_sol=pnl, pnl_pct=pnl_pct, mcap=mcap,
                        balance_sol=bal,
@@ -1490,23 +1582,58 @@ def alltime_board():
     return out
 
 
+def _start_leaderboard_refresh():
+    global _leaderboard_refreshing
+    with _leaderboard_refresh_lock:
+        if _leaderboard_refreshing:
+            return
+        _leaderboard_refreshing = True
+
+    def refresh():
+        global _leaderboard_refreshing
+        try:
+            with app.app_context():
+                api_leaderboard(_refresh=True)
+        except Exception:
+            app.logger.debug("Leaderboard cache refresh failed", exc_info=True)
+        finally:
+            with _leaderboard_refresh_lock:
+                _leaderboard_refreshing = False
+
+    threading.Thread(target=refresh, name="leaderboard-cache", daemon=True).start()
+
+
 @app.get("/api/leaderboard")
-def api_leaderboard():
+def api_leaderboard(_refresh=False):
     now = time.time()
+    if not _refresh:
+        cached_board = _cache.get("leaderboard:api")
+        if cached_board:
+            age = now - cached_board[0]
+            if age < 8:
+                response = jsonify(cached_board[1])
+                response.headers["Cache-Control"] = "no-store, max-age=0"
+                return response
+            _start_leaderboard_refresh()
+            response = jsonify(cached_board[1])
+            response.headers["Cache-Control"] = "no-store, max-age=0"
+            response.headers["X-Data-Stale"] = "1"
+            return response
     ts0 = int(now // 86400 * 86400)
     con = db()
     try:
         rows = con.execute(
-            """SELECT u.username, u.avatar IS NOT NULL AS has_avatar, u.display_name, u.last_seen AS seen, u.start_sol AS st, SUM(t.pnl_sol) AS p, COUNT(*) AS n,
+            """SELECT u.username, u.avatar IS NOT NULL AS has_avatar, u.display_name, u.last_seen AS seen, u.start_sol AS st,
+                      COALESCE(SUM(t.pnl_sol),0) AS p, COUNT(CASE WHEN t.side='sell' THEN 1 END) AS n,
                       SUM(CASE WHEN t.pnl_sol>0 THEN 1 ELSE 0 END) AS w,
                       SUM(CASE WHEN t.pnl_sol<0 THEN 1 ELSE 0 END) AS l,
                       COALESCE(SUM(CASE WHEN t.pnl_sol>0 THEN t.pnl_sol END),0) AS g,
                       COALESCE(SUM(CASE WHEN t.pnl_sol<0 THEN t.pnl_sol END),0) AS ls
                FROM trades t JOIN users u ON u.id = t.user_id
-               WHERE t.side='sell' AND t.ts >= ?
+               WHERE t.side IN ('buy','sell') AND t.ts >= ?
                GROUP BY t.user_id, u.username, (u.avatar IS NOT NULL), u.display_name, u.last_seen, u.start_sol
-               HAVING SUM(t.pnl_sol) >= ?
-               ORDER BY (SUM(t.pnl_sol) / u.start_sol) DESC, SUM(t.pnl_sol) DESC, t.user_id ASC LIMIT ?""", (ts0, MIN_REWARD_PROFIT, BOARD_SIZE)).fetchall()
+               ORDER BY (COALESCE(SUM(t.pnl_sol),0) / u.start_sol) DESC,
+                        COALESCE(SUM(t.pnl_sol),0) DESC, t.user_id ASC LIMIT ?""", (ts0, BOARD_SIZE)).fetchall()
         today = [{"rank": i + 1, "username": r["username"], "display_name": r["display_name"] or r["username"], "avatar": avatar_ref(r["username"],r["has_avatar"]), "profit_sol": r["p"], "roi": r["p"] / r["st"] * 100,
                   "gain_sol": r["g"], "loss_sol": r["ls"], "wins": r["w"] or 0, "losses": r["l"] or 0,
                   "win_rate": win_rate(r["w"], r["l"]), "sells": r["n"], "online": is_online(r["seen"])}
@@ -1552,9 +1679,13 @@ def api_leaderboard():
         x["online"] = is_online(x.pop("seen", 0))
         x["avatar"] = avatar_ref(x["username"],x.get("has_avatar"))
     alltime, _, _, _ = cached_background("board:all", 15, alltime_board, default=[])
-    return jsonify(today=today, week=week, alltime=alltime or [],
+    payload = dict(today=today, week=week, alltime=alltime or [],
                    winners=winners, winners_day=wday, community=community, reset_in=int(ts0 + 86400 - now),
                    reward_sol=REWARD_SOL, reward_by_place=REWARD_BY_PLACE, min_profit=MIN_REWARD_PROFIT)
+    _cache["leaderboard:api"] = (time.time(), payload)
+    response = jsonify(payload)
+    response.headers["Cache-Control"] = "no-store, max-age=0"
+    return response
 
 
 ACHIEVEMENTS = {
@@ -1584,8 +1715,10 @@ def refresh_achievements(con, uid):
     u = con.execute("SELECT created_at,active_seconds,streak_days FROM users WHERE id=?", (uid,)).fetchone()
     if not u: return
     age = max(0, int((time.time()-u["created_at"])/86400))
-    n = con.execute("SELECT COUNT(*) AS n FROM trades WHERE user_id=? AND side IN ('buy','sell')", (uid,)).fetchone()["n"]
-    wins = con.execute("SELECT COUNT(*) AS n FROM trades WHERE user_id=? AND side='sell' AND pnl_sol>0", (uid,)).fetchone()["n"]
+    counts = con.execute("""SELECT COUNT(*) AS n,
+                           COUNT(CASE WHEN side='sell' AND pnl_sol>0 THEN 1 END) AS wins
+                           FROM trades WHERE user_id=? AND side IN ('buy','sell')""", (uid,)).fetchone()
+    n, wins = counts["n"], counts["wins"]
     candidates = ["new_arrival"]
     if age >= 7: candidates.append("regular")
     if age >= 30: candidates.append("veteran")
@@ -1603,8 +1736,14 @@ def refresh_achievements(con, uid):
     if wins >= 10: candidates.append("profits_10")
     for seconds, key in ((3600,"time_1h"),(18000,"time_5h"),(90000,"time_25h"),(180000,"time_50h")):
         if int(u["active_seconds"] or 0) >= seconds: candidates.append(key)
-    for key in candidates:
-        con.execute("INSERT INTO achievement_unlocks(user_id,achievement,unlocked_at) VALUES(?,?,?) ON CONFLICT(user_id,achievement) DO NOTHING", (uid,key,int(time.time())))
+    if candidates:
+        values = ",".join("(?,?,?)" for _ in candidates)
+        params = []
+        unlocked_at = int(time.time())
+        for key in candidates:
+            params.extend((uid, key, unlocked_at))
+        con.execute("INSERT INTO achievement_unlocks(user_id,achievement,unlocked_at) VALUES " + values +
+                    " ON CONFLICT(user_id,achievement) DO NOTHING", tuple(params))
 
 
 def take_achievement_notices(con, uid):
@@ -1612,12 +1751,15 @@ def take_achievement_notices(con, uid):
     rows = con.execute("SELECT achievement,unlocked_at FROM achievement_unlocks "
                        "WHERE user_id=? AND notified=0 ORDER BY unlocked_at,achievement", (uid,)).fetchall()
     notices = []
+    keys = [row["achievement"] for row in rows]
     for row in rows:
         key = row["achievement"]
         definition = ACHIEVEMENTS.get(key, (key, "", ""))
         notices.append({"id": key, "name": definition[0], "unlocked_at": row["unlocked_at"]})
-        con.execute("UPDATE achievement_unlocks SET notified=1 WHERE user_id=? AND achievement=? AND notified=0",
-                    (uid, key))
+    if keys:
+        placeholders = ",".join("?" for _ in keys)
+        con.execute("UPDATE achievement_unlocks SET notified=1 WHERE user_id=? AND notified=0 "
+                    "AND achievement IN (" + placeholders + ")", (uid, *keys))
     return notices
 
 @app.get("/api/achievements")
@@ -1674,8 +1816,9 @@ def api_activity_heartbeat():
                 con.execute("UPDATE users SET last_active_ping=? WHERE id=?",(now,uid))
         refresh_achievements(con,uid)
         notices=take_achievement_notices(con,uid)
+        celebrate=pending_celebration(con,uid)
     finally: con.close()
-    return jsonify(ok=True,new_achievements=notices)
+    return jsonify(ok=True,new_achievements=notices,celebrate=celebrate)
 
 @app.get("/api/trader/<username>")
 def api_trader(username):
@@ -1713,6 +1856,9 @@ def api_trader(username):
         curve_rows = con.execute("SELECT ts,pnl_sol FROM trades WHERE user_id=? AND side='sell' "
                                  "AND pnl_sol IS NOT NULL AND ts>=? ORDER BY ts ASC",
                                  (u["id"], now - 30 * 86400)).fetchall()
+        unlocked_rows = con.execute("SELECT achievement,unlocked_at FROM achievement_unlocks WHERE user_id=? ORDER BY unlocked_at", (u["id"],)).fetchall()
+        task_rows = con.execute("SELECT task,completed_at FROM community_tasks WHERE user_id=? ORDER BY completed_at", (u["id"],)).fetchall()
+        streak_row = con.execute("SELECT streak_days,active_seconds FROM users WHERE id=?", (u["id"],)).fetchone()
     finally:
         con.close()
     w, l = (s["w"] or 0), (s["l"] or 0)
@@ -1726,12 +1872,6 @@ def api_trader(username):
         curve.append({"label": label, "value": round(cumulative, 8)})
     unrealized = sum(float(p["pnl_sol"] or 0) for p in snap["positions"])
     roi = ((snap["total_sol"] / u["start_sol"] - 1) * 100) if u["start_sol"] else 0.0
-    con2 = db()
-    try:
-        unlocked_rows = con2.execute("SELECT achievement,unlocked_at FROM achievement_unlocks WHERE user_id=? ORDER BY unlocked_at", (u["id"],)).fetchall()
-        task_rows = con2.execute("SELECT task,completed_at FROM community_tasks WHERE user_id=? ORDER BY completed_at", (u["id"],)).fetchall()
-        streak_row = con2.execute("SELECT streak_days,active_seconds FROM users WHERE id=?", (u["id"],)).fetchone()
-    finally: con2.close()
     achievement_data = [{"id":r["achievement"],"name":ACHIEVEMENTS.get(r["achievement"],(r["achievement"],))[0],"unlocked_at":r["unlocked_at"]} for r in unlocked_rows]
     task_data = [{"id":r["task"],"name":SOCIAL_TASKS.get(r["task"],r["task"]),"completed_at":r["completed_at"]} for r in task_rows]
     return jsonify(username=u["username"], display_name=u["display_name"] or u["username"],
@@ -1831,6 +1971,7 @@ def api_profile_save():
         uname = con.execute("SELECT username FROM users WHERE id=?", (uid,)).fetchone()["username"]
     finally:
         con.close()
+    invalidate_public_cache()
     return jsonify(ok=True, display_name=display_name, bio=bio, avatar=avatar_ref(uname,avatar), profile_theme=profile_theme)
 
 
@@ -2030,16 +2171,21 @@ def api_search():
         prefix, contains = like + "%", "%" + like + "%"
         con = db()
         try:
-            rows = con.execute(
-                """SELECT username,display_name,avatar IS NOT NULL AS has_avatar,last_seen FROM users
-                   WHERE username LIKE ? ESCAPE '\\' OR COALESCE(display_name,'') LIKE ? ESCAPE '\\'
-                      OR username LIKE ? ESCAPE '\\' OR COALESCE(display_name,'') LIKE ? ESCAPE '\\'
-                   ORDER BY CASE WHEN LOWER(username)=LOWER(?) THEN 0
-                                 WHEN LOWER(COALESCE(display_name,''))=LOWER(?) THEN 1
-                                 WHEN LOWER(username) LIKE LOWER(?) ESCAPE '\\' THEN 2
-                                 WHEN LOWER(COALESCE(display_name,'')) LIKE LOWER(?) ESCAPE '\\' THEN 3 ELSE 4 END,
-                            LENGTH(username),LOWER(username) LIMIT 8""",
-                (prefix, prefix, contains, contains, q, q, prefix, prefix)).fetchall()
+            def find_matches(pattern):
+                return con.execute(
+                    """SELECT username,display_name,avatar IS NOT NULL AS has_avatar,last_seen FROM users
+                       WHERE LOWER(username) LIKE LOWER(?) ESCAPE '\\'
+                          OR LOWER(COALESCE(display_name,'')) LIKE LOWER(?) ESCAPE '\\'
+                       ORDER BY CASE WHEN LOWER(username)=LOWER(?) THEN 0
+                                     WHEN LOWER(COALESCE(display_name,''))=LOWER(?) THEN 1
+                                     ELSE 2 END,
+                                LENGTH(username),LOWER(username) LIMIT 8""",
+                    (pattern, pattern, q, q)).fetchall()
+            rows = find_matches(prefix)
+            # Substring scanning is only used when no username/display-name
+            # begins with the typed text; the common type-ahead path stays small.
+            if not rows:
+                rows = find_matches(contains)
         finally:
             con.close()
         users = [{"username": r["username"], "display_name": r["display_name"] or r["username"],
@@ -2203,11 +2349,13 @@ def api_settings_get():
         con.close()
     used = len(recent)
     wait = max(0, int(recent[0]["ts"] + RESET_WINDOW - now)) if used >= RESET_LIMIT else 0
-    return jsonify(username=u["username"], joined=u["created_at"], sol=u["sol"], start_sol=u["start_sol"],
-                   auto_claim=bool(u["auto_claim"]), unclaimed_sol=unc["s"], unclaimed_n=unc["n"],
-                   reset_wait=wait, resets_used=used, resets_remaining=max(0, RESET_LIMIT-used),
-                   reset_limit=RESET_LIMIT, reset_window=RESET_WINDOW,
-                   min_usd=RESET_MIN_USD, max_usd=RESET_MAX_USD, default_sol=START_SOL)
+    response = jsonify(username=u["username"], joined=u["created_at"], sol=u["sol"], start_sol=u["start_sol"],
+                       auto_claim=bool(u["auto_claim"]), unclaimed_sol=unc["s"], unclaimed_n=unc["n"],
+                       reset_wait=wait, resets_used=used, resets_remaining=max(0, RESET_LIMIT-used),
+                       reset_limit=RESET_LIMIT, reset_window=RESET_WINDOW,
+                       min_usd=RESET_MIN_USD, max_usd=RESET_MAX_USD, default_sol=START_SOL)
+    response.headers["Cache-Control"] = "no-store, max-age=0"
+    return response
 
 
 @app.post("/api/settings")
@@ -2216,13 +2364,46 @@ def api_settings_set():
     if not uid:
         return jsonify(error="Log in first"), 401
     d = request.get_json(silent=True) or {}
-    if "auto_claim" in d:
-        con = db()
-        try:
-            con.execute("UPDATE users SET auto_claim=? WHERE id=?", (1 if d["auto_claim"] else 0, uid))
-        finally:
-            con.close()
-    return jsonify(ok=True)
+    if "auto_claim" not in d:
+        return jsonify(error="Missing reward preference"), 400
+    raw = d["auto_claim"]
+    if isinstance(raw, bool):
+        enabled = raw
+    elif raw in (0, 1):
+        enabled = bool(raw)
+    elif isinstance(raw, str) and raw.strip().lower() in ("true", "false", "on", "off", "1", "0"):
+        enabled = raw.strip().lower() in ("true", "on", "1")
+    else:
+        return jsonify(error="Invalid reward preference"), 400
+    con = db()
+    try:
+        con.execute("BEGIN" if isinstance(con, PostgresConnection) else "BEGIN IMMEDIATE")
+        lock_sql = "SELECT id FROM users WHERE id=?"
+        if isinstance(con, PostgresConnection):
+            lock_sql += " FOR UPDATE"
+        if not con.execute(lock_sql, (uid,)).fetchone():
+            con.execute("ROLLBACK")
+            session.clear()
+            return jsonify(error="Account not found. Log in again."), 401
+        con.execute("UPDATE users SET auto_claim=? WHERE id=?", (1 if enabled else 0, uid))
+        claimed_sol, balance, claimed_rewards = claim_pending_rewards(con, uid) if enabled else (0.0, None, [])
+        if balance is None:
+            balance = con.execute("SELECT sol FROM users WHERE id=?", (uid,)).fetchone()["sol"]
+        unc = con.execute("SELECT COALESCE(SUM(sol),0) AS s,COUNT(*) AS n FROM rewards "
+                          "WHERE user_id=? AND claimed=0", (uid,)).fetchone()
+        con.execute("COMMIT")
+        if claimed_sol > 0:
+            invalidate_public_cache()
+    except Exception:
+        try: con.execute("ROLLBACK")
+        except Exception: pass
+        raise
+    finally:
+        con.close()
+    response = jsonify(ok=True, auto_claim=enabled, balance_sol=balance, claimed_sol=claimed_sol,
+                       claimed_rewards=claimed_rewards, unclaimed_sol=unc["s"], unclaimed_n=unc["n"])
+    response.headers["Cache-Control"] = "no-store, max-age=0"
+    return response
 
 
 @app.post("/api/rewards/claim")
@@ -2233,24 +2414,16 @@ def api_rewards_claim():
     con = db()
     try:
         con.execute("BEGIN" if isinstance(con, PostgresConnection) else "BEGIN IMMEDIATE")
-        if isinstance(con, PostgresConnection):
-            con.execute("SELECT id FROM users WHERE id=? FOR UPDATE", (uid,)).fetchone()
-        pending = con.execute("SELECT day,SUM(sol) AS amount FROM rewards WHERE user_id=? AND claimed=0 GROUP BY day ORDER BY day",
-                              (uid,)).fetchall()
-        amt = sum(float(row["amount"] or 0) for row in pending)
-        if amt > 0:
-            con.execute("UPDATE rewards SET claimed=1 WHERE user_id=? AND claimed=0", (uid,))
-            con.execute("UPDATE users SET sol = sol + ? WHERE id=?", (amt, uid))
-            for row in pending:
-                record_reward_receipt(con, uid, row["amount"], row["day"])
-        bal = con.execute("SELECT sol FROM users WHERE id=?", (uid,)).fetchone()["sol"]
+        amt, bal, claimed_rewards = claim_pending_rewards(con, uid)
         con.execute("COMMIT")
+        if amt > 0:
+            invalidate_public_cache()
     except Exception:
         con.execute("ROLLBACK")
         raise
     finally:
         con.close()
-    return jsonify(ok=True, claimed_sol=amt, balance_sol=bal)
+    return jsonify(ok=True, claimed_sol=amt, balance_sol=bal, claimed_rewards=claimed_rewards)
 
 
 @app.post("/api/rewards/seen")
@@ -2316,6 +2489,7 @@ def api_account_reset():
                     (new_sol, new_sol, now, uid))
         con.execute("INSERT INTO account_resets(user_id, ts) VALUES(?,?)", (uid, now))
         con.execute("COMMIT")
+        invalidate_public_cache()
     except Exception:
         try:
             con.execute("ROLLBACK")
@@ -2406,7 +2580,12 @@ def api_activity():
 
 
 @app.get("/api/stats")
-def api_stats():
+def api_stats(_refresh=False):
+    hit = _cache.get("stats:api")
+    if not _refresh and hit and time.time() - hit[0] < 15:
+        response = jsonify(hit[1])
+        response.headers["Cache-Control"] = "no-store, max-age=0"
+        return response
     con = db()
     try:
         traders = con.execute("SELECT COUNT(*) AS c FROM users").fetchone()["c"]
@@ -2414,7 +2593,34 @@ def api_stats():
         rewarded = con.execute("SELECT COALESCE(SUM(sol),0) AS s FROM rewards WHERE claimed=1").fetchone()["s"]
     finally:
         con.close()
-    return jsonify(traders=traders, trades=trades, rewarded=rewarded)
+    payload = dict(traders=traders, trades=trades, rewarded=rewarded)
+    _cache["stats:api"] = (time.time(), payload)
+    response = jsonify(payload)
+    response.headers["Cache-Control"] = "no-store, max-age=0"
+    return response
+
+
+def start_render_cache_warmer():
+    """Warm frequently visited Render data off the first user's request path."""
+    def warm_loop():
+        while True:
+            try:
+                cached_background("sol", 3, lambda: get_token(WSOL))
+                cached_background("trending", 45, build_trending, default=[], empty_ttl=5)
+                cached_background("board:all", 15, alltime_board, default=[])
+                board = _cache.get("leaderboard:api")
+                if not board or time.time() - board[0] >= 8:
+                    _start_leaderboard_refresh()
+                with app.app_context():
+                    api_stats()
+            except Exception:
+                app.logger.debug("Render cache warmer cycle failed", exc_info=True)
+            time.sleep(10)
+
+    threading.Thread(target=warm_loop, name="render-cache-warmer", daemon=True).start()
+
+
+start_render_cache_warmer()
 
 
 if __name__ == "__main__":

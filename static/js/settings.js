@@ -6,7 +6,8 @@ function renderClaimState() {
   const state = $("autoClaimState"), enabled = !!(S && S.auto_claim);
   state.dataset.enabled = String(enabled);
   state.classList.toggle("saving", claimSaving);
-  state.textContent = claimSaving ? "Saving your preference…" : enabled
+  state.textContent = claimSaving ? "Saving your preference…" : !S
+    ? "Loading your reward preference…" : enabled
     ? "ON · Eligible prizes will be credited automatically at payout."
     : "OFF · Prizes will stay here until you claim them.";
 }
@@ -59,12 +60,27 @@ function render() {
 async function load() {
   if (!window.ME) { $("stLogin").hidden = false; $("stMain").hidden = true; return; }
   $("stLogin").hidden = true; $("stMain").hidden = false;
+  $("autoClaim").disabled = true;
+  renderClaimState();
   try {
-    const r = await fetch("/api/settings");
-    if (!r.ok) return;
+    const r = await fetch("/api/settings", { cache: "no-store" });
+    if (!r.ok) {
+      $("autoClaimState").textContent = "Couldn't load this preference. Refresh to try again.";
+      return;
+    }
     S = await r.json();
     render();
-  } catch (e) { /* ignore */ }
+  } catch (e) { $("autoClaimState").textContent = "Couldn't load this preference. Check your connection and refresh."; }
+}
+
+async function syncClaimPreference(fallback) {
+  try {
+    const r = await fetch("/api/settings", { cache: "no-store" });
+    if (r.ok) { S = await r.json(); render(); return; }
+  } catch (e) { /* use the last confirmed preference below */ }
+  if (S) S.auto_claim = fallback;
+  $("autoClaim").checked = fallback;
+  renderClaimState();
 }
 
 $("stChips").addEventListener("click", e => {
@@ -87,13 +103,28 @@ $("autoClaim").addEventListener("change", async () => {
   try {
     const res = await api("/api/settings", { auto_claim: next });
     if (!res.ok) {
-      S.auto_claim = previous; input.checked = previous;
+      await syncClaimPreference(previous);
       toast(res.data.error || "Couldn't save reward setting");
     } else {
-      toast(next ? "Automatic reward claims are on" : "Manual reward claims are on");
+      S.auto_claim = !!res.data.auto_claim;
+      input.checked = S.auto_claim;
+      if (res.data.balance_sol != null) {
+        S.sol = Number(res.data.balance_sol);
+        if (window.ME) window.ME.sol = S.sol;
+        paintBal();
+      }
+      S.unclaimed_sol = Number(res.data.unclaimed_sol || 0);
+      S.unclaimed_n = Number(res.data.unclaimed_n || 0);
+      if (Number(res.data.claimed_sol) > 0) {
+        toast("+" + Number(res.data.claimed_sol).toFixed(4) + " demo SOL credited");
+        if (Array.isArray(res.data.claimed_rewards) && res.data.claimed_rewards.length) showCelebration(res.data.claimed_rewards);
+      } else {
+        toast(S.auto_claim ? "Automatic reward claims are on" : "Manual reward claims are on");
+      }
+      render();
     }
   } catch (e) {
-    S.auto_claim = previous; input.checked = previous; toast("Couldn't save reward setting");
+    await syncClaimPreference(previous); toast("Couldn't save reward setting");
   } finally {
     claimSaving = false; input.disabled = false; renderClaimState();
   }

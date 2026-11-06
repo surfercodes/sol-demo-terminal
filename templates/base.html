@@ -15,7 +15,7 @@
   <link rel="stylesheet" href="{{ url_for('static', filename='css/v2.css', v=23) }}">
   <link rel="stylesheet" href="{{ url_for('static', filename='css/v3.css', v=23) }}">
   <link rel="stylesheet" href="{{ url_for('static', filename='css/v4.css', v=4) }}">
-  <link rel="stylesheet" href="{{ url_for('static', filename='css/v5.css', v=2) }}">
+  <link rel="stylesheet" href="{{ url_for('static', filename='css/v5.css', v=3) }}">
 </head>
 <body class="{% block bodyclass %}{% endblock %}">
   <header class="nav">
@@ -103,7 +103,7 @@
   </div>
   <button class="app-install" id="appInstall" type="button" hidden><span>＋</span> Install SOL Demo</button>
   <div class="toast" id="toast"></div>
-  <script src="{{ url_for('static', filename='js/common.js', v=27) }}"></script>
+  <script src="{{ url_for('static', filename='js/common.js', v=28) }}"></script>
   <script src="{{ url_for('static', filename='js/pnl-card.js', v=1) }}"></script>
   {% block scripts %}{% endblock %}
   <script src="{{ url_for('static', filename='js/motion.js', v=26) }}"></script>

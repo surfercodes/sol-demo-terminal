@@ -5,9 +5,10 @@ function esc(s) {
 
 function profileAvatarHTML(src, name, cls = "user-avatar") {
   const safeSrc = typeof src === "string" && (/^data:image\//i.test(src) || /^https:\/\//i.test(src) || src.startsWith("/static/") || /^\/api\/avatar\/[A-Za-z0-9_]{3,16}(\?v=[a-f0-9]+)?$/.test(src)) ? src : "";
+  const avatarClass = [...new Set(["user-avatar", ...String(cls || "").split(/\s+/).filter(Boolean)])].join(" ");
   return safeSrc
-    ? `<span class="${cls}"><img src="${esc(safeSrc)}" alt="" loading="lazy"></span>`
-    : `<span class="${cls} fallback">${esc((name || "?").slice(0, 1).toUpperCase())}</span>`;
+    ? `<span class="${avatarClass}"><img src="${esc(safeSrc)}" alt="" loading="lazy" decoding="async"></span>`
+    : `<span class="${avatarClass} fallback">${esc((name || "?").slice(0, 1).toUpperCase())}</span>`;
 }
 
 // 3000 -> "3K", 1250000 -> "1.3M"
@@ -137,7 +138,7 @@ function paintAuth() {
 }
 async function loadMe() {
   try {
-    const r = await fetch("/api/me");
+    const r = await fetch("/api/me", { cache: "no-store" });
     window.ME = (await r.json()).user;
   } catch (e) { /* stay logged out in the UI */ }
   window.ME_LOADED = true;
@@ -153,7 +154,7 @@ async function loadMe() {
 }
 
 let heartbeatBusy=false;
-async function activityHeartbeat(){if(!window.ME||heartbeatBusy||document.visibilityState!=="visible")return;heartbeatBusy=true;try{const r=await fetch("/api/activity/heartbeat",{method:"POST",headers:{"Content-Type":"application/json"},body:"{}"});if(r.ok){const d=await r.json();window.notifyAchievementUnlocks(d.new_achievements);}}catch(e){}finally{heartbeatBusy=false;}}
+async function activityHeartbeat(){if(!window.ME||heartbeatBusy||document.visibilityState!=="visible")return;heartbeatBusy=true;try{const r=await fetch("/api/activity/heartbeat",{method:"POST",headers:{"Content-Type":"application/json"},body:"{}",cache:"no-store"});if(r.ok){const d=await r.json();window.notifyAchievementUnlocks(d.new_achievements);if(Array.isArray(d.celebrate)&&d.celebrate.length)showCelebration(d.celebrate);}}catch(e){}finally{heartbeatBusy=false;}}
 setInterval(activityHeartbeat,60000);
 document.addEventListener("visibilitychange",()=>{if(document.visibilityState==="visible")activityHeartbeat();});
 
@@ -613,13 +614,19 @@ setInterval(ping, 30000);
 document.addEventListener("visibilitychange", ping);
 
 // "you won the leaderboard" card. The server hands each reward out ONCE.
+let lastCelebrationKey = "";
 function showCelebration(list) {
   if (!list || !list.length) return;
+  const $c = id => document.getElementById(id);
+  const modal = $c("celeModal");
+  if (!modal) return;
+  const key = list.map(r => r.id || `${r.day}:${r.place}:${r.sol}`).join("|");
+  if (key === lastCelebrationKey) return;
+  lastCelebrationKey = key;
   const total = list.reduce((s, r) => s + r.sol, 0);
   const unclaimed = list.filter(r => !r.claimed).reduce((s, r) => s + r.sol, 0);
   const best = list.reduce((a, r) => r.place < a.place ? r : a, list[0]);
   const medal = n => n === 1 ? "🥇" : n === 2 ? "🥈" : n === 3 ? "🥉" : "🏅";
-  const $c = id => document.getElementById(id);
   $c("celeIcon").textContent = medal(best.place);
   $c("celeTitle").textContent = list.length === 1
     ? "You finished #" + best.place + " on the leaderboard!"
@@ -631,8 +638,11 @@ function showCelebration(list) {
     `<div class="cele-row"><span>${medal(r.place)} #${r.place} · ${esc(r.day)}</span><b class="${r.profit_sol >= 0 ? "up" : "dn"}">${solMoney(r.profit_sol, true)}</b><span class="up">+${r.sol} SOL</span></div>`).join("");
   $c("celeClaim").hidden = unclaimed <= 0;
   $c("celeClose").textContent = unclaimed > 0 ? "Not now" : "Awesome!";
-  $c("celeModal").hidden = false;
-  api("/api/rewards/seen").catch(() => {});
+  modal.hidden = false;
+  // Only acknowledge the reward after the modal has been painted on screen.
+  requestAnimationFrame(() => setTimeout(() => {
+    if (!modal.hidden && getComputedStyle(modal).display !== "none") api("/api/rewards/seen");
+  }, 600));
   setTimeout(() => confetti(window.innerWidth / 2, window.innerHeight / 3, 80), 250);
   setTimeout(() => confetti(window.innerWidth / 3, window.innerHeight / 2, 40), 650);
   setTimeout(() => { const modal=$c("celeModal"); if(modal && !modal.hidden) modal.hidden=true; }, 9000);
