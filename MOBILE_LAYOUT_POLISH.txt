@@ -1,0 +1,13 @@
+SOL DEMO TERMINAL — MOBILE LAYOUT POLISH
+
+Changes in this update:
+1. Home-page Atlas parachute gift now stays near the upper-left on mobile instead of floating near the bottom navigation. Its drop animation is tuned for that position.
+2. About > Ads & partner quests now stacks the Discord link and task-completion control into separate, full-width rows on narrow screens. This prevents the link text from spilling over the icon/button area or overlapping the completion button.
+3. The mobile install prompt is reduced in size and automatically fades out after the visitor scrolls into the page. It reappears near the top, reducing overlap with cards and the bottom navigation.
+4. CSS and JavaScript asset versions were bumped to invalidate stale browser cache entries.
+5. Reduced-motion preferences remain respected.
+
+No database schema or user data was changed by this UI-only update.
+
+Deployment:
+Replace the repository files with these files and deploy through the existing Render service. No database reset or migration is needed. After deployment, on mobile reload the site once (or clear only the site's cached files if the old CSS persists).

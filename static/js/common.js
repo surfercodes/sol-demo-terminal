@@ -1060,8 +1060,14 @@ document.getElementById("celeClaim").addEventListener("click", async () => {
   if ('serviceWorker' in navigator) window.addEventListener('load', () => navigator.serviceWorker.register('/sw.js').catch(() => {}));
   if (!mobile || standalone || !btn) return;
   let promptEvent = null;
-  const show = () => { btn.hidden = false; };
-  window.addEventListener('beforeinstallprompt', e => { e.preventDefault(); promptEvent = e; show(); });
+  const show = () => { btn.hidden = false; syncScrollVisibility(); };
+  const syncScrollVisibility = () => {
+    btn.classList.toggle('is-scroll-hidden', window.scrollY > 120);
+  };
+  window.addEventListener('scroll', syncScrollVisibility, { passive: true });
+  window.addEventListener('pageshow', syncScrollVisibility);
+  const beforeInstall = e => { e.preventDefault(); promptEvent = e; show(); };
+  window.addEventListener('beforeinstallprompt', beforeInstall);
   // iOS Safari has no beforeinstallprompt event; show the manual install path.
   if (/iPhone|iPad|iPod/i.test(navigator.userAgent)) show();
   btn.addEventListener('click', async () => {

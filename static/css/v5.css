@@ -309,3 +309,88 @@
 .tip-ledger-note{white-space:pre-wrap;overflow-wrap:anywhere}
 @media(max-width:480px){.tip-currency-head{align-items:flex-start}.tip-currency-toggle{width:100%}.tip-currency-toggle button{flex:1}}
 @media(prefers-reduced-motion:reduce){.tip-currency-toggle button{transition:none}}
+
+/* Mobile polish: keep partner actions in their own rows and clear of each other. */
+@media(max-width:700px){
+  .ads-quest-head>div{min-width:0;flex:1 1 auto}
+  .ads-quest-head .ab-h{font-size:clamp(20px,5.8vw,26px);line-height:1.12;overflow-wrap:anywhere}
+  .ads-quest-mark{flex:0 0 42px}
+  .ads-quest-card{
+    display:grid!important;
+    grid-template-columns:44px minmax(0,1fr)!important;
+    grid-template-rows:auto auto auto;
+    align-items:center;
+    gap:10px 11px;
+    min-width:0;
+  }
+  .ads-quest-art{grid-column:1;grid-row:1;align-self:start}
+  .ads-quest-copy{grid-column:2;grid-row:1;min-width:0;padding-right:12px}
+  .ads-discord-link,
+  .ads-task-confirm{
+    display:flex!important;
+    grid-column:1 / -1!important;
+    width:100%!important;
+    min-width:0!important;
+    min-height:44px;
+    box-sizing:border-box!important;
+    margin:0!important;
+    padding:10px 12px!important;
+    white-space:normal!important;
+    line-height:1.25;
+    text-align:center;
+    justify-self:stretch;
+    overflow-wrap:anywhere;
+  }
+  .ads-discord-link{grid-row:2!important}
+  .ads-task-confirm{grid-row:3!important}
+  .ads-task-check{top:8px;right:10px;pointer-events:none}
+  .ads-quest-foot{align-items:flex-start;flex-direction:column;gap:9px}
+
+  /* The rare drop stays visible near the upper-left, not behind the bottom nav. */
+  .rare-parachute-gift{
+    top:calc(env(safe-area-inset-top,0px) + 98px)!important;
+    left:11px!important;
+    right:auto!important;
+    bottom:auto!important;
+    width:78px;
+    box-sizing:border-box;
+    transform:translateY(-105px) rotate(-5deg);
+  }
+  .rare-parachute-gift.gift-dropping{
+    animation:atlas-gift-drop-mobile 2.6s cubic-bezier(.18,.75,.28,1) forwards!important;
+  }
+  .gift-parachute{transform:scale(.84);transform-origin:center bottom}
+  .gift-crate{width:34px;height:29px;font-size:20px}
+
+  /* Keep install visible at the top of the page, but out of the way while scrolling. */
+  .app-install{
+    right:12px;
+    bottom:calc(78px + env(safe-area-inset-bottom,0px));
+    max-width:min(142px,calc(100vw - 24px));
+    min-height:42px;
+    padding:9px 12px;
+    font-size:12px;
+    line-height:1.15;
+    white-space:nowrap;
+    transition:opacity .2s ease,transform .2s ease,filter .2s ease;
+  }
+  .app-install.is-scroll-hidden{opacity:0;pointer-events:none;transform:translateY(10px)}
+}
+@keyframes atlas-gift-drop-mobile{
+  0%{opacity:0;transform:translateY(-105px) rotate(-8deg)}
+  14%{opacity:1}
+  66%{opacity:1;transform:translateY(7px) rotate(4deg)}
+  82%{transform:translateY(-4px) rotate(-2deg)}
+  100%{opacity:1;transform:translateY(0) rotate(0)}
+}
+@media(max-width:380px){
+  .ads-quest-card{grid-template-columns:40px minmax(0,1fr)!important;padding:10px}
+  .ads-quest-art{width:39px;height:39px}
+  .ads-quest-copy>span{font-size:10px;overflow-wrap:anywhere}
+  .rare-parachute-gift{left:8px!important;width:74px}
+}
+@media(prefers-reduced-motion:reduce){
+  .rare-parachute-gift.gift-dropping{animation:none!important;opacity:1;transform:none}
+  .app-install{transition:none!important}
+}
+
