@@ -1,3 +1,4 @@
+(()=>{
 const replayRoot=document.getElementById('tradeReplay'),tradeId=replayRoot?.dataset.trade;
 const $r=id=>document.getElementById(id);
 const esc=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -194,3 +195,4 @@ $r('rpPlay')?.addEventListener('click',()=>{if(replayData)playReplay();else load
 $r('replayBack')?.addEventListener('click',event=>{let sameOrigin=false;try{sameOrigin=!!document.referrer&&new URL(document.referrer).origin===location.origin;}catch(_){}if(sameOrigin&&history.length>1){event.preventDefault();history.back();}});
 window.__REPLAY_STARTED__=true;
 load();
+})();

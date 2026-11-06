@@ -51,7 +51,10 @@ function render() {
 }
 
 function tradeRow(t) {
-  if(t.side==='reward') return `<div class="tr reward-transaction"><span class="tag reward">REWARD</span><span><b>Daily leaderboard reward</b> <span class="mut">${esc(t.ca.replace('daily-reward:',''))}</span></span><span class="up">+${Number(t.sol||0).toFixed(2)} demo SOL</span><span class="tm mut">${ago(t.ts)}</span></div>`;
+  if(t.side==='reward') {
+    const day=String(t.ca||'').replace(/^daily-reward:/,'');
+    return `<button class="tr reward-transaction" type="button" data-reward-day="${esc(day)}" aria-label="Show reward celebration for ${esc(day)}"><span class="tag reward">REWARD</span><span><b>Daily leaderboard reward</b> <span class="mut">${esc(day)}</span><small class="reward-reopen-hint">View celebration again</small></span><span class="up">+${Number(t.sol||0).toFixed(2)} demo SOL</span><span class="tm mut">${ago(t.ts)}</span></button>`;
+  }
   return `<div class="tr">
     <span class="tag ${t.side}">${t.exit_reason ? esc(t.exit_reason) : (t.side === "buy" ? "BUY" : "SELL")}</span>
     <span><b>${esc(t.symbol)}</b> <span class="mut">${esc(compact(t.tokens))}</span></span>
@@ -99,9 +102,24 @@ function start() {
 }
 
 $("pfTrades").addEventListener("click", e => {
+  const reward=e.target.closest(".reward-transaction[data-reward-day]");
+  if(reward){openRewardCelebration(reward.dataset.rewardDay,reward);return;}
   const b=e.target.closest(".pnl-download"); if(!b)return;
   try { window.downloadPnlCard(JSON.parse(b.dataset.trade)); } catch(err) { toast("Couldn't create that PNL card"); }
 });
+
+async function openRewardCelebration(day,row) {
+  if(!/^\d{4}-\d{2}-\d{2}$/.test(day||"")){toast("Reward details are unavailable");return;}
+  row.disabled=true;
+  try {
+    const response=await fetch(`/api/rewards/day/${encodeURIComponent(day)}`,{cache:"no-store"});
+    const data=await response.json();
+    if(!response.ok)throw new Error(data.error||"Reward details unavailable");
+    if(!Array.isArray(data.rewards)||!data.rewards.length){toast("No reward details were found for that day");return;}
+    window.showRewardCelebration(data.rewards,{replay:true});
+  } catch(error) { toast(error.message||"Couldn't open that reward celebration"); }
+  finally { row.disabled=false; }
+}
 
 $("pfGrid").addEventListener("click", e => {
   const c = e.target.closest(".card[data-ca]");

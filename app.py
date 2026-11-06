@@ -33,6 +33,7 @@ app.config["SEND_FILE_MAX_AGE_DEFAULT"] = 3600
 DEX = "https://api.dexscreener.com"
 WSOL = "So11111111111111111111111111111111111111112"
 CA_RE = re.compile(r"^[1-9A-HJ-NP-Za-km-z]{32,44}$")
+PROFILE_THEME_IDS = ("theme_slate", "theme_ocean", "theme_ember", "theme_gold", "theme_legend")
 
 _cache = {}  # key -> (timestamp, data)
 
@@ -585,6 +586,14 @@ def init_db():
             con.execute("ALTER TABLE achievement_unlocks ADD COLUMN IF NOT EXISTS notified INTEGER NOT NULL DEFAULT 1")
             con.execute("CREATE TABLE IF NOT EXISTS community_tasks(user_id BIGINT NOT NULL, task TEXT NOT NULL, completed_at BIGINT NOT NULL, PRIMARY KEY(user_id,task))")
             con.execute("CREATE INDEX IF NOT EXISTS idx_achievement_user ON achievement_unlocks(user_id)")
+            con.execute("CREATE TABLE IF NOT EXISTS profile_theme_unlocks(user_id BIGINT NOT NULL, theme TEXT NOT NULL, granted_at BIGINT NOT NULL, PRIMARY KEY(user_id,theme))")
+            theme_grant_migration = con.execute("INSERT INTO meta(key,value) VALUES('kryptoing_profile_themes_v1','1') ON CONFLICT(key) DO NOTHING")
+            if getattr(theme_grant_migration, "rowcount", 0) > 0:
+                for theme in PROFILE_THEME_IDS:
+                    con.execute("INSERT INTO profile_theme_unlocks(user_id,theme,granted_at) "
+                                "SELECT id,?,? FROM users WHERE LOWER(username)=LOWER(?) "
+                                "ON CONFLICT(user_id,theme) DO NOTHING",
+                                (theme, int(time.time()), "kryptoing"))
             # Index the hot leaderboard, profile history, reward-claim and type-ahead paths.
             con.execute("CREATE INDEX IF NOT EXISTS idx_trades_side_ts_user ON trades(side,ts,user_id)")
             con.execute("CREATE INDEX IF NOT EXISTS idx_trades_user_side_ts ON trades(user_id,side,ts DESC)")
@@ -687,6 +696,14 @@ def init_db():
         con.execute("ALTER TABLE achievement_unlocks ADD COLUMN notified INTEGER NOT NULL DEFAULT 1")
     con.execute("CREATE TABLE IF NOT EXISTS community_tasks(user_id INTEGER NOT NULL, task TEXT NOT NULL, completed_at INTEGER NOT NULL, PRIMARY KEY(user_id,task))")
     con.execute("CREATE INDEX IF NOT EXISTS idx_achievement_user ON achievement_unlocks(user_id)")
+    con.execute("CREATE TABLE IF NOT EXISTS profile_theme_unlocks(user_id INTEGER NOT NULL, theme TEXT NOT NULL, granted_at INTEGER NOT NULL, PRIMARY KEY(user_id,theme))")
+    theme_grant_migration = con.execute("INSERT INTO meta(key,value) VALUES('kryptoing_profile_themes_v1','1') ON CONFLICT(key) DO NOTHING")
+    if getattr(theme_grant_migration, "rowcount", 0) > 0:
+        for theme in PROFILE_THEME_IDS:
+            con.execute("INSERT INTO profile_theme_unlocks(user_id,theme,granted_at) "
+                        "SELECT id,?,? FROM users WHERE LOWER(username)=LOWER(?) "
+                        "ON CONFLICT(user_id,theme) DO NOTHING",
+                        (theme, int(time.time()), "kryptoing"))
     display_migration = con.execute("INSERT INTO meta(key,value) VALUES('reward_celebration_display_ack_v1','1') ON CONFLICT(key) DO NOTHING")
     if getattr(display_migration, "rowcount", 0) > 0:
         yesterday = time.strftime("%Y-%m-%d", time.gmtime(int(time.time() // 86400 * 86400) - 86400))
@@ -1902,11 +1919,12 @@ def api_profile_me():
         refresh_achievements(con, uid)
         u = con.execute("SELECT username,display_name,bio,avatar,profile_theme FROM users WHERE id=?", (uid,)).fetchone()
         unlocked = [r["achievement"] for r in con.execute("SELECT achievement FROM achievement_unlocks WHERE user_id=?", (uid,)).fetchall()]
+        theme_grants = {r["theme"] for r in con.execute("SELECT theme FROM profile_theme_unlocks WHERE user_id=?", (uid,)).fetchall()}
     finally:
         con.close()
     if not u:
         return jsonify(error="Account not found"), 404
-    available = sorted({ACHIEVEMENTS[k][2] for k in unlocked if k in ACHIEVEMENTS and ACHIEVEMENTS[k][2].startswith("theme_")} | {"theme_slate"})
+    available = sorted({ACHIEVEMENTS[k][2] for k in unlocked if k in ACHIEVEMENTS and ACHIEVEMENTS[k][2].startswith("theme_")} | {"theme_slate"} | theme_grants)
     return jsonify(username=u["username"], display_name=u["display_name"] or u["username"],
                    bio=u["bio"] or "", avatar=u["avatar"], profile_theme=u["profile_theme"] or "theme_slate",
                    available_themes=available)
@@ -1964,7 +1982,8 @@ def api_profile_save():
     con = db()
     try:
         unlocked = [r["achievement"] for r in con.execute("SELECT achievement FROM achievement_unlocks WHERE user_id=?", (uid,)).fetchall()]
-        allowed = {"theme_slate"} | {ACHIEVEMENTS[k][2] for k in unlocked if k in ACHIEVEMENTS and ACHIEVEMENTS[k][2].startswith("theme_")}
+        theme_grants = {r["theme"] for r in con.execute("SELECT theme FROM profile_theme_unlocks WHERE user_id=?", (uid,)).fetchall()}
+        allowed = {"theme_slate"} | {ACHIEVEMENTS[k][2] for k in unlocked if k in ACHIEVEMENTS and ACHIEVEMENTS[k][2].startswith("theme_")} | theme_grants
         if profile_theme not in allowed:
             return jsonify(error="That profile theme is still locked"), 403
         if avatar is None and "avatar" not in d:
@@ -2441,6 +2460,30 @@ def api_rewards_seen():
     finally:
         con.close()
     return jsonify(ok=True)
+
+
+@app.get("/api/rewards/day/<day>")
+def api_reward_celebration(day):
+    uid = session.get("uid")
+    if not uid:
+        return jsonify(error="Log in first"), 401
+    if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", day):
+        return jsonify(error="Invalid reward date"), 400
+    try:
+        if time.strftime("%Y-%m-%d", time.strptime(day, "%Y-%m-%d")) != day:
+            return jsonify(error="Invalid reward date"), 400
+    except ValueError:
+        return jsonify(error="Invalid reward date"), 400
+    con = db()
+    try:
+        rewards = [dict(row) for row in con.execute(
+            "SELECT id,day,place,sol,profit_sol,claimed FROM rewards "
+            "WHERE user_id=? AND day=? ORDER BY place", (uid, day)).fetchall()]
+    finally:
+        con.close()
+    response = jsonify(rewards=rewards)
+    response.headers["Cache-Control"] = "no-store, max-age=0"
+    return response
 
 
 @app.post("/api/account/reset")

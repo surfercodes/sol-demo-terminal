@@ -615,13 +615,13 @@ document.addEventListener("visibilitychange", ping);
 
 // "you won the leaderboard" card. The server hands each reward out ONCE.
 let lastCelebrationKey = "";
-function showCelebration(list) {
+function showCelebration(list, options = {}) {
   if (!list || !list.length) return;
   const $c = id => document.getElementById(id);
   const modal = $c("celeModal");
   if (!modal) return;
   const key = list.map(r => r.id || `${r.day}:${r.place}:${r.sol}`).join("|");
-  if (key === lastCelebrationKey) return;
+  if (key === lastCelebrationKey && !options.replay) return;
   lastCelebrationKey = key;
   const total = list.reduce((s, r) => s + r.sol, 0);
   const unclaimed = list.filter(r => !r.claimed).reduce((s, r) => s + r.sol, 0);
@@ -637,7 +637,7 @@ function showCelebration(list) {
   $c("celeList").innerHTML = list.map(r =>
     `<div class="cele-row"><span>${medal(r.place)} #${r.place} · ${esc(r.day)}</span><b class="${r.profit_sol >= 0 ? "up" : "dn"}">${solMoney(r.profit_sol, true)}</b><span class="up">+${r.sol} SOL</span></div>`).join("");
   $c("celeClaim").hidden = unclaimed <= 0;
-  $c("celeClose").textContent = unclaimed > 0 ? "Not now" : "Awesome!";
+  $c("celeClose").setAttribute("aria-label", "Close reward celebration");
   modal.hidden = false;
   // Only acknowledge the reward after the modal has been painted on screen.
   requestAnimationFrame(() => setTimeout(() => {
@@ -645,8 +645,8 @@ function showCelebration(list) {
   }, 600));
   setTimeout(() => confetti(window.innerWidth / 2, window.innerHeight / 3, 80), 250);
   setTimeout(() => confetti(window.innerWidth / 3, window.innerHeight / 2, 40), 650);
-  setTimeout(() => { const modal=$c("celeModal"); if(modal && !modal.hidden) modal.hidden=true; }, 9000);
 }
+window.showRewardCelebration = showCelebration;
 document.getElementById("celeClose").addEventListener("click", () => { document.getElementById("celeModal").hidden = true; });
 document.getElementById("celeClaim").addEventListener("click", async () => {
   const res = await api("/api/rewards/claim");
