@@ -21,21 +21,24 @@ function imgHTML(p) {
 function render() {
   if (!last || !window.ME) return;
   $("pfUser").textContent = window.ME.username;
-  $("pfTotal").textContent = s2(last.total_sol);
+  $("pfTotal").textContent = s2(last.total_sol) + (last.valuation_complete === false ? " · partial" : "");
+  const valuationNote=$("pfValuationNote");
+  if(valuationNote){valuationNote.hidden=last.valuation_complete!==false;valuationNote.textContent=`${Number(last.unpriced_positions||0)} position${Number(last.unpriced_positions||0)===1?' is':'s are'} not included in this total because a current quote is unavailable.`;}
   $("pfCash").textContent = s2(last.sol);
   const pnl = last.total_sol - last.start_sol;
   $("pfPnl").textContent = s2p(pnl);
   $("pfPnl").className = pnl >= 0 ? "up" : "dn";
 
   $("pfGrid").innerHTML = last.positions.length ? last.positions.map(p => {
-    const cls = p.pnl_sol >= 0 ? "up" : "dn";
-    const pct = (p.pnl_pct >= 0 ? "+" : "") + p.pnl_pct.toFixed(1) + "%";
+    const priced = p.value_sol != null && p.pnl_sol != null;
+    const cls = !priced ? "mut" : (p.pnl_sol >= 0 ? "up" : "dn");
+    const pct = priced ? ` (${p.pnl_pct >= 0 ? "+" : ""}${Number(p.pnl_pct).toFixed(1)}%)` : "";
     return `<div class="card portfolio-position-card" data-ca="${esc(p.ca)}">
       <div class="top">${imgHTML(p)}
         <div><div class="sym">${esc(p.symbol)}</div><div class="nm">${esc(compact(p.tokens))} tokens</div></div></div>
-      <div class="mc">${s2(p.value_sol)}</div>
+      <div class="mc">${priced ? s2(p.value_sol) : "Value unavailable"}</div>
       <div class="row"><span>Market cap</span><b class="card-live-mcap" data-mcap-value="">—</b></div>
-      <div class="row"><span>P&amp;L</span><span class="${cls}">${s2p(p.pnl_sol)} (${pct})</span></div>
+      <div class="row"><span>P&amp;L</span><span class="${cls}">${priced ? s2p(p.pnl_sol)+pct : "Current quote unavailable"}</span></div>
     </div>`;
   }).join("") : '<div class="empty">No open positions yet. Find a coin on Discover and buy it!</div>';
   $("pfGrid").querySelectorAll("img").forEach(im => im.addEventListener("error", () => im.remove()));
@@ -65,7 +68,7 @@ function tradeRow(t) {
     return `<div class="tr tip-transaction ${sent ? 'tip-out' : 'tip-in'}">
       <span class="tag ${sent ? 'tip-sent' : 'tip-received'}">${sent ? 'TIP SENT' : 'TIP RECEIVED'}</span>
       <span><b>${sent ? 'Tipped' : 'Received from'} @${esc(other)}</b>${noteHTML}</span>
-      <span class="${sent ? 'dn' : 'up'}">${sent ? '−' : '+'}${amountText} demo SOL${usdText}</span>
+      <span class="${sent ? 'dn' : 'up'}">${sent ? '−' : '+'}${amountText} demo SOL${usdText}${sent && Number(t.fee_usd)>0 ? `<small class="tip-ledger-usd">+$${Number(t.fee_usd).toFixed(2)} fee</small>` : ''}</span>
       <span class="tm mut">${ago(t.ts)}</span>
     </div>`;
   }
@@ -76,7 +79,7 @@ function tradeRow(t) {
   return `<div class="tr">
     <span class="tag ${t.side}">${t.exit_reason ? esc(t.exit_reason) : (t.side === "buy" ? "BUY" : "SELL")}</span>
     <span><b>${esc(t.symbol)}</b> <span class="mut">${esc(compact(t.tokens))}</span></span>
-    <span>${s2(t.sol)}${t.pnl_sol != null ? ` <span class="${t.pnl_sol >= 0 ? "up" : "dn"}">${s2p(t.pnl_sol)}</span>` : ""}</span>
+    <span>${s2(t.sol)}${Number(t.fee_usd)>0 ? `<small class="tip-ledger-usd">$${Number(t.fee_usd).toFixed(2)} fee</small>` : ""}${t.pnl_sol != null ? ` <span class="${t.pnl_sol >= 0 ? "up" : "dn"}">${s2p(t.pnl_sol)}</span>` : ""}</span>
     <span class="tm mut">${ago(t.ts)}</span>
     ${t.side === "sell" ? `<button class="mini pnl-download" type="button" data-trade="${esc(JSON.stringify(t))}">PNL card ↓</button>` : ""}
   </div>`;
@@ -145,7 +148,7 @@ $("pfGrid").addEventListener("click", e => {
 });
 $("pfOpen").addEventListener("click", () => openAuth("login"));
 $("tradeMore").addEventListener("click", loadOlderTrades);
-$("pfLogout").addEventListener("click", async () => { await api("/api/logout"); location.reload(); });
+$("pfLogout").addEventListener("click", () => window.logoutAndRedirect($("pfLogout")));
 document.addEventListener("me", start);
 document.addEventListener("solprice", render);
 document.addEventListener("curchange", render);

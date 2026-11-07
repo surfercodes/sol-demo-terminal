@@ -27,7 +27,7 @@
     <div class="tk-price">
       <div class="px" id="tkMc">–</div>
       <div class="px2"><span id="tkPrice">–</span><span id="tkChg"></span></div>
-      <div class="tk-mc-refresh-row"><div class="quote-source" id="quoteSource">LIVE · DEXSCREENER</div><button class="tk-mc-refresh" id="tkMcRefresh" type="button" aria-label="Refresh market cap only" title="Refresh market cap"><span aria-hidden="true">↻</span><small>Refresh MC</small></button></div>
+      <div class="tk-mc-refresh-row"><div class="quote-source" id="quoteSource">CHECKING QUOTE</div><button class="tk-mc-refresh" id="tkMcRefresh" type="button" aria-label="Refresh current pool quote" title="Refresh current pool quote"><span aria-hidden="true">↻</span><small>Refresh Quote</small></button></div>
     </div>
   </div>
   <div class="err" id="tkErr"></div>
@@ -63,7 +63,7 @@
 
       <!-- Position insight lives under the chart, away from the BUY/SELL controls. -->
       <div class="pos" id="posBox" hidden>
-        <div class="pos-top"><span class="live"><i></i> Open position</span><button class="mini" id="posShare">Share</button></div>
+        <div class="pos-top"><span class="live"><i></i> Open position</span><button class="mini" id="posShare" type="button">Share</button></div>
         <div class="pos-row2">
           <div class="pos-big" id="posVal">–</div>
           <div class="pos-r"><div id="posPnl">–</div><b class="pct" id="posPct">–</b></div>
@@ -149,6 +149,7 @@
         </div>
         <div class="quick" id="quick"></div>
         <div class="maxhint" id="maxHint"></div>
+        <div class="tk-quote-note" id="tkQuoteDisclosure" role="note">Quotes use the selected pool's latest indexed provider snapshot. A provider can lag behind on-chain swaps; orders pause when a usable quote cannot be verified.</div>
 
         <div class="recv"><span id="recvLbl">You receive ≈</span><b id="recvTxt">–</b></div>
         <button class="act buy" id="act">
@@ -156,7 +157,7 @@
           <span class="fx l"><span class="spin"></span></span>
           <span class="fx t"><svg class="tick" viewBox="0 0 24 24"><path d="M5 13l4 4L19 7"/></svg></span>
         </button>
-        <div class="hint">Demo trading at real market prices. No fees.</div>
+        <div class="hint">Paper fills use the latest indexed pool snapshot and may lag on-chain activity. $0.10 demo fee per order.</div>
         <div class="tbond"><div class="press-top"><span>Bonding curve</span><b id="tgPct">–</b></div>
           <div class="grad"><div id="tgBar" style="width:0"></div></div></div>
       </div>
@@ -184,4 +185,4 @@
 </div>
 <div class="sheet-bg" id="sheetBg"></div>
 {% endblock %}
-{% block scripts %}<script src="{{ url_for('static', filename='js/token.js', v=30) }}"></script>{% endblock %}
+{% block scripts %}<script src="{{ url_for('static', filename='js/token.js', v=36) }}"></script>{% endblock %}

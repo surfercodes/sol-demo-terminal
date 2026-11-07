@@ -225,17 +225,27 @@ window.openTipModal = function(username) {
   setTipCurrency("sol");
   document.getElementById("tipSend").disabled = false;
   document.getElementById("tipSend").classList.remove("is-sending");
-  document.getElementById("tipSend").textContent = "✦ Send demo tip";
+  document.getElementById("tipSend").textContent = "↗ Send demo SOL";
   document.getElementById("tipModal").hidden = false;
   setTimeout(() => document.getElementById("tipAmount").focus(), 80);
 };
 (function bindTipModal() {
   const modal = document.getElementById("tipModal");
+  const sentModal=document.getElementById("tipSentModal");
+  const closeSent=()=>{if(sentModal)sentModal.hidden=true;};
+  if(sentModal){
+    document.getElementById("tipSentClose").addEventListener("click",closeSent);
+    document.getElementById("tipSentDone").addEventListener("click",closeSent);
+    sentModal.addEventListener("click",e=>{if(e.target===sentModal)closeSent();});
+  }
   if (!modal) return;
   const close = () => { if (tipSaving) return; modal.hidden = true; };
   document.getElementById("tipClose").addEventListener("click", close);
   modal.addEventListener("click", e => { if (e.target === modal) close(); });
-  document.addEventListener("keydown", e => { if (e.key === "Escape" && !modal.hidden) close(); });
+  document.addEventListener("keydown", e => {
+    if (e.key === "Escape" && !modal.hidden) close();
+    if (e.key === "Escape" && sentModal && !sentModal.hidden) closeSent();
+  });
   document.querySelectorAll("[data-tip-currency]").forEach(button => button.addEventListener("click", () => setTipCurrency(button.dataset.tipCurrency)));
   document.getElementById("tipAmount").addEventListener("input", updateTipConversionPreview);
   document.getElementById("tipNote").addEventListener("input", e => {
@@ -273,7 +283,7 @@ window.openTipModal = function(username) {
     const result = await api("/api/tip", { recipient: activeTipRecipient, amount, currency: tipCurrency, note, request_id: tipRequestId });
     if (!result.ok) {
       error.textContent = result.data.error || "Tip could not be sent. Please retry.";
-      tipSaving = false; button.disabled = false; button.classList.remove("is-sending"); button.textContent = "✦ Send demo tip";
+      tipSaving = false; button.disabled = false; button.classList.remove("is-sending"); button.textContent = "↗ Send demo SOL";
       if (result.data.balance_sol != null && window.ME) { window.ME.sol = Number(result.data.balance_sol); paintBal(); }
       return;
     }
@@ -283,29 +293,47 @@ window.openTipModal = function(username) {
     const recipient = result.data.recipient || activeTipRecipient;
     modal.hidden = true; tipSaving = false; tipRequestId = "";
     button.classList.remove("is-sending");
-    const usdDetail = result.data.amount_usd != null ? ` (≈ ${tipUsd(Number(result.data.amount_usd))} USD)` : "";
-    toast(`${sentText} demo SOL${usdDetail} sent to @${recipient}`);
-    confetti(window.innerWidth / 2, window.innerHeight / 2, 44);
+    const feeSol = Number(result.data.fee_sol || 0);
+    const totalDebit = Number(result.data.total_debit_sol || (sentAmount + feeSol));
+    document.getElementById("tipSentMessage").textContent = `Your demo tip was delivered to @${recipient}.`;
+    document.getElementById("tipSentAmount").textContent = `${sentText} demo SOL`;
+    document.getElementById("tipSentFee").textContent = `$${Number(result.data.fee_usd || 0.10).toFixed(2)} · ${feeSol.toFixed(6)} SOL`;
+    document.getElementById("tipSentTotal").textContent = `${totalDebit.toFixed(6)} demo SOL`;
+    const receiptNote=document.getElementById("tipSentNote");
+    receiptNote.textContent=note; receiptNote.hidden=!note;
+    document.getElementById("tipSentModal").hidden=false;
+    confetti(window.innerWidth / 2, window.innerHeight / 3, 44);
     document.dispatchEvent(new CustomEvent("demo-tip-sent", { detail: result.data }));
-    button.disabled = false; button.textContent = "✦ Send demo tip";
+    button.disabled = false; button.textContent = "↗ Send demo SOL";
   });
 })();
 
-// ---- live SOL price in the header (every 5 seconds) ----
+// ---- live SOL price in the header (every 12 seconds to reduce API and DB pressure) ----
+window.SOL_PRICE_TS = 0;
 async function updateSol() {
   try {
-    const r = await fetch("/api/sol");
+    const r = await fetch("/api/sol", { cache: "no-store" });
+    if (!r.ok) throw new Error("SOL reference quote unavailable");
     const d = await r.json();
-    if (d.price) {
-      window.SOL_PRICE = d.price;
+    const usable = Number.isFinite(Number(d.price)) && Number(d.price) > 0
+      && !d.quote_stale && Number(d.quote_age_ms) <= 12000;
+    window.SOL_PRICE = usable ? Number(d.price) : null;
+    window.SOL_PRICE_TS = usable ? Date.now() : 0;
+    const priceNode = document.querySelector("#solPrice .sol-live-price");
+    if (priceNode) priceNode.textContent = usable ? "$" + window.SOL_PRICE.toFixed(2) : "—";
+    document.dispatchEvent(new Event("solprice"));
+  } catch (e) {
+    // Do not let a failed refresh leave an old SOL/USD conversion looking current.
+    if (!window.SOL_PRICE_TS || Date.now() - window.SOL_PRICE_TS > 15000) {
+      window.SOL_PRICE = null;
       const priceNode = document.querySelector("#solPrice .sol-live-price");
-      if (priceNode) priceNode.textContent = "$" + d.price.toFixed(2);
+      if (priceNode) priceNode.textContent = "—";
       document.dispatchEvent(new Event("solprice"));
     }
-  } catch (e) { /* keep the old price on network errors */ }
+  }
 }
 updateSol();
-setInterval(updateSol, 5000);
+setInterval(updateSol, 12000);
 
 // ---- login state ----
 window.ME = null;          // {username, sol} when logged in
@@ -675,6 +703,31 @@ async function searchCA(raw, errEl) {
   } catch (e) { if (errEl) errEl.textContent = "Network error, try again."; }
 }
 
+async function logoutAndRedirect(button) {
+  if (button) { button.disabled = true; button.textContent = "Logging out…"; }
+  try {
+    const response = await fetch("/api/logout", {
+      method: "POST", credentials: "same-origin", cache: "no-store",
+      headers: { "Cache-Control": "no-cache", "Pragma": "no-cache" }
+    });
+    if (!response.ok) throw new Error("Logout request failed");
+    const verify = await fetch("/api/me?verify=" + Date.now(), {
+      credentials: "same-origin", cache: "no-store",
+      headers: { "Cache-Control": "no-cache", "Pragma": "no-cache" }
+    });
+    if (!verify.ok) throw new Error("Could not verify logout");
+    const state = await verify.json();
+    if (state && state.user) throw new Error("The server session is still active");
+    window.ME = null;
+    window.ME_LOADED = true;
+    location.replace("/?signed_out=" + Date.now());
+  } catch (error) {
+    if (button) { button.disabled = false; button.textContent = "Log out"; }
+    if (window.toast) toast("Couldn't confirm logout. Please try again.");
+  }
+}
+window.logoutAndRedirect = logoutAndRedirect;
+
 // Shared market-cap-only refresh for visible token/position cards. One batched request
 // keeps cards aligned to the same deepest-pool selection used by the token page.
 let cardMcapBusy = false;
@@ -689,23 +742,34 @@ async function refreshCardMarketCaps() {
     for (let i = 0; i < cas.length; i += 30) {
       const batch = cas.slice(i, i + 30);
       const r = await fetch("/api/market-caps?ca=" + encodeURIComponent(batch.join(",")), { cache: "no-store" });
-      if (!r.ok) continue;
+      if (!r.ok) {
+        cards.forEach(node => {
+          const ca = node.closest("[data-ca]")?.dataset.ca;
+          if (batch.includes(ca)) {
+            node.textContent = "MC unavailable";
+            node.title = "The market-data provider did not confirm a current market cap; previous value cleared.";
+          }
+        });
+        continue;
+      }
       const d = await r.json();
       const quotes = d.quotes || {};
       cards.forEach(node => {
         const ca = node.closest("[data-ca]")?.dataset.ca;
         if (!batch.includes(ca) || !Object.prototype.hasOwnProperty.call(quotes, ca)) return;
-        const quote = quotes[ca] || {};
-        if (quote.mcap == null) {
-          if (!node.textContent.trim() || node.textContent.trim() === "—") node.textContent = "N/A";
-          return; // do not erase a previous verified value when a source omits MC
+        const quote = quotes[ca] || { status:"unavailable", mcap:null };
+        if (quote.mcap == null || !Number.isFinite(Number(quote.mcap)) || Number(quote.mcap) <= 0) {
+          node.textContent = quote.status === "no_pair" ? "Pool unavailable" : "MC unavailable";
+          node.title = "The selected pool did not provide a current market-cap value.";
+          return;
         }
         node.textContent = "$" + compact(Number(quote.mcap));
-        node.title = "Market cap reported by " + (quote.source || "market data provider");
+        node.title = "Market cap reported by " + (quote.source || "DexScreener") +
+          (d.checked_at ? " · checked " + new Date(d.checked_at * 1000).toLocaleTimeString() : "");
       });
     }
   } catch (_) {
-    // Preserve the last visible quote during a provider/network interruption.
+    cards.forEach(node => { node.textContent = "MC unavailable"; node.title = "Market-cap refresh failed; previous value cleared."; });
   } finally { cardMcapBusy = false; }
 }
 setTimeout(refreshCardMarketCaps, 1200);

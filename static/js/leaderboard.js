@@ -54,7 +54,7 @@ function render() {
     if (!html) html = '<div class="empty">No closed trades in the last seven days yet.</div>';
   } else if (tab === "alltime") {
     html = D.alltime.map((r, i) => row(i, r.rank, r.username, r.online, pct(r.return_pct), r.return_pct >= 0 ? "up" : "dn",
-      `Value ${solMoney(r.total_sol)} · realized <span class="${r.realized_sol >= 0 ? "up" : "dn"}">${solMoney(r.realized_sol, true)}</span> · ${r.wins}W ${r.losses}L`,
+      `Value ${solMoney(r.total_sol)}${r.valuation_complete===false?` · ${Number(r.unpriced_positions||0)} unpriced position(s)`:""} · realized <span class="${r.realized_sol >= 0 ? "up" : "dn"}">${solMoney(r.realized_sol, true)}</span> · ${r.wins}W ${r.losses}L`,
       r.win_rate, anim, r.avatar, r.display_name)).join("");
     if (!html) html = '<div class="empty">No traders yet.</div>';
   } else {

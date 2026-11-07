@@ -7,7 +7,8 @@
 </div>
 
 <div id="pfMain" hidden>
-  <div class="pf-top"><h2 id="pfUser"></h2><span><a class="mini" href="/settings">⚙ Settings</a> <button class="mini" id="pfLogout">Log out</button></span></div>
+  <div class="pf-top"><h2 id="pfUser"></h2><span><a class="mini" href="/settings">⚙ Settings</a> <button class="mini" id="pfLogout" type="button">Log out</button></span></div>
+  <p class="valuation-note" id="pfValuationNote" hidden>Some token quotes are unavailable. Unpriced positions are excluded from the total until a current pool quote can be verified.</p>
   <div class="stats three">
     <div class="stat"><span>Total value</span><b id="pfTotal">–</b></div>
     <div class="stat"><span>Cash</span><b id="pfCash">–</b></div>
@@ -20,4 +21,4 @@
   <div class="trade-more-wrap" id="tradeMoreWrap" hidden><button class="cta2" id="tradeMore" type="button">Load older trades</button></div>
 </div>
 {% endblock %}
-{% block scripts %}<script src="{{ url_for('static', filename='js/portfolio.js', v=23) }}"></script>{% endblock %}
+{% block scripts %}<script src="{{ url_for('static', filename='js/portfolio.js', v=26) }}"></script>{% endblock %}

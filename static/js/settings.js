@@ -124,7 +124,7 @@ $("rstGo").addEventListener("click", async () => {
   load();
 });
 
-$("stLogout").addEventListener("click", async () => { await api("/api/logout"); location.href = "/"; });
+$("stLogout").addEventListener("click", () => window.logoutAndRedirect($("stLogout")));
 $("stOpen").addEventListener("click", () => openAuth("login"));
 document.addEventListener("me", load);
 document.addEventListener("solprice", () => { render(); });

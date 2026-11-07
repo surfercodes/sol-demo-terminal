@@ -394,3 +394,66 @@
   .app-install{transition:none!important}
 }
 
+
+
+/* Stability pass: honest quote states, compact profile collection, moveable gift and transfer receipts. */
+@media(max-width:520px){
+  .achievement-grid{grid-template-columns:repeat(2,minmax(0,1fr))!important;gap:7px!important}
+  .achievement-card{grid-template-columns:34px minmax(0,1fr) 13px!important;gap:6px!important;min-height:70px!important;padding:7px!important}
+  .achievement-card .ach-medal{width:32px!important;height:32px!important;border-radius:10px!important}
+  .achievement-card .ach-icon{font-size:16px!important}
+  .achievement-card .ach-copy{min-width:0}
+  .achievement-card .ach-copy b{font-size:10px!important;line-height:1.2;overflow-wrap:anywhere}
+  .achievement-card .ach-copy>small:last-child{font-size:7px!important;line-height:1.25}
+  .achievement-card .ach-type{font-size:6px!important}
+}
+.achievement-toggle{display:block;margin:12px auto 0;min-height:39px;padding:8px 15px;border:1px solid rgba(134,187,255,.28);border-radius:11px;background:rgba(47,113,213,.12);color:#a8cbff;font:inherit;font-size:11px;font-weight:850;cursor:pointer}
+.achievement-toggle[hidden]{display:none!important}
+.tip-profile-btn::before{content:none!important}
+.tip-profile-btn>span{font-size:17px;font-weight:950}
+.tip-modal-orbit{background:linear-gradient(145deg,#28c887,#087b55)!important;border-color:rgba(109,243,185,.5)!important;box-shadow:0 10px 28px rgba(14,171,113,.24)!important}
+.tip-modal-note{font-size:10px;line-height:1.6}
+.rare-parachute-gift.is-movable{touch-action:none;cursor:grab;user-select:none;-webkit-user-select:none}
+.rare-parachute-gift.is-movable:active{cursor:grabbing}
+.tip-sent-modal{z-index:132}
+.tip-sent-card{position:relative;width:min(420px,100%);padding:30px 25px 25px;border:1px solid rgba(102,224,169,.36);border-radius:24px;background:radial-gradient(ellipse at 50% -10%,rgba(28,188,127,.2),transparent 58%),linear-gradient(155deg,#132b25,#0b1417 75%);box-shadow:0 34px 110px rgba(0,0,0,.72);text-align:center;animation:theme-award-in .35s cubic-bezier(.16,1,.3,1) both}
+.tip-sent-card>.x{position:absolute;top:12px;right:12px}
+.tip-sent-orbit{display:grid;place-items:center;width:60px;height:60px;margin:0 auto 14px;border:1px solid rgba(113,235,178,.5);border-radius:19px;background:linear-gradient(145deg,#31d995,#087f59);color:#062015;font-size:30px;font-weight:950}
+.tip-sent-card>.profile-eyebrow{display:block;color:#8deaba;font-size:9px;font-weight:900;letter-spacing:.14em}
+.tip-sent-card h2{margin:10px 0;color:#f3fff8;font-size:26px;letter-spacing:-.04em}
+.tip-sent-card>p{color:#b6d2c3;font-size:12px;line-height:1.55}
+.tip-sent-receipt{display:grid;gap:8px;margin:18px 0;padding:14px;border:1px solid rgba(114,226,171,.18);border-radius:15px;background:rgba(4,18,13,.38);text-align:left}
+.tip-sent-receipt>div{display:flex;align-items:center;justify-content:space-between;gap:12px}
+.tip-sent-receipt span{color:#8ba99a;font-size:10px}.tip-sent-receipt b{color:#e9fff1;font-size:11px;text-align:right;overflow-wrap:anywhere}
+.tip-sent-note{padding:10px 12px;border:1px solid rgba(114,226,171,.18);border-radius:12px;background:rgba(50,155,103,.08);color:#d8f6e4!important;white-space:pre-wrap;overflow-wrap:anywhere}
+.tip-sent-card .tip-received-cta{border-color:rgba(112,236,176,.4);background:linear-gradient(125deg,#31d995,#087e58);color:#062015}
+.tk-community-holding,.tk-community-pnl{display:block;margin-top:3px;font-size:10px;font-weight:750;line-height:1.35}
+.tk-community-holding{color:#9eafbb}.tk-community-pnl.unavailable{color:#83919a}
+@media(prefers-reduced-motion:reduce){.tip-sent-card{animation:none!important}}
+
+.valuation-note{margin:10px 0;padding:10px 12px;border:1px solid rgba(245,190,80,.22);border-radius:12px;background:rgba(245,190,80,.06);color:#d8c28f;font-size:11px;line-height:1.5}
+.valuation-note[hidden]{display:none!important}
+
+@media(max-width:520px){
+  .community-badge-row{display:grid!important;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px!important}
+  .community-badge{min-width:0;justify-content:center;text-align:center;overflow-wrap:anywhere;font-size:8px!important;padding:7px 6px!important}
+}
+
+
+/* Feature discovery and truthful partial-valuation messaging. */
+.home-feature-guide{margin-top:20px;padding:18px;border:1px solid rgba(126,164,205,.16);border-radius:20px;background:linear-gradient(145deg,rgba(20,28,39,.88),rgba(12,16,23,.94))}
+.feature-guide-kicker{color:#8aa1b9;font-size:9px;font-weight:900;letter-spacing:.16em}
+.feature-guide-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px}
+.feature-guide-card{display:grid;grid-template-columns:34px minmax(0,1fr);gap:10px;min-width:0;padding:13px;border:1px solid rgba(151,177,207,.13);border-radius:14px;background:rgba(255,255,255,.025)}
+.feature-guide-icon{display:grid;place-items:center;width:32px;height:32px;border-radius:10px;background:rgba(92,157,229,.12);color:#a8ccff;font-size:17px;font-weight:900}
+.feature-guide-card>div{min-width:0}
+.feature-guide-card b{display:block;color:#eef4fa;font-size:12px}
+.feature-guide-card p{margin:5px 0 8px;color:#9eabb9;font-size:10px;line-height:1.55}
+.feature-guide-card a{color:#9fe8c3;font-size:10px;font-weight:850;text-decoration:none}
+.feature-guide-foot{display:block;margin-top:12px;color:#788695;font-size:9px;line-height:1.45}
+.home-valuation-note{margin-top:12px;color:#e7c98d;border-color:rgba(231,201,141,.2);background:rgba(135,96,29,.08)}
+.tk-quote-note{max-width:100%;padding:8px 10px;border:1px solid rgba(220,171,96,.18);border-radius:10px;background:rgba(135,96,29,.08);color:#ddc18f!important;font-size:12px!important;line-height:1.5}
+@media(max-width:980px){.feature-guide-grid{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media(max-width:680px){.feature-guide-grid{grid-template-columns:1fr}.home-feature-guide{padding:14px}.feature-guide-card{grid-template-columns:32px minmax(0,1fr)}}
+
+@media(max-width:520px){.community-badge-row{grid-template-columns:repeat(2,minmax(0,1fr))!important;gap:6px!important}.community-badge{min-width:0;overflow-wrap:anywhere;text-align:center}}

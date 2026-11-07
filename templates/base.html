@@ -15,7 +15,7 @@
   <link rel="stylesheet" href="{{ url_for('static', filename='css/v2.css', v=23) }}">
   <link rel="stylesheet" href="{{ url_for('static', filename='css/v3.css', v=23) }}">
   <link rel="stylesheet" href="{{ url_for('static', filename='css/v4.css', v=4) }}">
-  <link rel="stylesheet" href="{{ url_for('static', filename='css/v5.css', v=13) }}">
+  <link rel="stylesheet" href="{{ url_for('static', filename='css/v5.css', v=19) }}">
 </head>
 <body class="{% block bodyclass %}{% endblock %}">
   <header class="nav">
@@ -113,7 +113,7 @@
   <div class="modal" id="tipModal" role="dialog" aria-modal="true" aria-labelledby="tipTitle" hidden>
     <section class="tip-modal-card">
       <button class="x" id="tipClose" type="button" aria-label="Close tip dialog">×</button>
-      <div class="tip-modal-orbit" aria-hidden="true">✦</div>
+      <div class="tip-modal-orbit" aria-hidden="true">↗</div>
       <span class="profile-eyebrow">COMMUNITY TRANSFER · DEMO ONLY</span>
       <h2 id="tipTitle">Send a tip</h2>
       <p class="tip-recipient-line">You’re sending demo SOL to <b id="tipRecipientLabel">@trader</b>.</p>
@@ -129,10 +129,23 @@
         <label for="tipNote">Add a note <span class="tip-optional">OPTIONAL</span></label>
         <textarea id="tipNote" maxlength="180" rows="3" placeholder="Say thanks, send a message, or add a reason…"></textarea>
         <small class="tip-note-count" id="tipNoteCount">0 / 180</small>
-        <small class="tip-modal-note">Only your available cash balance can be sent. This is a simulated transfer; no real SOL or wallet funds move.</small>
+        <small class="tip-modal-note">Only your available cash balance can be sent. Each simulated tip has a fixed $0.10 fee, charged from your demo balance. No real SOL or wallet funds move.</small>
         <div class="err" id="tipError" role="status"></div>
-        <button class="tip-send-submit" id="tipSend" type="submit">✦ Send demo tip</button>
+        <button class="tip-send-submit" id="tipSend" type="submit">↗ Send demo SOL</button>
       </form>
+    </section>
+  </div>
+
+  <div class="modal tip-sent-modal" id="tipSentModal" role="dialog" aria-modal="true" aria-labelledby="tipSentTitle" hidden>
+    <section class="tip-sent-card">
+      <button class="x" id="tipSentClose" type="button" aria-label="Close transfer receipt">×</button>
+      <div class="tip-sent-orbit" aria-hidden="true">✓</div>
+      <span class="profile-eyebrow">TRANSFER COMPLETE · DEMO ONLY</span>
+      <h2 id="tipSentTitle">Tip sent successfully</h2>
+      <p id="tipSentMessage">Your simulated transfer was recorded.</p>
+      <div class="tip-sent-receipt"><div><span>Sent</span><b id="tipSentAmount">0.000 demo SOL</b></div><div><span>Simulated fee</span><b id="tipSentFee">$0.10</b></div><div><span>Total debited</span><b id="tipSentTotal">0.000 demo SOL</b></div></div>
+      <p class="tip-sent-note" id="tipSentNote" hidden></p>
+      <button class="tip-received-cta" id="tipSentDone" type="button">Done</button>
     </section>
   </div>
 
@@ -155,7 +168,7 @@
   </div>
   <button class="app-install" id="appInstall" type="button" hidden><span>＋</span> Install SOL Demo</button>
   <div class="toast" id="toast"></div>
-  <script src="{{ url_for('static', filename='js/common.js', v=38) }}"></script>
+  <script src="{{ url_for('static', filename='js/common.js', v=45) }}"></script>
   <script src="{{ url_for('static', filename='js/pnl-card.js', v=1) }}"></script>
   {% block scripts %}{% endblock %}
   <script src="{{ url_for('static', filename='js/motion.js', v=26) }}"></script>

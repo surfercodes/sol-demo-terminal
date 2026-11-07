@@ -16,7 +16,7 @@
         </div>
       </div>
     </div>
-    <div class="profile-actions"><button class="tip-profile-btn" id="prTip" type="button" hidden>✦ Tip demo SOL</button><button class="cta2" id="prShare" type="button">↗ Share profile</button><a class="cta2 main" id="prEdit" href="/profile/edit" hidden>Edit profile</a></div>
+    <div class="profile-actions"><button class="tip-profile-btn" id="prTip" type="button" hidden><span aria-hidden="true">↗</span> Send demo SOL</button><button class="cta2" id="prShare" type="button">↗ Share profile</button><a class="cta2 main" id="prEdit" href="/profile/edit" hidden>Edit profile</a></div>
   </div>
 
   <div class="profile-stat-grid" id="prStats"><div class="profile-stat skel"></div><div class="profile-stat skel"></div><div class="profile-stat skel"></div><div class="profile-stat skel"></div></div>
@@ -31,7 +31,9 @@
   <section class="profile-section profile-achievements" id="profileBadgeSection">
     <div class="profile-section-head"><div><span class="profile-eyebrow">COLLECTION</span><h2>Achievements & badges</h2></div><span class="profile-count" id="prAchievementCount">— unlocked</span></div>
     <div class="achievement-grid" id="prAchievements"><div class="notice-empty">Loading achievements…</div></div>
+    <button class="achievement-toggle" id="prAchievementsToggle" type="button" hidden>Show all achievements</button>
     <div class="community-badge-row" id="prCommunityBadges"></div>
+    <button class="achievement-toggle community-badge-toggle" id="prCommunityBadgesToggle" type="button" hidden>Show more badges</button>
   </section>
   <section class="profile-section">
     <div class="profile-section-head"><div><span class="profile-eyebrow">OPEN PORTFOLIO</span><h2>Current positions</h2></div><span class="profile-count" id="prPosCount">0 positions</span></div>
@@ -45,4 +47,4 @@
   <div class="profile-disclaimer">Public demo statistics · Values are simulated and use live market quotes where available.</div>
 </div>
 {% endblock %}
-{% block scripts %}<script src="{{ url_for('static', filename='js/profile.js', v=27) }}"></script>{% endblock %}
+{% block scripts %}<script src="{{ url_for('static', filename='js/profile.js', v=33) }}"></script>{% endblock %}

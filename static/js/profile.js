@@ -1,9 +1,10 @@
 const root = document.getElementById('publicProfile');
+let achievementVisibleCount=6, communityBadgeVisibleCount=6, currentProfileData=null;
 const username = root.dataset.user;
 const $p = id => document.getElementById(id);
 const solVal = n => window.SOL_PRICE ? (Number(n || 0).toFixed(4) + ' SOL') : (Number(n || 0).toFixed(4) + ' SOL');
 const signed = n => (Number(n || 0) >= 0 ? '+' : '') + Number(n || 0).toFixed(3) + ' SOL';
-function avatarHTML(url, name) { return url ? `<img src="${esc(url)}" alt="${esc(name)}">` : `<span>${esc((name || '?').slice(0,1).toUpperCase())}</span>`; }
+function avatarHTML(url, name) { return url ? `<img src="${esc(url)}" alt="${esc(name)}" loading="lazy" decoding="async">` : `<span>${esc((name || '?').slice(0,1).toUpperCase())}</span>`; }
 const themeRanks={theme_slate:'RANK I · STARTER',theme_ocean:'RANK II · RISING',theme_ember:'RANK III · PRO',theme_gold:'RANK IV · ELITE',theme_legend:'RANK V · LEGEND',theme_sunset:'BONUS · AFTERGLOW',theme_cyber:'BONUS · CYBERWAVE',theme_mint:'BONUS · MINT CIRCUIT',theme_violet:'BONUS · ULTRAVIOLET',theme_kryptoing:'EXCLUSIVE · KRYPTOING PRESTIGE',theme_atlas:'PREMIUM · ATLAS BLUE'};
 const badgeGlyphs={new_arrival:'✦',regular:'◈',veteran:'✧',og:'♛',legend:'♛',streak_3:'↗',streak_7:'⌁',streak_14:'✧',streak_30:'♨',streak_100:'♛',first_trade:'⇄',trades_10:'↗',trades_100:'✳',first_profit:'↗',profits_10:'✦',time_1h:'◷',time_5h:'◷',time_25h:'◷',time_50h:'◷',exit_liquidity_champ:'☠',red_candle_survivor:'🕯',market_scout:'⌕',community_regular:'✺'};
 function badgeTier(id){return /legend|og|_100|_50h|_30|_25h|profits_10/.test(id||'')?'legend':/veteran|trades_10|streak_14|time_5h|first_profit/.test(id||'')?'pro':'starter';}
@@ -22,6 +23,7 @@ function renderCurve(points) {
   host.innerHTML = `<svg viewBox="0 0 ${w} ${h}" preserveAspectRatio="none" role="img" aria-label="Realised profit and loss performance chart"><defs><linearGradient id="equityFill" x1="0" x2="0" y1="0" y2="1"><stop offset="0" stop-color="#67e8a2" stop-opacity=".28"/><stop offset="1" stop-color="#67e8a2" stop-opacity="0"/></linearGradient></defs><path d="${area}" fill="url(#equityFill)"/><path d="${line}" fill="none" stroke="#70efad" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="1200" stroke-dashoffset="1200" class="equity-line"/><circle cx="${pts[pts.length-1][0]}" cy="${pts[pts.length-1][1]}" r="5" fill="#a6ffd0" class="equity-dot"/></svg><div class="equity-range"><span>${esc(points[0].label)}</span><span>${esc(points[points.length-1].label)}</span></div>`;
 }
 function render(d) {
+  currentProfileData=d;
   document.title = `${d.display_name} (@${d.username}) · SOL Demo`;
   $p('publicProfile').classList.remove('theme_slate','theme_ocean','theme_ember','theme_gold','theme_legend','theme_sunset','theme_cyber','theme_mint','theme_violet','theme_kryptoing','theme_atlas');
   const themeIds=['theme_slate','theme_ocean','theme_ember','theme_gold','theme_legend','theme_sunset','theme_cyber','theme_mint','theme_violet','theme_kryptoing','theme_atlas'];
@@ -41,6 +43,8 @@ function render(d) {
   $p('prJoined').textContent = 'Joined ' + joined;
   $p('prRoi').textContent = signed(d.net_sol);
   $p('prRoi').className = Number(d.net_sol) >= 0 ? 'up' : 'dn';
+  const valuationNote=$p('prValuationNote');
+  if(valuationNote){valuationNote.hidden=d.valuation_complete!==false;valuationNote.textContent=`${Number(d.unpriced_positions||0)} open position${Number(d.unpriced_positions||0)===1?' is':'s are'} excluded from current valuation because a fresh quote is unavailable.`;}
   const stats = [
     ['Portfolio value', solVal(d.total_sol), 'Cash + open positions'],
     ['Realised P&L', signed(d.net_sol), `${Number(d.roi_pct)>=0?'+':''}${Number(d.roi_pct).toFixed(1)}% total return`],
@@ -53,19 +57,28 @@ function render(d) {
   $p('prStats').innerHTML = stats.map((x,i)=>`<div class="profile-stat" style="--delay:${i*65}ms"><div class="profile-stat-head"><span>${x[0]}</span><i aria-hidden="true">${statIcons[i]}</i></div><b class="${i===1||i===2 ? (Number(i===1?d.net_sol:d.unrealized_sol)>=0?'up':'dn') : ''}">${x[1]}</b><small>${x[2]}</small></div>`).join('');
   renderCurve(d.equity_curve);
   const achievements=d.achievements||[];
-  $p('prAchievementCount').textContent=achievements.length+' unlocked';
-  $p('prCollector').innerHTML=`<i></i>${achievements.length} ${achievements.length===1?'badge':'badges'} collected`;
-  const featured=[...achievements.slice(-3).map(a=>({name:a.name,glyph:badgeGlyphs[a.id]||'✦',tier:badgeTier(a.id)})),...(d.community_badges||[]).slice(0,2).map(b=>({name:b.name,glyph:/share/i.test(b.name)?'↗':'✧',tier:'community'}))].slice(0,4);
+  const badges=d.community_badges||[];
+  const totalCollected=achievements.length+badges.length;
+  $p('prAchievementCount').textContent=`${achievements.length} achievements · ${badges.length} badges`;
+  $p('prCollector').innerHTML=`<i></i>${totalCollected} collected`;
+  const featured=[...achievements.slice(-3).map(a=>({name:a.name,glyph:badgeGlyphs[a.id]||'✦',tier:badgeTier(a.id)})),...badges.slice(0,2).map(b=>({name:b.name,glyph:/share/i.test(b.name)?'↗':'✧',tier:'community'}))].slice(0,4);
   $p('prFeaturedBadges').innerHTML=featured.length?featured.map(b=>`<span class="profile-badge-mini" data-tier="${b.tier}" title="${esc(b.name)}" aria-label="${esc(b.name)}"><i aria-hidden="true">${b.glyph}</i></span>`).join(''):'<span class="profile-badge-empty">Badges appear here</span>';
   const streak=Math.max(0,Math.floor(Number(d.streak_days)||0));
   $p('prStreak').dataset.tier=streakTier(streak);
   $p('prStreak').setAttribute('aria-label',`${streak} ${streak===1?'day':'days'} of activity in a row`);
   $p('prStreakDays').textContent=streak;
-  $p('prAchievements').innerHTML=achievements.length?achievements.map(a=>`<button class="achievement-card" type="button" data-achievement="${esc(a.id)}" data-name="${esc(a.name)}" data-description="${esc(a.description||'A milestone in the demo terminal.')}" data-theme="${esc(a.theme||'')}" data-tier="${badgeTier(a.id)}"><span class="ach-medal" aria-hidden="true"><span class="ach-icon">${badgeGlyphs[a.id]||'✦'}</span></span><span class="ach-copy"><small class="ach-type">${badgeType(a.id)}</small><b>${esc(a.name)}</b><small>Earned ${new Date(a.unlocked_at*1000).toLocaleDateString(undefined,{month:'short',day:'numeric',year:'numeric'})} · Tap for details</small></span><span class="ach-check" aria-label="Unlocked">✓</span></button>`).join(''):'<div class="profile-chart-empty">Your first badge is waiting. Keep exploring, trading and showing up to start your collection.</div>';
-  const badges=d.community_badges||[]; $p('prCommunityBadges').innerHTML=badges.map(b=>`<span class="community-badge">✦ ${esc(b.name)}</span>`).join('');
+  const achievementCards=achievements.map(a=>`<button class="achievement-card" type="button" data-achievement="${esc(a.id)}" data-name="${esc(a.name)}" data-description="${esc(a.description||'A milestone in the demo terminal.')}" data-theme="${esc(a.theme||'')}" data-tier="${badgeTier(a.id)}"><span class="ach-medal" aria-hidden="true"><span class="ach-icon">${badgeGlyphs[a.id]||'✦'}</span></span><span class="ach-copy"><small class="ach-type">${badgeType(a.id)}</small><b>${esc(a.name)}</b><small>Earned ${new Date(a.unlocked_at*1000).toLocaleDateString(undefined,{month:'short',day:'numeric',year:'numeric'})} · Tap for details</small></span><span class="ach-check" aria-label="Unlocked">✓</span></button>`);
+  $p('prAchievements').innerHTML=achievementCards.length?achievementCards.slice(0,achievementVisibleCount).join(''):'<div class="profile-chart-empty">Your first achievement is waiting. Keep exploring the demo terminal to start your collection.</div>';
+  const toggle=$p('prAchievementsToggle');
+  toggle.hidden=achievementCards.length<=6;
+  toggle.textContent=achievementVisibleCount>=achievementCards.length?'Show fewer achievements':`Show ${Math.min(6,achievementCards.length-achievementVisibleCount)} more · ${achievementCards.length-achievementVisibleCount} remaining`;
+  $p('prCommunityBadges').innerHTML=badges.slice(0,communityBadgeVisibleCount).map(b=>`<span class="community-badge">✦ ${esc(b.name)}</span>`).join('');
+  const communityToggle=$p('prCommunityBadgesToggle');
+  communityToggle.hidden=badges.length<=6;
+  communityToggle.textContent=communityBadgeVisibleCount>=badges.length?'Show fewer badges':`Show ${Math.min(6,badges.length-communityBadgeVisibleCount)} more · ${badges.length-communityBadgeVisibleCount} remaining`;
   const positions = d.positions || [];
   $p('prPosCount').textContent = positions.length + (positions.length===1?' position':' positions');
-  $p('prPositions').innerHTML = positions.length ? positions.map(p=>`<a class="profile-position" href="/token/${encodeURIComponent(p.ca)}"><span class="profile-token-avatar">${p.image?`<img src="${esc(p.image)}" alt="">`:esc((p.symbol||'?').slice(0,1))}</span><span class="profile-token-name"><b>${esc(p.symbol||'TOKEN')}</b><small>${esc(p.name||'Solana token')}</small></span><span class="profile-token-value"><b>${solVal(p.value_sol)}</b><small class="${Number(p.pnl_sol)>=0?'up':'dn'}">${signed(p.pnl_sol)} · ${Number(p.pnl_pct||0).toFixed(1)}%</small></span></a>`).join('') : '<div class="profile-chart-empty">No open positions right now.</div>';
+  $p('prPositions').innerHTML = positions.length ? positions.map(p=>`<a class="profile-position" href="/token/${encodeURIComponent(p.ca)}"><span class="profile-token-avatar">${p.image?`<img src="${esc(p.image)}" alt="" loading="lazy" decoding="async">`:esc((p.symbol||'?').slice(0,1))}</span><span class="profile-token-name"><b>${esc(p.symbol||'TOKEN')}</b><small>${esc(p.name||'Solana token')}</small></span><span class="profile-token-value"><b>${p.value_sol==null?'—':solVal(p.value_sol)}</b><small class="${p.pnl_sol==null?'mut':Number(p.pnl_sol)>=0?'up':'dn'}">${p.pnl_sol==null?'Current quote unavailable':`${signed(p.pnl_sol)} · ${Number(p.pnl_pct||0).toFixed(1)}%`}</small></span></a>`).join('') : '<div class="profile-chart-empty">No open positions right now.</div>';
   const trades = d.recent_trades || [];
   $p('prTrades').innerHTML = trades.length ? trades.map(t=>`<div class="profile-trade"><span class="profile-trade-icon">${esc((t.symbol||'?').slice(0,1))}</span><span class="profile-trade-name"><b>${esc(t.symbol||'TOKEN')}</b><small>${new Date(t.ts*1000).toLocaleString()}</small></span><span class="profile-trade-pnl ${Number(t.pnl_sol)>=0?'up':'dn'}"><b>${signed(t.pnl_sol)}</b><small>${Number(t.pnl_pct||0)>=0?'+':''}${Number(t.pnl_pct||0).toFixed(1)}%</small></span><a class="mini" href="/replay/${t.id}">Replay ↗</a></div>`).join('') : '<div class="profile-chart-empty">No closed trades to replay yet.</div>';
   const ownProfile = !!(window.ME && window.ME.username.toLowerCase()===d.username.toLowerCase());
@@ -76,6 +89,18 @@ function render(d) {
 $p('prAchievements').addEventListener('click',e=>{
   const card=e.target.closest('[data-achievement]'); if(!card)return;
   window.showAchievementInfo({name:card.dataset.name,description:card.dataset.description,theme:card.dataset.theme,glyph:badgeGlyphs[card.dataset.achievement]||'✦'},false);
+});
+$p('prCommunityBadgesToggle').addEventListener('click',()=>{
+  if(!currentProfileData)return;
+  const count=(currentProfileData.community_badges||[]).length;
+  communityBadgeVisibleCount=communityBadgeVisibleCount>=count?6:Math.min(count,communityBadgeVisibleCount+6);
+  render(currentProfileData);
+});
+$p('prAchievementsToggle').addEventListener('click',()=>{
+  if(!currentProfileData)return;
+  const count=(currentProfileData.achievements||[]).length;
+  achievementVisibleCount=achievementVisibleCount>=count?6:Math.min(count,achievementVisibleCount+6);
+  render(currentProfileData);
 });
 let profileLoading=false;
 async function load() {

@@ -11,6 +11,43 @@ if (rareGift) {
     giftTimer = setTimeout(dropGift, 36000);
   };
   setTimeout(dropGift, 1800);
+  // Touch/mouse drag: the gift is a real movable shortcut, with position saved
+  // only in this browser. A short tap still opens the Atlas quest normally.
+  try {
+    const saved=JSON.parse(localStorage.getItem("atlasGiftPositionV2")||"null");
+    if(saved&&Number.isFinite(saved.x)&&Number.isFinite(saved.y)){
+      rareGift.style.setProperty("left",Math.max(4,Math.min(innerWidth-84,saved.x))+"px","important");
+      rareGift.style.setProperty("top",Math.max(70,Math.min(innerHeight-150,saved.y))+"px","important");
+      rareGift.style.setProperty("right","auto","important"); rareGift.style.setProperty("bottom","auto","important");
+    }
+  } catch(_){}
+  let drag=null, moved=false, suppressClick=false;
+  rareGift.classList.add("is-movable");
+  rareGift.addEventListener("pointerdown",e=>{
+    if(e.button!==undefined&&e.button!==0)return;
+    const rect=rareGift.getBoundingClientRect();
+    drag={id:e.pointerId,startX:e.clientX,startY:e.clientY,left:rect.left,top:rect.top};moved=false;
+    try{rareGift.setPointerCapture(e.pointerId);}catch(_){}
+  });
+  rareGift.addEventListener("pointermove",e=>{
+    if(!drag||drag.id!==e.pointerId)return;
+    const dx=e.clientX-drag.startX,dy=e.clientY-drag.startY;
+    if(!moved&&Math.hypot(dx,dy)<7)return;
+    moved=true;
+    const x=Math.max(4,Math.min(innerWidth-rareGift.offsetWidth-4,drag.left+dx));
+    const y=Math.max(70,Math.min(innerHeight-rareGift.offsetHeight-90,drag.top+dy));
+    rareGift.style.setProperty("left",x+"px","important");
+    rareGift.style.setProperty("top",y+"px","important");
+    rareGift.style.setProperty("right","auto","important"); rareGift.style.setProperty("bottom","auto","important");
+    rareGift.style.setProperty("transform","none","important");
+  });
+  const endDrag=e=>{
+    if(!drag||drag.id!==e.pointerId)return;
+    if(moved){const rect=rareGift.getBoundingClientRect();try{localStorage.setItem("atlasGiftPositionV2",JSON.stringify({x:rect.left,y:rect.top}));}catch(_){} suppressClick=true;setTimeout(()=>{suppressClick=false;},350);}
+    drag=null;
+  };
+  rareGift.addEventListener("pointerup",endDrag);rareGift.addEventListener("pointercancel",endDrag);
+  rareGift.addEventListener("click",e=>{if(suppressClick){e.preventDefault();e.stopPropagation();}},true);
   document.addEventListener("visibilitychange", () => {
     if (document.visibilityState === "visible" && !rareGift.classList.contains("gift-dropping")) {
       clearTimeout(giftTimer); giftTimer = setTimeout(dropGift, 900);
@@ -27,6 +64,7 @@ function paint() {
   $("howBlock").hidden = user;
   $("endCta").hidden = user;
   $("homeUser").hidden = !user;
+  $("featureGuide").hidden = false;
   if (user) { $("wName").textContent = window.ME.username; loadUser(); }
 }
 
@@ -49,6 +87,14 @@ function renderUser() {
   tween($("wPnl"), pnl * sp, v => money(v, true), 900);
   $("wPnl").className = pnl >= 0 ? "up" : "dn";
   $("wPos").textContent = P.positions.length;
+  const note = $("homeValuationNote");
+  if (note) {
+    const count = Number(P.unpriced_positions || 0);
+    note.hidden = count === 0;
+    note.textContent = count
+      ? `${count} open position${count === 1 ? " is" : "s are"} excluded from this total because a usable current quote is unavailable. The value shown is partial.`
+      : "";
+  }
 }
 
 let trendRetry = 0, trendBusy = false;

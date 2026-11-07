@@ -9,9 +9,9 @@
 <section class="hero" id="homeGuest" {% if session.get('uid') %}hidden{% endif %}>
   <div class="glow g1"></div><div class="glow g2"></div>
   <span class="fl f1">🚀</span><span class="fl f2">💎</span><span class="fl f3">🔥</span><span class="fl f4">💰</span>
-  <div class="hbadge"><i class="dot"></i> PAPER TRADING · LIVE MARKET DATA</div>
+  <div class="hbadge"><i class="dot"></i> PAPER TRADING · LATEST INDEXED MARKET DATA</div>
   <h1>Practice the market.<br><span>One trade at a time.</span></h1>
-  <p class="hsub">Start with 1 demo SOL, place simulated trades against live Solana market quotes, and compare your paper-trading results on the leaderboard.</p>
+  <p class="hsub">Start with 1 demo SOL, place simulated trades using the latest available Solana pool quotes, and compare your paper-trading results on the leaderboard.</p>
   <div class="hbtns">
     <button class="cta2 main" id="heroStart">Start with 1 demo SOL</button>
     <a class="cta2" href="/discover">Browse coins</a>
@@ -40,6 +40,34 @@
     <div class="stat"><span>Open positions</span><b id="wPos">–</b></div>
     <div class="stat"><span>Rewards reset in</span><b id="wReset">--:--:--</b></div>
   </div>
+  <div class="feed-status home-valuation-note" id="homeValuationNote" role="status" hidden></div>
+</section>
+
+<section class="blk home-feature-guide" id="featureGuide" aria-labelledby="featureGuideTitle">
+  <div class="blk-h"><h2 id="featureGuideTitle">✨ More to explore</h2><span class="feature-guide-kicker">QUICK GUIDE</span></div>
+  <div class="feature-guide-grid">
+    <article class="feature-guide-card">
+      <span class="feature-guide-icon" aria-hidden="true">↗</span>
+      <div><b>Send a demo tip</b><p>Search a username, open their profile and choose <strong>Send demo SOL</strong>. Add a personal note and choose SOL or USD.</p><a href="/leaderboard">Find a trader ↗</a></div>
+    </article>
+    <article class="feature-guide-card">
+      <span class="feature-guide-icon" aria-hidden="true">✦</span>
+      <div><b>Unlock profile themes</b><p>Open Edit profile and tap a locked theme to see its quest. Completed tasks can unlock special styles.</p><a href="/profile/edit">Explore themes ↗</a></div>
+    </article>
+    <article class="feature-guide-card">
+      <span class="feature-guide-icon" aria-hidden="true">🏅</span>
+      <div><b>Build your collection</b><p>Achievements and community badges are collected on your profile. Tap an achievement to read its details.</p><a href="/about#support-builder">View community tasks ↗</a></div>
+    </article>
+    <article class="feature-guide-card">
+      <span class="feature-guide-icon" aria-hidden="true">◎</span>
+      <div><b>Explore Community Pulse</b><p>See demo accounts holding or watching a token, with position value and simulated P&amp;L when a usable pool quote is available.</p><a href="/discover">Explore token pages ↗</a></div>
+    </article>
+    <article class="feature-guide-card">
+      <span class="feature-guide-icon" aria-hidden="true">🏆</span>
+      <div><b>Rewards & leaderboard</b><p>Review your practice activity, achievements and demo leaderboard rewards. All balances and rewards are simulated.</p><a href="/leaderboard">View leaderboard ↗</a></div>
+    </article>
+  </div>
+  <small class="feature-guide-foot">All balances, tips and transactions in this terminal are simulated demo activity. No real SOL is transferred.</small>
 </section>
 
 <section class="blk" id="watchBlk" hidden>
@@ -75,4 +103,4 @@
   <button class="cta2 main" id="endStart">Create a free account</button>
 </section>
 {% endblock %}
-{% block scripts %}<script src="{{ url_for('static', filename='js/home.js', v=22) }}"></script>{% endblock %}
+{% block scripts %}<script src="{{ url_for('static', filename='js/home.js', v=26) }}"></script>{% endblock %}
