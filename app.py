@@ -672,7 +672,11 @@ def api_mcap_refresh(ca):
     if not selected_pair:
         return jsonify(error="The chart pool is not identified. Reload the token page before refreshing its market cap."), 409
     try:
-        quote = fresh_verified_dex_quote(ca, selected_pair)
+        # The market-data panel must not discard a valid same-pool price/liquidity
+        # snapshot merely because DexScreener omitted marketCap for this token.
+        # Paper orders remain separately gated by fresh_verified_dex_quote() with
+        # require_mcap=True, so this does not weaken the trading safety check.
+        quote = fresh_verified_dex_quote(ca, selected_pair, require_mcap=False)
     except Exception as exc:
         _cache.pop("tok:" + ca, None)
         _backoff.pop("tok:" + ca, None)
@@ -695,7 +699,9 @@ def api_mcap_refresh(ca):
         price=quote.get("price"), mcap=quote.get("mcap"), liq=quote.get("liq"),
         liq_source=quote.get("liq_source"), fdv=quote.get("fdv"), pair=quote.get("pair"),
         source="DexScreener", quote_source="DexScreener", quote_stale=False,
-        quote_executable=True, ts=stamp, vol=quote.get("vol"), chg=quote.get("chg"),
+        quote_executable=bool(quote.get("mcap") and quote["mcap"] > 0),
+        mcap_available=bool(quote.get("mcap") and quote["mcap"] > 0),
+        ts=stamp, vol=quote.get("vol"), chg=quote.get("chg"),
         txns=quote.get("txns"), symbol=quote.get("symbol"), name=quote.get("name"),
     )
     response.headers["Cache-Control"] = "no-store, no-cache, must-revalidate, max-age=0"

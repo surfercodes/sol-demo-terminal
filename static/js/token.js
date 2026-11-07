@@ -55,10 +55,12 @@ function markQuoteUnavailable(message) {
 }
 function paintFreshQuote(d) {
   if (!T || !d || d.pair !== T.pair || !(Number(d.price) > 0)
-      || !(Number(d.liq) > 0) || !(Number(d.mcap) > 0)) return false;
+      || !(Number(d.liq) > 0)) return false;
   quoteFailureAt = 0;
   const oldPair = T.pair;
-  T = { ...T, ...d, quote_stale:false, quote_executable:true,
+  const hasMcap = Number(d.mcap) > 0;
+  T = { ...T, ...d, quote_stale:false, quote_executable:hasMcap,
+        mcap_available:hasMcap,
         _ts:Number(d.ts || Date.now()/1000), ts:Number(d.ts || Date.now()/1000), quote_age_ms:0 };
   if (T.pair && T.pair !== oldPair) lastPair = null;
   lastPrice = T.price;
@@ -88,7 +90,9 @@ $("tkMcRefresh").addEventListener("click", async () => {
     btn.classList.add("is-fresh");
     const updatedAt = new Date(Number(d.ts || Date.now() / 1000) * 1000).toLocaleTimeString();
     btn.title = "Exact chart pool checked at " + updatedAt;
-    toast("Current pool quote refreshed");
+    toast(Number(d.mcap) > 0
+      ? "Current pool quote refreshed"
+      : "Price and liquidity refreshed; market cap is not reported, so orders remain paused.");
   } catch (e) {
     markQuoteUnavailable(e.message || "Could not refresh the current pool quote. Previous values are no longer marked current.");
     toast(e.message || "Could not refresh current quote");
