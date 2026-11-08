@@ -9,7 +9,7 @@ import sqlite3
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone
 
 import requests
 from flask import Flask, jsonify, render_template, abort, request, session, send_from_directory, Response
@@ -29,7 +29,9 @@ app = Flask(__name__)
 app.config["TEMPLATES_AUTO_RELOAD"] = True
 app.config["SEND_FILE_MAX_AGE_DEFAULT"] = 3600
 
-DEX = "https://api.dexscreener.com"
+DEX = "https://api.dexscreener.com"  # Discovery + embedded chart only; not the quote authority
+PAPRIKA_API = os.environ.get("DEXPAPRIKA_API_BASE_URL", "https://api.dexpaprika.com").rstrip("/")
+PAPRIKA_MAX_PRICE_AGE = 30  # seconds since the last pool price observation; tighter than the free-tier 15s API delay
 WSOL = "So11111111111111111111111111111111111111112"
 CA_RE = re.compile(r"^[1-9A-HJ-NP-Za-km-z]{32,44}$")
 PROFILE_THEME_IDS = ("theme_slate", "theme_ocean", "theme_ember", "theme_gold", "theme_legend", "theme_sunset", "theme_cyber", "theme_mint", "theme_violet", "theme_kryptoing", "theme_atlas")
@@ -49,7 +51,8 @@ def invalidate_public_cache():
     # Clear derived portfolio-price snapshots as well as leaderboard aggregates.
     for key in tuple(_cache):
         if (key in ("leaderboard:api", "board:all", "stats:api")
-                or key.startswith("profile-prices:") or key.startswith("px:")):
+                or key.startswith("profile-prices:") or key.startswith("px:")
+                or key.startswith("paprika:mark:")):
             _cache.pop(key, None)
             _backoff.pop(key, None)
 _traction_scan_lock = threading.Lock()
@@ -125,9 +128,42 @@ def scan_traction_background(tokens):
 
 
 def dex_get(path):
+    """DexScreener is retained for token discovery/chart links, never for fills."""
     r = requests.get(DEX + path, timeout=8, headers={"User-Agent": "sol-demo/1.0"})
     r.raise_for_status()
     return r.json()
+
+
+def paprika_get(path, params=None):
+    """Request market data from DexPaprika. API keys stay server-side."""
+    headers = {"Accept": "application/json", "User-Agent": "sol-demo-terminal/2.0"}
+    api_key = os.environ.get("DEXPAPRIKA_API_KEY", "").strip()
+    if api_key:
+        # DexPaprika expects the complete key value, without a Bearer prefix.
+        headers["Authorization"] = api_key
+    response = requests.get(PAPRIKA_API + path, params=params or {}, headers=headers, timeout=7)
+    if response.status_code == 402:
+        raise RuntimeError("DexPaprika monthly request allowance is exhausted")
+    if response.status_code == 429:
+        raise RuntimeError("DexPaprika request rate limit reached; retry after its rate-limit window")
+    response.raise_for_status()
+    return response.json()
+
+
+def _parse_source_timestamp(value):
+    """Parse an upstream ISO timestamp to Unix seconds; never substitute fetch time."""
+    if not value:
+        return None
+    try:
+        text = str(value).strip()
+        if text.endswith("Z"):
+            text = text[:-1] + "+00:00"
+        dt = datetime.fromisoformat(text)
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        return dt.timestamp()
+    except (TypeError, ValueError, OverflowError):
+        return None
 
 
 def _number(value):
@@ -140,12 +176,22 @@ def _number(value):
 
 
 def liq(p):
-    value = _number((p.get("liquidity") or {}).get("usd"))
+    value = _number(p.get("liquidity_usd"))
+    if value is None:
+        value = _number((p.get("liquidity") or {}).get("usd"))
     return value if value and value > 0 else None
 
 
 def pair_volume(p, window="h24"):
-    return _number((p.get("volume") or {}).get(window)) or 0.0
+    direct = {"h24": "volume_usd_24h", "h6": "volume_usd_6h", "h1": "volume_usd_1h"}.get(window)
+    value = _number(p.get(direct)) if direct else None
+    if value is None:
+        period = {"h24": "24h", "h6": "6h", "h1": "1h"}.get(window)
+        if period:
+            value = _number(((p.get(period) or {}).get("volume_usd")))
+    if value is None:
+        value = _number((p.get("volume") or {}).get(window))
+    return value or 0.0
 
 
 def _sp_cached():
@@ -158,225 +204,199 @@ def _sp_cached():
 
 
 def _pair_score(p):
-    """Prefer the deepest real pool, then real 24h activity; never score estimates."""
+    """Prefer the deepest indexed pool, then recent activity."""
     liquidity = liq(p)
-    return (
-        1 if liquidity is not None else 0,
-        liquidity or 0.0,
-        pair_volume(p),
-        _number(p.get("pairCreatedAt")) or 0.0,
-    )
+    created = _number(p.get("pairCreatedAt"))
+    if created is None:
+        created = _parse_source_timestamp(p.get("created_at")) or 0.0
+    return (1 if liquidity is not None else 0, liquidity or 0.0,
+            pair_volume(p), created)
 
 
-def gecko_pool_liquidity(pair):
-    """Fallback pool reserve from GeckoTerminal when DexScreener omits liquidity.
-
-    GeckoTerminal's public API is slower/cached, so this is only requested on a
-    missing DexScreener liquidity field and cached for 55 seconds.
-    """
-    if not pair:
-        return None
+def _paprika_pools_for_token(ca, force=False):
+    """Return DexPaprika-indexed pools containing this exact Solana mint."""
+    key = "paprika:pools:" + ca
     def fetch():
-        url = f"https://api.geckoterminal.com/api/v2/networks/solana/pools/{pair}"
-        r = requests.get(url, headers={"Accept": "application/json;version=20230203",
-                                      "User-Agent": "sol-demo/1.0"}, timeout=5)
-        r.raise_for_status()
-        attrs = (r.json().get("data") or {}).get("attributes") or {}
-        return _number(attrs.get("reserve_in_usd"))
-    try:
-        return cached("gecko-liq:" + pair, 55, fetch)
-    except Exception:
-        app.logger.debug("GeckoTerminal reserve fallback unavailable for %s", pair, exc_info=True)
-        return None
+        payload = paprika_get("/networks/solana/pools/search", params={
+            "token_address": ca, "order_by": "liquidity_usd", "sort": "desc",
+            "limit": 50, "detailed": "true",
+        })
+        rows = payload.get("results") or [] if isinstance(payload, dict) else []
+        return [row for row in rows if row.get("id") and
+                str(row.get("chain") or "solana").lower() == "solana"]
+    if force:
+        rows = fetch()
+        _cache[key] = (time.time(), rows)
+        return rows
+    return cached(key, 20, fetch)
 
 
-
-
-_gecko_token_request_lock = threading.Lock()
-_gecko_token_last_request = 0.0
-
-def gecko_token_market_data(ca):
-    """Cached GeckoTerminal fallback for token-wide MC/FDV when DexScreener omits them.
-
-    GeckoTerminal's public API has a low shared rate limit, so requests are cached for
-    60 seconds and globally spaced. Missing market cap remains None; FDV is never
-    presented as market cap.
-    """
+def paprika_token_info(ca, force=False):
+    """Token metadata/FDV and aggregate metrics; never used as a pool execution price."""
+    key = "paprika:token:" + ca
     def fetch():
-        global _gecko_token_last_request
-        with _gecko_token_request_lock:
-            now = time.monotonic()
-            if now - _gecko_token_last_request < 6.5:
-                raise RuntimeError("GeckoTerminal token fallback is rate limited")
-            _gecko_token_last_request = now
-        response = requests.get(
-            f"https://api.geckoterminal.com/api/v2/networks/solana/tokens/{ca}",
-            headers={"Accept": "application/json;version=20230203", "User-Agent": "sol-demo/1.0"},
-            timeout=6)
-        response.raise_for_status()
-        attrs = ((response.json().get("data") or {}).get("attributes") or {})
-        market_cap = _number(attrs.get("market_cap_usd"))
-        fdv = _number(attrs.get("fdv_usd"))
-        price = _number(attrs.get("price_usd"))
-        return {
-            "market_cap_usd": market_cap if market_cap and market_cap > 0 else None,
-            "fdv_usd": fdv if fdv and fdv > 0 else None,
-            "price_usd": price if price and price > 0 else None,
-            "source": "GeckoTerminal",
-        }
-    return cached("gecko-token:" + ca, 60, fetch)
-
-def add_gecko_token_fallback(token, ca):
-    """Supplement only missing MC/FDV fields, preserving DexScreener quote authority."""
-    if not token or (token.get("mcap") is not None and token.get("fdv") is not None):
-        return token
-    data, _, _, _ = cached_background(
-        "gecko-token:" + ca, 60, lambda: gecko_token_market_data(ca), default={})
-    data = data or {}
-    if token.get("mcap") is None and data.get("market_cap_usd") is not None:
-        token["mcap"] = data["market_cap_usd"]
-        token["mcap_source"] = "GeckoTerminal"
-    if token.get("fdv") is None and data.get("fdv_usd") is not None:
-        token["fdv"] = data["fdv_usd"]
-        token["fdv_source"] = "GeckoTerminal"
-    return token
+        return paprika_get("/networks/solana/tokens/" + ca)
+    if force:
+        data = fetch()
+        _cache[key] = (time.time(), data)
+        return data
+    return cached(key, 30, fetch)
 
 
-def _pairs_for_token(ca):
-    """DexScreener's current token-pairs endpoint, scoped to Solana."""
-    data = dex_get(f"/token-pairs/v1/solana/{ca}")
-    if isinstance(data, dict):
-        data = data.get("pairs") or []
-    return [
-        p for p in (data or [])
-        if p.get("chainId") == "solana"
-        and (p.get("baseToken") or {}).get("address") == ca
-        and p.get("pairAddress")
-    ]
-
-
-def fresh_dex_quote(ca, pair_hint, require_mcap=True):
-    """Request a new DexScreener snapshot for the exact pool selected by the page.
-
-    DexScreener's public schema does not expose a source-update timestamp, so this
-    function records when the response was fetched, not when the underlying indexer
-    last observed a swap. It therefore refuses missing MC/price/liquidity but never
-    labels the provider snapshot as guaranteed real-time data.
-    """
+def _paprika_quote_from_pool(ca, pair_hint, pool_rows=None, require_fresh=False):
+    """Build a USD quote from one exact DexPaprika pool and the correct token side."""
     if not pair_hint or not CA_RE.match(pair_hint):
-        raise ValueError("The selected chart pool address is required")
-    headers = {
-        "User-Agent": "sol-demo/1.0",
-        "Cache-Control": "no-cache, no-store, max-age=0",
-        "Pragma": "no-cache",
-        "Accept": "application/json",
-    }
-    response = requests.get(
-        f"{DEX}/latest/dex/pairs/solana/{pair_hint}",
-        headers=headers, params={"_refresh": str(time.time_ns())}, timeout=5)
-    response.raise_for_status()
-    payload = response.json()
-    pairs = payload if isinstance(payload, list) else (payload.get("pairs") or [])
-    pair = next((item for item in pairs if item.get("chainId") == "solana"
-                 and item.get("pairAddress") == pair_hint
-                 and (item.get("baseToken") or {}).get("address") == ca), None)
-    if not pair:
-        raise RuntimeError("The selected chart pool is no longer available for this token")
+        raise ValueError("A valid selected Solana pool address is required")
+    rows = pool_rows if pool_rows is not None else _paprika_pools_for_token(ca)
+    pool_summary = next((row for row in (rows or []) if row.get("id") == pair_hint), None)
+    if not pool_summary:
+        raise RuntimeError("DexPaprika does not currently index the selected chart pool for this token")
 
-    quote = slim(pair)
-    if (not quote.get("price") or quote["price"] <= 0
-            or not quote.get("liq") or quote["liq"] <= 0
-            or (require_mcap and (not quote.get("mcap") or quote["mcap"] <= 0))):
-        required = "price, market cap, and positive liquidity" if require_mcap else "price and positive liquidity"
-        raise RuntimeError("The selected pool did not report a usable " + required)
-    quote["quote_source"] = "DexScreener"
-    quote["quote_ts"] = time.time()  # response-fetch time, not an upstream trade timestamp
-    quote["quote_executable"] = bool(quote.get("mcap") and quote["mcap"] > 0)
+    detail = paprika_get("/networks/solana/pools/" + pair_hint)
+    if str(detail.get("id") or "") != pair_hint or str(detail.get("chain") or "").lower() != "solana":
+        raise RuntimeError("DexPaprika returned a different pool than the selected chart pool")
+
+    base_id = str(detail.get("base_token_id") or "")
+    quote_id = str(detail.get("quote_token_id") or "")
+    if ca not in (base_id, quote_id):
+        raise RuntimeError("The selected pool does not contain the requested Solana mint")
+    token_meta = next((tok for tok in (detail.get("tokens") or [])
+                       if str(tok.get("id") or "") == ca), None)
+    if not token_meta:
+        raise RuntimeError("The selected pool response does not contain the requested token metadata")
+
+    # DexPaprika's last_price is the pool's base-to-quote ratio and last_price_usd
+    # is the USD value of the base token. For a quote-side mint, derive its USD
+    # price from those two values, still using this same pool (never a token-wide
+    # average or another pool's price).
+    base_usd = _number(detail.get("last_price_usd"))
+    base_to_quote = _number(detail.get("last_price"))
+    if base_id == ca:
+        price = base_usd
+    else:
+        price = (base_usd / base_to_quote) if base_usd and base_to_quote and base_to_quote > 0 else None
+    liquidity = liq(pool_summary)
+    if not price or price <= 0:
+        raise RuntimeError("DexPaprika has no usable USD price for this token on the selected pool")
+    if not liquidity or liquidity <= 0:
+        raise RuntimeError("DexPaprika has no positive liquidity reading for the selected pool")
+
+    price_ts = _parse_source_timestamp(detail.get("price_time"))
+    if price_ts is None:
+        raise RuntimeError("DexPaprika did not provide the selected pool's last price timestamp")
+    now = time.time()
+    source_age = max(0.0, now - price_ts)
+    if require_fresh and source_age > PAPRIKA_MAX_PRICE_AGE:
+        raise RuntimeError("The selected pool's last indexed price is older than 30 seconds; paper orders are paused")
+
+    def period(key):
+        return detail.get(key) if isinstance(detail.get(key), dict) else {}
+
+    h24, h6, h1, m30, m15, m5 = (period("24h"), period("6h"), period("1h"),
+                                 period("30m"), period("15m"), period("5m"))
+    windows = {"h24": h24, "h6": h6, "h1": h1, "m30": m30, "m15": m15, "m5": m5}
+    vol = {"h24": _number(h24.get("volume_usd")), "h6": _number(h6.get("volume_usd")),
+           "h1": _number(h1.get("volume_usd")), "m30": _number(m30.get("volume_usd")),
+           "m15": _number(m15.get("volume_usd")), "m5": _number(m5.get("volume_usd"))}
+    chg = {key: _number(value.get("last_price_usd_change")) for key, value in windows.items()}
+    txns = {key: {"buys": int(_number(value.get("buys")) or 0),
+                  "sells": int(_number(value.get("sells")) or 0)}
+            for key, value in windows.items()}
+    created = _parse_source_timestamp(detail.get("created_at"))
+    fdv = _number(token_meta.get("fdv"))
+    quote = {
+        "ca": ca, "pair": pair_hint,
+        "pair_url": "https://dexscreener.com/solana/" + pair_hint,
+        "symbol": token_meta.get("symbol") or "?",
+        "name": token_meta.get("name") or token_meta.get("symbol") or "",
+        "image": None,
+        "price": price,
+        "mcap": None,  # DexPaprika documents FDV, not circulating market cap.
+        "mcap_source": "Not provided by DexPaprika",
+        "fdv": fdv, "fdv_source": "DexPaprika" if fdv else None,
+        "liq": liquidity, "liq_source": "DexPaprika",
+        "liq_est": False,
+        "vol6": vol.get("h6") or 0.0,
+        "chg6": chg.get("h6"),
+        "buys6": txns.get("h6", {}).get("buys", 0),
+        "sells6": txns.get("h6", {}).get("sells", 0),
+        "chg": chg, "vol": vol, "txns": txns,
+        "created": created, "dex": detail.get("dex_name") or detail.get("dex_id"),
+        "websites": [], "socials": [],
+        "quote_source": "DexPaprika", "data_source": "DexPaprika",
+        "chart_source": "DexScreener",
+        "quote_ts": now, "price_ts": price_ts,
+        "provider_price_age_ms": int(source_age * 1000),
+        "source_updated_at": detail.get("price_time"),
+        "quote_executable": source_age <= PAPRIKA_MAX_PRICE_AGE,
+        "pool_base_token": base_id, "pool_quote_token": quote_id,
+    }
     return quote
 
 
-def fresh_verified_dex_quote(ca, pair_hint, require_mcap=True):
-    """Fetch a same-pool quote and confirm sharp moves before accepting them.
+def fresh_dexpaprika_quote(ca, pair_hint, require_fresh=True, force_pools=False):
+    """Uncached exact-pool price quote from DexPaprika, with provider timestamp checks."""
+    rows = _paprika_pools_for_token(ca, force=force_pools)
+    return _paprika_quote_from_pool(ca, pair_hint, pool_rows=rows, require_fresh=require_fresh)
 
-    DexScreener's schema exposes no upstream last-update time. This cannot prove
-    the provider index is instantaneous, but it prevents a single inconsistent
-    response from replacing a previously displayed quote after a sharp move.
-    Normal moves keep the one-request fast path; a >=25% same-pool move is checked
-    with a second uncached request and rejected if the two snapshots disagree.
-    """
+
+def fresh_verified_dexpaprika_quote(ca, pair_hint):
+    """Verify sharp price moves with a second uncached read of the same pool."""
     prior = _cache.get("tok:" + ca)
-    quote = fresh_dex_quote(ca, pair_hint, require_mcap=require_mcap)
-    if prior and prior[1] and time.time() - float(prior[0]) <= 120:
-        previous = prior[1]
-        if previous.get("pair") == pair_hint and _number(previous.get("price")) and previous.get("price") > 0:
-            price_move = abs(quote["price"] / float(previous["price"]) - 1.0)
-            old_mc = _number(previous.get("mcap"))
-            new_mc = _number(quote.get("mcap"))
-            mc_move = abs(new_mc / old_mc - 1.0) if old_mc and old_mc > 0 and new_mc and new_mc > 0 else 0.0
-            if max(price_move, mc_move) >= 0.25:
-                confirm = fresh_dex_quote(ca, pair_hint, require_mcap=require_mcap)
-                price_gap = abs(confirm["price"] / quote["price"] - 1.0)
-                confirm_mc = _number(confirm.get("mcap"))
-                mc_gap = (abs(confirm_mc / new_mc - 1.0)
-                          if confirm_mc and new_mc and new_mc > 0 else 0.0)
-                if price_gap > 0.015 or mc_gap > 0.03:
-                    raise RuntimeError("The selected pool returned inconsistent quotes during a sharp move. Trading is paused; refresh and retry after the quote stabilizes.")
+    quote = fresh_dexpaprika_quote(ca, pair_hint, require_fresh=True, force_pools=False)
+    previous = prior[1] if prior and prior[1] and time.time() - float(prior[0]) <= 120 else None
+    if previous and previous.get("pair") == pair_hint:
+        old_price = _number(previous.get("price"))
+        if old_price and old_price > 0:
+            move = abs(quote["price"] / old_price - 1.0)
+            if move >= 0.25:
+                confirm = fresh_dexpaprika_quote(ca, pair_hint, require_fresh=True, force_pools=False)
+                gap = abs(confirm["price"] / quote["price"] - 1.0)
+                if gap > 0.015:
+                    raise RuntimeError("The selected pool returned inconsistent DexPaprika quotes during a sharp move; retry after the quote stabilizes")
                 quote = confirm
                 quote["sharp_move_confirmed"] = True
     quote["quote_checked_at"] = quote["quote_ts"]
     return quote
 
 
-def fresh_sol_usd_price():
-    """Fetch a new SOL/USD snapshot from a stable-quoted Solana pool.
+def _pairs_for_token(ca):
+    """DexPaprika-indexed Solana pools containing a mint, sorted by liquidity."""
+    return _paprika_pools_for_token(ca)
 
-    This is intentionally separate from sol_price(), which is a short-lived UI
-    cache. Orders and USD-denominated transfers must not silently convert using
-    an old cached SOL price.
-    """
-    pair_key = "sol:pair"
-    hit = _cache.get(pair_key)
-    pair_address = hit[1] if hit and time.time() - hit[0] < 60 else None
-    if not pair_address:
-        pairs = _pairs_for_token(WSOL)
-        stable_symbols = {"USDC", "USDT", "USDS", "PYUSD", "USDH"}
-        stable_pairs = [p for p in pairs
-                        if str((p.get("quoteToken") or {}).get("symbol") or "").upper() in stable_symbols]
-        candidates = stable_pairs or pairs
-        if not candidates:
-            raise RuntimeError("No SOL/USD pool is currently available")
-        selected = max(candidates, key=_pair_score)
-        pair_address = selected.get("pairAddress")
-        if not pair_address:
-            raise RuntimeError("No usable SOL/USD pool is currently available")
-        _cache[pair_key] = (time.time(), pair_address)
-    try:
-        quote = fresh_dex_quote(WSOL, pair_address, require_mcap=False)
-    except Exception:
-        # The cached pool may have been removed or changed. Rediscover once rather
-        # than converting with a stale cached price or silently picking another
-        # token's pool.
-        _cache.pop(pair_key, None)
-        pairs = _pairs_for_token(WSOL)
-        stable_symbols = {"USDC", "USDT", "USDS", "PYUSD", "USDH"}
-        stable_pairs = [p for p in pairs
-                        if str((p.get("quoteToken") or {}).get("symbol") or "").upper() in stable_symbols]
-        candidates = stable_pairs or pairs
-        if not candidates:
-            raise RuntimeError("No SOL/USD pool is currently available")
-        selected = max(candidates, key=_pair_score)
-        pair_address = selected.get("pairAddress")
-        if not pair_address:
-            raise RuntimeError("No usable SOL/USD pool is currently available")
-        quote = fresh_dex_quote(WSOL, pair_address, require_mcap=False)
-        _cache[pair_key] = (time.time(), pair_address)
-    stamp = float(quote["quote_ts"])
-    _cache["sol"] = (stamp, quote)
-    return float(quote["price"])
+
+def _sol_usd_pool_quote(force_pools=False):
+    pools = _paprika_pools_for_token(WSOL, force=force_pools)
+    if not pools:
+        raise RuntimeError("DexPaprika has no indexed SOL pool available for the USD reference")
+    pool = max(pools, key=_pair_score)
+    quote = _paprika_quote_from_pool(WSOL, str(pool.get("id") or ""),
+                                     pool_rows=pools, require_fresh=True)
+    return {"price": quote["price"], "quote_source": "DexPaprika",
+            "price_ts": quote["price_ts"], "quote_ts": quote["quote_ts"],
+            "pair": quote["pair"]}
+
+
+def fresh_sol_usd_price():
+    """Fetch SOL/USD from a current indexed Solana pool for demo accounting."""
+    # Reuse a very recent SOL reference already checked by the app. This keeps
+    # repeated paper orders inside the provider's modest free-tier RPM while
+    # still requiring a fresh underlying pool observation.
+    hit = _cache.get("sol")
+    if hit and time.time() - hit[0] <= 3 and isinstance(hit[1], dict):
+        current = hit[1]
+        source_ts = _number(current.get("price_ts"))
+        fetched_ts = _number(current.get("quote_ts")) or hit[0]
+        if (source_ts is not None and time.time() - source_ts <= PAPRIKA_MAX_PRICE_AGE
+                and time.time() - fetched_ts <= 5 and _number(current.get("price"))):
+            return float(current["price"])
+    snapshot = _sol_usd_pool_quote(force_pools=False)
+    _cache["sol"] = (time.time(), snapshot)
+    return float(snapshot["price"])
 
 
 def slim(p):
-    """Keep DexScreener's reported values; do not invent MC or liquidity."""
+    """Format DexScreener discovery-card data only; never used for order quotes."""
     tx = p.get("txns") or {}
     h6 = tx.get("h6") or {}
     info = p.get("info") or {}
@@ -415,42 +435,41 @@ def slim(p):
     }
 
 
-_liq_fallback_inflight = set()
-_liq_fallback_lock = threading.Lock()
-
-
-def _load_gecko_liquidity(pair):
-    try:
-        gecko_pool_liquidity(pair)
-    finally:
-        with _liq_fallback_lock:
-            _liq_fallback_inflight.discard(pair)
-
 
 def get_token(ca):
-    """Select the deepest Solana pool and return its freshest primary quote."""
-    pairs = _pairs_for_token(ca)
-    if not pairs:
+    """Use DexPaprika for token metrics and exact-pool quotes; DexScreener is chart-only."""
+    pools = _paprika_pools_for_token(ca)
+    if not pools:
         return None
-    token = slim(max(pairs, key=_pair_score))
-    # Market cap stays pool-scoped and DexScreener-reported. A token-wide GeckoTerminal
-    # fallback can be older or calculated on a different pool, so never blend it into
-    # the quote used for this page's chart, positions, or order preview.
-    token["mcap_source"] = "DexScreener" if token.get("mcap") is not None else "Not reported by DexScreener"
-    # Keep the fast DexScreener response non-blocking. GeckoTerminal is only a
-    # reserve fallback when DexScreener omits liquidity; its result is cached.
-    if token.get("liq") is None and token.get("pair"):
-        key = "gecko-liq:" + token["pair"]
-        hit = _cache.get(key)
-        if hit and hit[1] is not None and hit[1] > 0:
-            token["liq"] = hit[1]
-            token["liq_source"] = "GeckoTerminal"
-        elif not hit:
-            with _liq_fallback_lock:
-                if token["pair"] not in _liq_fallback_inflight:
-                    _liq_fallback_inflight.add(token["pair"])
-                    threading.Thread(target=_load_gecko_liquidity, args=(token["pair"],), daemon=True).start()
-    return token
+    selected = max(pools, key=_pair_score)
+    pair = str(selected.get("id") or "")
+    if not pair:
+        return None
+    quote_key = "paprika:display-pool:" + ca + ":" + pair
+    quote = cached(quote_key, 8, lambda: _paprika_quote_from_pool(
+        ca, pair, pool_rows=pools, require_fresh=False))
+    # Add token profile links and a provider-reported FDV. Never overwrite the
+    # exact-pool price/liquidity with token-wide aggregate fields.
+    try:
+        info = paprika_token_info(ca)
+    except Exception:
+        info = {}
+    summary = (info or {}).get("summary") or {}
+    if info:
+        quote["symbol"] = info.get("symbol") or quote.get("symbol")
+        quote["name"] = info.get("name") or quote.get("name")
+        if quote.get("fdv") is None:
+            quote["fdv"] = _number(info.get("fdv") or summary.get("fdv"))
+            quote["fdv_source"] = "DexPaprika" if quote.get("fdv") else None
+        quote["websites"] = [info.get("website")] if str(info.get("website") or "").startswith("https://") else []
+        socials = []
+        if str(info.get("telegram") or "").startswith("https://"):
+            socials.append({"type": "Telegram", "url": info["telegram"]})
+        if str(info.get("twitter") or "").startswith("https://"):
+            socials.append({"type": "X", "url": info["twitter"]})
+        quote["socials"] = socials
+    return quote
+
 
 def collect_candidates():
     addrs = []
@@ -477,7 +496,7 @@ def collect_candidates():
 
 
 def scan_traction(tokens):
-    """Compare rolling DexScreener 5m snapshots and store measured traction alerts."""
+    """Compare discovery-feed activity snapshots and store measured traction alerts."""
     now = int(time.time())
     con = db()
     try:
@@ -524,6 +543,7 @@ def scan_traction(tokens):
 
 
 def build_trending():
+    """Build discovery cards; actual token pages and paper fills re-resolve via DexPaprika."""
     addrs = collect_candidates()
     if not addrs:
         return []
@@ -554,7 +574,9 @@ def build_trending():
 @app.route("/api/sol")
 def api_sol():
     t, warming, has_cache, quote_ts = cached_background("sol", 4, lambda: get_token(WSOL))
-    age_ms = max(0, int((time.time() - float(quote_ts or 0)) * 1000)) if quote_ts else 10**9
+    actual_quote_ts = _number((t or {}).get("quote_ts")) if t else None
+    age_basis = actual_quote_ts or quote_ts
+    age_ms = max(0, int((time.time() - float(age_basis or 0)) * 1000)) if age_basis else 10**9
     fresh = bool(t and _number(t.get("price")) and t.get("price") > 0 and age_ms <= 12000)
     response = jsonify({"price": t["price"] if fresh else None,
                         "quote_age_ms": age_ms, "quote_stale": not fresh,
@@ -592,117 +614,60 @@ def api_traction_alerts():
 
 @app.get("/api/market-caps")
 def api_market_caps():
-    """Return current indexed MC for each token's selected deepest Solana pool.
+    """Return explicit market-cap status plus current DexPaprika portfolio marks.
 
-    This route deliberately does not serve stale-if-error values and does not
-    substitute token-wide GeckoTerminal MC. If DexScreener omits MC or a pair,
-    the caller receives an explicit unavailable result so old card values clear.
+    DexPaprika reports FDV, not circulating market cap. We do not relabel FDV as
+    market cap; cards clear old MC values and explain the missing field.
     """
     raw = request.args.get("ca", "")
     cas = list(dict.fromkeys(x.strip() for x in raw.split(",") if CA_RE.match(x.strip())))[:30]
-    if not cas:
-        return jsonify(quotes={}, checked_at=int(time.time()))
-
-    cache_key = "mcap-batch-strict:" + ",".join(sorted(cas))
-    hit = _cache.get(cache_key)
-    if hit and time.time() - hit[0] < 2.5:
-        quotes = hit[1]
-        checked_at = int(hit[0])
-    else:
-        headers = {
-            "User-Agent": "sol-demo/1.0",
-            "Cache-Control": "no-cache, no-store, max-age=0",
-            "Pragma": "no-cache",
-            "Accept": "application/json",
+    quotes = {}
+    marks = get_prices(cas) if cas else {}
+    for address in cas:
+        mark = marks.get(address) or {}
+        has_price = bool(_number(mark.get("price")) and _number(mark.get("price")) > 0)
+        quotes[address] = {
+            "mcap": None, "fdv": mark.get("fdv"), "price": mark.get("price"),
+            "liq": mark.get("liq"), "pair": mark.get("pair"),
+            "source": "DexPaprika", "status": "market_cap_not_provided" if has_price else "unavailable",
         }
-        try:
-            response = requests.get(
-                DEX + "/tokens/v1/solana/" + ",".join(cas),
-                headers=headers, params={"_refresh": str(time.time_ns())}, timeout=5)
-            response.raise_for_status()
-            raw_pairs = response.json()
-        except Exception:
-            app.logger.info("Market-cap batch refresh unavailable", exc_info=True)
-            return jsonify(error="Market data provider is temporarily unavailable"), 503
-
-        pairs = raw_pairs if isinstance(raw_pairs, list) else (raw_pairs.get("pairs") or [])
-        wanted = set(cas)
-        best = {}
-        for pair in pairs:
-            if pair.get("chainId") != "solana":
-                continue
-            address = (pair.get("baseToken") or {}).get("address")
-            if address not in wanted or not pair.get("pairAddress"):
-                continue
-            if address not in best or _pair_score(pair) > _pair_score(best[address]):
-                best[address] = pair
-
-        quotes = {}
-        for address in cas:
-            pair = best.get(address)
-            if not pair:
-                quotes[address] = {"mcap": None, "pair": None, "source": "Unavailable", "status": "no_pair"}
-                continue
-            mcap = _number(pair.get("marketCap"))
-            valid = mcap is not None and mcap > 0
-            quotes[address] = {
-                "mcap": mcap if valid else None,
-                "pair": pair.get("pairAddress"),
-                "price": _number(pair.get("priceUsd")),
-                "liq": liq(pair),
-                "source": "DexScreener" if valid else "Not reported by DexScreener",
-                "status": "ok" if valid else "not_reported",
-            }
-        checked_at = int(time.time())
-        _cache[cache_key] = (time.time(), quotes)
-
-    result = jsonify(quotes=quotes, checked_at=checked_at)
-    result.headers["Cache-Control"] = "no-store, no-cache, must-revalidate, max-age=0"
-    result.headers["Pragma"] = "no-cache"
-    result.headers["Expires"] = "0"
-    return result
+    response = jsonify(quotes=quotes, checked_at=int(time.time()), source="DexPaprika")
+    response.headers["Cache-Control"] = "no-store, no-cache, must-revalidate, max-age=0"
+    response.headers["Pragma"] = "no-cache"
+    response.headers["Expires"] = "0"
+    return response
 
 
 @app.get("/api/mcap/<ca>/refresh")
 def api_mcap_refresh(ca):
-    """Fetch an uncached quote for the exact chart pool and refresh all market marks."""
+    """Refresh price/liquidity from DexPaprika for the exact chart pool."""
     if not CA_RE.match(ca):
         return jsonify(error="Invalid contract address"), 400
     selected_pair = (request.args.get("pair") or "").strip() or None
     if not selected_pair:
-        return jsonify(error="The chart pool is not identified. Reload the token page before refreshing its market cap."), 409
+        return jsonify(error="The chart pool is not identified. Reload the token page before refreshing its quote."), 409
     try:
-        # The market-data panel must not discard a valid same-pool price/liquidity
-        # snapshot merely because DexScreener omitted marketCap for this token.
-        # Paper orders remain separately gated by fresh_verified_dex_quote() with
-        # require_mcap=True, so this does not weaken the trading safety check.
-        quote = fresh_verified_dex_quote(ca, selected_pair, require_mcap=False)
+        quote = fresh_verified_dexpaprika_quote(ca, selected_pair)
     except Exception as exc:
         _cache.pop("tok:" + ca, None)
         _backoff.pop("tok:" + ca, None)
-        app.logger.info("Manual quote refresh unavailable for %s: %s", ca, exc)
-        return jsonify(error="The selected pool did not return a usable latest quote. Previous values are not current and orders are paused."), 503
-    if not quote.get("mcap") or quote["mcap"] <= 0:
-        _cache.pop("tok:" + ca, None)
-        _backoff.pop("tok:" + ca, None)
-        return jsonify(error="The selected pool did not report a usable market cap. The quote remains unavailable and orders are paused."), 503
+        app.logger.info("Manual DexPaprika quote refresh unavailable for %s: %s", ca, exc)
+        return jsonify(error="DexPaprika could not confirm a fresh quote for the selected pool. Previous values are cleared and paper orders are paused."), 503
     stamp = quote["quote_ts"]
     _cache["tok:" + ca] = (stamp, quote)
-    # A manual refresh must not leave a previously cached portfolio/card mark
-    # looking current after the user explicitly requested newer market data.
     for key in tuple(_cache):
         if key.startswith("profile-prices:") and ca in key:
             _cache.pop(key, None)
         elif key.startswith("px:") and ca in key:
             _cache.pop(key, None)
     response = jsonify(
-        price=quote.get("price"), mcap=quote.get("mcap"), liq=quote.get("liq"),
-        liq_source=quote.get("liq_source"), fdv=quote.get("fdv"), pair=quote.get("pair"),
-        source="DexScreener", quote_source="DexScreener", quote_stale=False,
-        quote_executable=bool(quote.get("mcap") and quote["mcap"] > 0),
-        mcap_available=bool(quote.get("mcap") and quote["mcap"] > 0),
-        ts=stamp, vol=quote.get("vol"), chg=quote.get("chg"),
-        txns=quote.get("txns"), symbol=quote.get("symbol"), name=quote.get("name"),
+        price=quote.get("price"), mcap=None, mcap_source="Not provided by DexPaprika",
+        liq=quote.get("liq"), liq_source="DexPaprika", fdv=quote.get("fdv"),
+        fdv_source=quote.get("fdv_source"), pair=quote.get("pair"),
+        source="DexPaprika", quote_source="DexPaprika", chart_source="DexScreener",
+        quote_stale=False, quote_executable=True, ts=stamp, price_ts=quote.get("price_ts"),
+        provider_price_age_ms=quote.get("provider_price_age_ms"), vol=quote.get("vol"),
+        chg=quote.get("chg"), txns=quote.get("txns"), symbol=quote.get("symbol"), name=quote.get("name"),
     )
     response.headers["Cache-Control"] = "no-store, no-cache, must-revalidate, max-age=0"
     response.headers["Pragma"] = "no-cache"
@@ -822,16 +787,18 @@ def api_token(ca):
         return jsonify({"error": "Token not found on Solana"}), 404
     t = dict(t)
     t["ts"] = quote_ts if quote_ts is not None else time.time()
-    quote_age = max(0.0, time.time() - t["ts"])
-    t["quote_age_ms"] = int(quote_age * 1000)
-    t["quote_stale"] = quote_age > 10
+    fetch_age = max(0.0, time.time() - t["ts"])
+    source_age = max(0.0, time.time() - float(t.get("price_ts") or 0)) if t.get("price_ts") else 10**9
+    t["quote_age_ms"] = int(fetch_age * 1000)
+    t["provider_price_age_ms"] = int(source_age * 1000)
+    t["quote_stale"] = bool(fetch_age > 10 or source_age > PAPRIKA_MAX_PRICE_AGE)
     t["refreshing"] = warming
-    t["data_source"] = t.get("quote_source") or "DexScreener"
+    t["data_source"] = t.get("quote_source") or "DexPaprika"
     t["quote_executable"] = bool(
-        not t["quote_stale"] and t.get("price") and t["price"] > 0
-        and t.get("liq") and t["liq"] > 0 and t.get("mcap") and t["mcap"] > 0
+        not t["quote_stale"] and _number(t.get("price")) and t["price"] > 0
+        and _number(t.get("liq")) and t["liq"] > 0
     )
-    t["mcap_source"] = t.get("mcap_source") or ("DexScreener" if t.get("mcap") is not None else "Not reported")
+    t["mcap_source"] = t.get("mcap_source") or "Not provided by DexPaprika"
     t["max_buy_usd"] = (t["liq"] * MAX_BUY_LIQ_PCT) if t.get("liq") else None
     try:
         add_extras(t, ca)
@@ -1335,67 +1302,65 @@ def cache_age(key):
 
 
 def sol_price():
-    t = cached("sol", 3, lambda: get_token(WSOL))
-    return t["price"] if t and t["price"] else None
+    """Cached SOL/USD reference from an indexed Solana pool; reject old observations."""
+    try:
+        snapshot = cached("sol", 4, lambda: _sol_usd_pool_quote(force_pools=False))
+        if not snapshot or not _number(snapshot.get("price")):
+            return None
+        price_ts = _number(snapshot.get("price_ts"))
+        if price_ts is None or time.time() - price_ts > PAPRIKA_MAX_PRICE_AGE:
+            return None
+        return float(snapshot["price"])
+    except Exception:
+        return None
 
 
 def get_prices(cas):
-    """Prices for many tokens at once (30 per request)."""
+    """Cached portfolio marks use the deepest exact pool, never token-wide averages."""
     out = {}
-    cas = list(cas)
-    for i in range(0, len(cas), 30):
-        chunk = cas[i:i + 30]
-
-        def fetch(chunk=chunk):
-            data = dex_get("/tokens/v1/solana/" + ",".join(chunk))
-            pairs = data.get("pairs") or [] if isinstance(data, dict) else (data or [])
-            best = {}
-            for p in pairs:
-                if p.get("chainId") != "solana":
-                    continue
-                a = (p.get("baseToken") or {}).get("address")
-                if a in chunk and (a not in best or _pair_score(p) > _pair_score(best[a])):
-                    best[a] = p
-            return {a: slim(p) for a, p in best.items()}
-
-        cache_key = "px:" + ",".join(sorted(chunk))
-        hit = _cache.get(cache_key)
-        if hit and time.time() - float(hit[0]) < 3:
-            batch, fetched_at = hit[1], float(hit[0])
-        elif time.time() < _backoff.get(cache_key, 0):
+    for ca in list(dict.fromkeys(cas)):
+        if not CA_RE.match(str(ca)):
             continue
-        else:
-            try:
-                batch = fetch()
-                fetched_at = time.time()
-                _cache[cache_key] = (fetched_at, batch)
-                _backoff.pop(cache_key, None)
-            except Exception:
-                # Do not serve an expired position mark after a refresh error.
-                # Missing values are safer than showing a rug's previous valuation.
-                _cache.pop(cache_key, None)
-                _backoff[cache_key] = time.time() + 2
+        key = "paprika:mark:" + ca
+        try:
+            def fetch_mark():
+                pools = _paprika_pools_for_token(ca)
+                if not pools:
+                    raise RuntimeError("No DexPaprika pool is indexed for this mint")
+                best = max(pools, key=_pair_score)
+                pair = str(best.get("id") or "")
+                if not pair:
+                    raise RuntimeError("No exact pool address is available")
+                return _paprika_quote_from_pool(ca, pair, pool_rows=pools, require_fresh=False)
+
+            mark = cached(key, 6, fetch_mark)
+            if not mark:
                 continue
-        age_ms = max(0, int((time.time() - fetched_at) * 1000))
-        for address, mark in (batch or {}).items():
-            if not isinstance(mark, dict):
-                continue
-            decorated = dict(mark)
-            decorated["quote_ts"] = fetched_at
-            decorated["quote_age_ms"] = age_ms
-            decorated["quote_stale"] = age_ms > 5000
-            out[address] = decorated
+            mark = dict(mark)
+            age = max(0.0, time.time() - (_cache.get(key) or (0,))[0])
+            source_ts = _number(mark.get("price_ts"))
+            source_age = max(0.0, time.time() - source_ts) if source_ts else 10**9
+            mark["quote_age_ms"] = int(age * 1000)
+            mark["provider_price_age_ms"] = int(source_age * 1000)
+            mark["quote_ts"] = time.time() - age
+            mark["quote_stale"] = age > 10 or source_age > PAPRIKA_MAX_PRICE_AGE
+            out[ca] = mark
+        except Exception:
+            _cache.pop(key, None)
+            _cache.pop("paprika:pools:" + ca, None)
     return out
 
 
 def _position_mark_is_valid(mark, sol_usd):
-    """Only call a portfolio mark current when both cached feeds are recent."""
+    """Only call a portfolio mark current when the pool observation and SOL reference are recent."""
     token_age = _number(mark.get("quote_age_ms")) if isinstance(mark, dict) else None
     return bool(
-        mark and not mark.get("quote_stale") and token_age is not None and token_age <= 5000
+        mark and not mark.get("quote_stale") and token_age is not None and token_age <= 10000
         and _number(mark.get("price")) and _number(mark.get("price")) > 0
         and _number(mark.get("liq")) and _number(mark.get("liq")) > 0
-        and sol_usd and sol_usd > 0 and cache_age("sol") <= 5
+        and _number(mark.get("provider_price_age_ms")) is not None
+        and _number(mark.get("provider_price_age_ms")) <= PAPRIKA_MAX_PRICE_AGE * 1000
+        and sol_usd and sol_usd > 0 and cache_age("sol") <= 10
     )
 
 
@@ -1618,7 +1583,7 @@ def _auto_close_position(uid, ca, token, sp):
     try:
         # Cached batch marks are used only to decide whether a threshold may have
         # been crossed. The actual simulated exit always re-requests that same pool.
-        token = fresh_dex_quote(ca, pair_hint)
+        token = fresh_dexpaprika_quote(ca, pair_hint, require_fresh=True, force_pools=False)
         sp = fresh_sol_usd_price()
         if not sp or cache_age("sol") > 5:
             return None
@@ -1629,7 +1594,7 @@ def _auto_close_position(uid, ca, token, sp):
     price = _number(token.get("price"))
     mcap = _number(token.get("mcap"))
     liquidity = _number(token.get("liq"))
-    if not price or price <= 0 or not mcap or mcap <= 0 or not liquidity or liquidity <= 0:
+    if not price or price <= 0 or not liquidity or liquidity <= 0:
         return None
 
     con = db()
@@ -1673,8 +1638,8 @@ def _auto_close_position(uid, ca, token, sp):
         cost_sol = float(pos["cost_sol"] or 0)
         pnl = net_sol - cost_sol
         pnl_pct = (pnl / cost_sol * 100) if cost_sol > 0 else 0.0
-        supply = mcap / price
-        entry_mc = entry_price * supply if supply > 0 else None
+        supply = (mcap / price) if mcap and price else None
+        entry_mc = entry_price * supply if supply and supply > 0 else None
         now = int(time.time())
         con.execute("DELETE FROM positions WHERE user_id=? AND ca=?", (uid, ca))
         con.execute("UPDATE users SET sol=sol+? WHERE id=?", (net_sol, uid))
@@ -1689,7 +1654,7 @@ def _auto_close_position(uid, ca, token, sp):
         con.execute("COMMIT")
         invalidate_public_cache()
         return {"ca": ca, "symbol": token.get("symbol") or pos["symbol"], "reason": reason,
-                "price": price, "mcap": mcap, "fee_usd": fee_usd, "fee_sol": fee_sol,
+                "price": price, "mcap": mcap, "quote_source": "DexPaprika", "fee_usd": fee_usd, "fee_sol": fee_sol,
                 "pnl_pct": pnl_pct, "pnl_sol": pnl, "balance_sol": balance}
     except Exception:
         try:
@@ -1704,7 +1669,7 @@ def _auto_close_position(uid, ca, token, sp):
 
 @app.post("/api/risk/check")
 def api_risk_check():
-    """Check configured risk levels against current DexScreener snapshots."""
+    """Check configured risk levels against fresh DexPaprika portfolio marks."""
     uid = session.get("uid")
     if not uid:
         return jsonify(error="Log in first"), 401
@@ -2124,11 +2089,10 @@ def api_trade():
     if not pair_hint:
         return jsonify(error="The selected chart pool is missing. Reload the token page before placing an order."), 409
 
-    # A paper fill is not allowed to use a stale browser quote, app cache or
-    # another pool's price. GeckoTerminal is intentionally not used for fills:
-    # its public API documents one-minute response caching.
+    # A simulated fill uses an uncached DexPaprika read for the exact selected pool.
+    # DexScreener supplies the embedded chart only; no token-wide price fallback.
     try:
-        t = fresh_verified_dex_quote(ca, pair_hint)
+        t = fresh_verified_dexpaprika_quote(ca, pair_hint)
         sp = fresh_sol_usd_price()
         if not sp or cache_age("sol") > 5:
             raise RuntimeError("A fresh SOL/USD quote is unavailable")
@@ -2155,8 +2119,10 @@ def api_trade():
         # The source API has no upstream update timestamp. We can at least make
         # sure our own selected-pool response and SOL/USD reference did not age
         # while waiting for a database lock.
-        if time.time() - quote_ts > 5 or cache_age("sol") > 5:
-            raise TradeError("The quote expired before the order could be recorded. Refresh and try again.", 503)
+        price_ts = _number(t.get("price_ts"))
+        if (time.time() - quote_ts > 5 or cache_age("sol") > 5 or price_ts is None
+                or time.time() - price_ts > PAPRIKA_MAX_PRICE_AGE):
+            raise TradeError("The selected-pool quote expired before the order could be recorded. Refresh and try again.", 503)
 
         if side == "buy":
             principal_sol = amount if unit == "SOL" else amount / sp
@@ -2248,7 +2214,9 @@ def api_trade():
                        cost_usd=left["cost_usd"] if left else 0,
                        sl_pct=left["sl_pct"] if left else None, tp_pct=left["tp_pct"] if left else None,
                        liq=t.get("liq"), fdv=t.get("fdv"), pair=t.get("pair"), quote_ts=quote_ts,
-                       quote_source="DexScreener", quote_executable=True,
+                       price_ts=t.get("price_ts"), provider_price_age_ms=t.get("provider_price_age_ms"),
+                       source_updated_at=t.get("source_updated_at"),
+                       quote_source="DexPaprika", quote_executable=True,
                        fee_usd=fee_usd, fee_sol=fee_sol, net_sol=net_sol,
                        entry_mcap=entry_mc, sol_price=sp, trade_ts=trade_ts,
                        new_achievements=new_achievements)
@@ -3241,7 +3209,7 @@ def api_ack_incoming_tip(notification_id):
 
 @app.get("/api/px/<ca>")
 def api_px(ca):
-    """Small quote endpoint; shares the exact DexScreener snapshot used by token details."""
+    """Small quote endpoint; shares the exact DexPaprika pool snapshot used by token details."""
     if not CA_RE.match(ca):
         return jsonify(error="Invalid contract address"), 400
     try:
@@ -3250,10 +3218,10 @@ def api_px(ca):
         return jsonify(error="Price feed unavailable"), 503
     if not t:
         return jsonify(error="Token not found"), 404
-    payload = {"price": t["price"], "mcap": t["mcap"], "fdv": t["fdv"],
-               "liq": t["liq"], "pair": t["pair"], "ts": _cache["tok:" + ca][0],
-               "source": "DexScreener",
-               "market_cap_source": t.get("mcap_source") or ("DexScreener" if t.get("mcap") is not None else "Not reported"),
+    payload = {"price": t["price"], "mcap": t.get("mcap"), "fdv": t.get("fdv"),
+               "liq": t["liq"], "pair": t["pair"], "ts": t.get("quote_ts") or _cache["tok:" + ca][0],
+               "source": "DexPaprika", "quote_source": "DexPaprika",
+               "market_cap_source": t.get("mcap_source") or "Not provided by DexPaprika",
                "liquidity_source": t.get("liq_source") or "Unavailable"}
     response = jsonify(payload)
     response.headers["Cache-Control"] = "no-store, max-age=0"

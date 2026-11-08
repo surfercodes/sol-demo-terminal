@@ -760,11 +760,11 @@ async function refreshCardMarketCaps() {
         const quote = quotes[ca] || { status:"unavailable", mcap:null };
         if (quote.mcap == null || !Number.isFinite(Number(quote.mcap)) || Number(quote.mcap) <= 0) {
           node.textContent = quote.status === "no_pair" ? "Pool unavailable" : "MC unavailable";
-          node.title = "The selected pool did not provide a current market-cap value.";
+          node.title = "DexPaprika did not provide circulating market cap; FDV is not substituted.";
           return;
         }
         node.textContent = "$" + compact(Number(quote.mcap));
-        node.title = "Market cap reported by " + (quote.source || "DexScreener") +
+        node.title = "Market cap reported by " + (quote.source || "DexPaprika") +
           (d.checked_at ? " · checked " + new Date(d.checked_at * 1000).toLocaleTimeString() : "");
       });
     }

@@ -245,3 +245,7 @@ failed acknowledgements are retried, and already-recorded incoming tips are
 backfilled into the notification queue at startup. The notification API is
 session-protected and only allows the receiving account to acknowledge its own
 notice. No real SOL or wallet funds are transferred.
+
+
+CURRENT MARKET-DATA PROVIDER (LATEST UPDATE)
+The latest market-data update supersedes older historical notes above that describe DexScreener as the quote provider. DexPaprika now supplies selected-pool prices/liquidity and simulated trade quotes; DexScreener remains for the embedded chart and discovery links. DexPaprika does not document circulating market cap in the relevant token/pool responses, so MC remains N/A and FDV is shown separately. Paper orders refresh the selected pool price and reject source observations older than 30 seconds. The keyless/free provider tier may add up to 15 seconds of data delay and permits 30 REST requests/minute. See MARKET_DATA_PROVIDER_UPDATE.txt for details and optional Render environment variables.

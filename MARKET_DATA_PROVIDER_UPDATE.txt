@@ -1,0 +1,34 @@
+SOL DEMO TERMINAL — MARKET DATA PROVIDER UPDATE
+
+WHAT CHANGED
+- DexPaprika is now the market-data source for token-page price, liquidity, pool activity, token profile metrics and portfolio marks.
+- DexScreener remains the embedded market-cap chart and a token-discovery/link source; it is no longer used to price simulated buys or sells.
+- Every simulated buy/sell requests a new DexPaprika quote for the exact pool selected on the token page. The server verifies the pool ID, Solana chain, token mint, positive price/liquidity and provider price timestamp.
+- When the requested token is the pool's quote-side asset, its USD price is derived from the base-token USD price and that same pool's base/quote ratio. The app does not silently switch to a different pool or a token-wide average.
+- SOL/USD accounting now uses a fresh indexed SOL pool observation.
+- Portfolio and community valuations use an exact-pool mark instead of a token-wide average.
+- Market cap is intentionally displayed as unavailable when DexPaprika does not report circulating market cap. FDV is kept separate and is never relabelled as MC.
+- The $0.10 per-order fee and all balances/orders remain simulated demo values only.
+
+FRESHNESS LIMITS
+DexPaprika's current published pricing table lists up to 15 seconds of added data delay for Keyless and Free tiers, 30 REST requests/minute, 200K monthly credits without a key and 500K with a free API key. Its Pro lists 0-second added delay, 300 REST requests/minute and $99/month; a Dev tier is not listed in the current pricing table. These are provider-published limits, not a guarantee that every new pool/token is indexed immediately. The app rejects paper orders if the pool's last indexed price observation is older than 30 seconds, if price/liquidity is unavailable, or if a sharp move fails the same-pool consistency check. The selected pool list is cached briefly to conserve the 30-request/minute free-tier allowance, but the selected pool detail and its source price timestamp are requested again for each paper order. A provider quote is still an indexed snapshot, not an instantaneous on-chain execution price.
+
+OPTIONAL RENDER ENVIRONMENT VARIABLES
+- DEXPAPRIKA_API_KEY: optional DexPaprika API key. Add it as a Render secret/environment variable, not in source code.
+- DEXPAPRIKA_API_BASE_URL: leave unset for the standard free API. Only set to https://api-pro.dexpaprika.com if the account actually has Pro access.
+
+DEPLOYMENT
+1. Replace the project files with this ZIP's contents.
+2. Preserve the existing Render database and environment variables. Do not reset the database.
+3. Optionally set DEXPAPRIKA_API_KEY in Render's Environment settings.
+4. Deploy and inspect Render logs for DexPaprika 401/402/429 responses or pool-not-indexed errors.
+5. Test with a token that has an indexed DexPaprika Solana pool. Verify the token page shows DEXPAPRIKA EXACT-POOL SNAPSHOT and a pool-update age. Then test a small buy and sell using demo balances only.
+
+IMPORTANT LIMITATION
+This change cannot guarantee true tick-by-tick real-time data. DexPaprika's Free/Keyless plan documentation states up to 15 seconds maximum provider data delay and 30 calls/minute. New or low-activity pools may be absent or have old price_time values; in those cases the app intentionally pauses simulated orders rather than inventing a quote. This ZIP has not been deployed to Render and has not been live-tested against the hosted database/provider.
+
+OFFICIAL DOCS
+- Pool data and price_time: https://docs.dexpaprika.com/api-reference/pools/get-a-pool-on-a-network
+- Pool search and token filtering: https://docs.dexpaprika.com/api-reference/pools/advanced-pool-filtering-on-a-specific-network
+- Token latest data and FDV: https://docs.dexpaprika.com/api-reference/tokens/get-a-tokens-latest-data-on-a-network
+- Current plans and delay limits: https://dexpaprika.com/api/pricing

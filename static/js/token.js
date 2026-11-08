@@ -58,9 +58,7 @@ function paintFreshQuote(d) {
       || !(Number(d.liq) > 0)) return false;
   quoteFailureAt = 0;
   const oldPair = T.pair;
-  const hasMcap = Number(d.mcap) > 0;
-  T = { ...T, ...d, quote_stale:false, quote_executable:hasMcap,
-        mcap_available:hasMcap,
+  T = { ...T, ...d, quote_stale:false, quote_executable:true,
         _ts:Number(d.ts || Date.now()/1000), ts:Number(d.ts || Date.now()/1000), quote_age_ms:0 };
   if (T.pair && T.pair !== oldPair) lastPair = null;
   lastPrice = T.price;
@@ -78,7 +76,7 @@ $("tkMcRefresh").addEventListener("click", async () => {
   btn.disabled = true; btn.classList.remove("is-fresh");
   btn.querySelector("span").textContent = "…";
   try {
-    // Request MC from the same pool as the embedded DexScreener chart.
+    // Refresh price/liquidity from the exact selected pool; MC is not supplied by DexPaprika.
     const params = new URLSearchParams({ pair: T.pair, _: String(Date.now()) });
     const r = await fetch("/api/mcap/" + encodeURIComponent(ca) + "/refresh?" + params.toString(), {
       cache: "no-store",
@@ -90,9 +88,7 @@ $("tkMcRefresh").addEventListener("click", async () => {
     btn.classList.add("is-fresh");
     const updatedAt = new Date(Number(d.ts || Date.now() / 1000) * 1000).toLocaleTimeString();
     btn.title = "Exact chart pool checked at " + updatedAt;
-    toast(Number(d.mcap) > 0
-      ? "Current pool quote refreshed"
-      : "Price and liquidity refreshed; market cap is not reported, so orders remain paused.");
+    toast("Current pool quote refreshed");
   } catch (e) {
     markQuoteUnavailable(e.message || "Could not refresh the current pool quote. Previous values are no longer marked current.");
     toast(e.message || "Could not refresh current quote");
@@ -175,14 +171,14 @@ async function poll() {
       const incomingTs = Number(d.ts || 0);
       const newerThanFailure = !quoteFailureAt || incomingTs > quoteFailureAt;
       const newerThanView = !T || incomingTs > Number(T._ts || 0) || !!d.quote_stale !== !!T.quote_stale;
-      // Do not let a stale server cache repaint the old MC immediately after a failed refresh.
+      // Do not let a stale server cache repaint an old quote immediately after a failed refresh.
       if ((d.quote_stale || newerThanFailure) && newerThanView) {
         T = { ...d, _ts: incomingTs || Date.now() / 1000 };
         if (!d.quote_stale) quoteFailureAt = 0;
         $("tkErr").textContent = d.quote_stale
           ? "Waiting for a usable update from the selected pool. Market values are hidden and new orders are paused until its quote can be confirmed."
           : !d.quote_executable
-            ? "The selected pool is not reporting price, market cap and liquidity together. Orders are paused rather than using an older or different-pool value."
+            ? "The selected pool is not reporting a usable current price and liquidity quote. Orders are paused rather than using an older or different-pool value."
             : "";
         render();
       }
@@ -231,7 +227,7 @@ function render() {
     }
   }
 
-  // Header values only move when the server supplies a new DexScreener snapshot.
+  // Header values move only when the server supplies a new exact-pool DexPaprika snapshot.
   $("tkPrice").textContent = !T.quote_stale ? fmtPrice(T.price) : "—";
   const pe = $("tkMc");
   pe.textContent = !T.quote_stale && T.mcap != null ? "$" + compact(T.mcap) + " MC" : "— MC";
@@ -246,8 +242,10 @@ function render() {
   }
   lastPrice = T.price;
   lastMcap = T.mcap;
-  const source = String(T.data_source || T.quote_source || "DexScreener").toUpperCase();
-  $("quoteSource").textContent = T.quote_stale ? "FEED UNAVAILABLE" : "LATEST INDEXED SNAPSHOT · " + source;
+  const source = String(T.data_source || T.quote_source || "DexPaprika").toUpperCase();
+  const observedAge = Number(T.provider_price_age_ms);
+  const ageLabel = Number.isFinite(observedAge) ? " · POOL UPDATE " + Math.max(0, Math.floor(observedAge / 1000)) + "s AGO" : "";
+  $("quoteSource").textContent = T.quote_stale ? "FEED UNAVAILABLE" : source + " EXACT-POOL SNAPSHOT" + ageLabel;
   $("quoteSource").classList.toggle("delayed", !!T.quote_stale);
   const c24 = T.quote_stale ? {txt:"–",cls:""} : pct((T.chg || {}).h24);
   $("tkChg").className = "chg " + c24.cls;
@@ -510,10 +508,11 @@ async function doTrade(body, btn, host) {
   HOLD = d.holding;
   POS = d.holding > 0 ? { tokens: d.holding, cost_sol: d.cost_sol, cost_usd: d.cost_usd,
     sl_pct: d.sl_pct, tp_pct: d.tp_pct } : null;
-  // Paint the exact DexScreener quote used for this simulated fill immediately.
+  // Paint the exact DexPaprika pool quote used for this simulated fill immediately.
   if (T && d.price != null) {
     T = { ...T, price:d.price, mcap:d.mcap, liq:d.liq, fdv:d.fdv, pair:d.pair || T.pair,
-      quote_stale:false, quote_executable:true, data_source:d.quote_source || "DexScreener",
+      quote_stale:false, quote_executable:true, data_source:d.quote_source || "DexPaprika",
+      provider_price_age_ms:d.provider_price_age_ms, source_updated_at:d.source_updated_at,
       _ts:Number(d.quote_ts || Date.now()/1000) };
     render();
   }
