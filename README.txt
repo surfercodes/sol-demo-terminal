@@ -199,6 +199,13 @@ STAGE 22 LIMITATIONS / DATA NOTES
 - This is still a paper-trading demo. It does not connect wallets, broadcast blockchain transactions, or handle real funds.
 - DexScreener and GeckoTerminal can omit or delay market-cap and liquidity fields, particularly for very new or thinly indexed pools. When neither source reports market cap, the UI shows the last verified value or N/A; FDV is not used as a substitute.
 - GeckoTerminal's public API is rate-limited, so fallback token data is cached and requests are spaced. Updates may therefore be slower than DexScreener's primary quote.
+
+CURRENT QUOTE AND FRESHNESS BEHAVIOR
+- The selected-pool price feed and market-cap snapshot have separate freshness timestamps. A stale pool price no longer erases a recent market cap or pool statistics; old market values remain labeled with their source and age.
+- Demo order quotes come from Jupiter Swap API V2 independently of the page's last pool tick. The backend validates the token mints, raw amounts, decimals, quote age, and provider expiry before it allows a simulated confirmation. A route, key, or balance failure keeps confirmation disabled with a specific message.
+- SOL/USD prefers a fresh DexPaprika pool observation and uses Jupiter Price API V3 as a clearly labeled reference fallback. Its block ID and local receive time are retained; fallback pricing is not treated as a continuous trade stream.
+- Refresh intervals for token snapshots and selected-pool data are shared and cached to reduce repeated provider requests. Market-data timestamps describe the upstream observation or cached response, not the time the browser rendered it.
+- Render setup and current provider requirements are documented in DEPLOYMENT.md. JUPITER_API_KEY is required to request Swap API V2 order quotes.
 - Pump.fun's developer API requires an approved organisation and a server-side API key; it is not treated as an unrestricted public market-data endpoint. GMGN's general data API is not exposed as an unrestricted public API in its official FAQ. This build avoids undocumented scraping and does not embed private API credentials.
 - Community holdings and interest are based only on accounts in this demo app. They do not represent on-chain holder counts or wallet ownership.
 

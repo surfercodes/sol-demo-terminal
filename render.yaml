@@ -24,9 +24,3 @@ services:
         sync: false
       - key: JUPITER_API_KEY
         sync: false
-      - key: PAPRIKA_MAX_PRICE_AGE
-        value: "120"
-      - key: TRUSTED_PROXY_HOPS
-        value: "1"
-      - key: CSP_MODE
-        value: report

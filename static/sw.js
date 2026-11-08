@@ -1,4 +1,4 @@
-const CACHE = 'sol-demo-shell-v47';
+const CACHE = 'sol-demo-shell-v48';
 const SHELL = ['/static/css/styles.css','/static/css/v2.css','/static/css/v3.css','/static/css/v4.css','/static/css/v5.css','/static/js/common.js','/static/js/pnl-card.js','/static/js/motion.js','/static/icons/icon-192.png'];
 self.addEventListener('install', event => {
   event.waitUntil(caches.open(CACHE).then(cache => cache.addAll(SHELL)).then(() => self.skipWaiting()));

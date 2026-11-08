@@ -3,9 +3,9 @@ SOL DEMO TERMINAL — MARKET DATA PROVIDER UPDATE
 WHAT CHANGED
 - DexPaprika is now the market-data source for token-page price, liquidity, pool activity, token profile metrics and portfolio marks.
 - DexScreener remains the embedded market-cap chart and a token-discovery/link source; it is no longer used to price simulated buys or sells.
-- Every simulated buy/sell requests a new DexPaprika quote for the exact pool selected on the token page. The server verifies the pool ID, Solana chain, token mint, positive price/liquidity and provider price timestamp.
+- Selected-pool display and position tracking verify the pool ID, Solana chain, token mint, price/liquidity and provider timestamp. Demo buy/sell quotes are requested independently from Jupiter Swap API V2 and use quote amounts plus verified token decimals; the app never signs or executes a transaction.
 - When the requested token is the pool's quote-side asset, its USD price is derived from the base-token USD price and that same pool's base/quote ratio. The app does not silently switch to a different pool or a token-wide average.
-- SOL/USD accounting now uses a fresh indexed SOL pool observation.
+- SOL/USD accounting prefers a fresh indexed DexPaprika pool observation and falls back to a clearly labeled Jupiter Price API V3 reference when that observation is stale or unavailable.
 - Portfolio and community valuations use an exact-pool mark instead of a token-wide average.
 - Market cap is intentionally displayed as unavailable when DexPaprika does not report circulating market cap. FDV is kept separate and is never relabelled as MC.
 - The $0.10 per-order fee and all balances/orders remain simulated demo values only.
@@ -13,20 +13,21 @@ WHAT CHANGED
 FRESHNESS LIMITS
 The current official DexPaprika pricing page lists the Free API-key tier at 100K credits/month and 30 requests/minute, with token-price data delayed by up to 60 seconds. New pools/tokens may take up to 1 hour to appear in Free-tier search. The keyless tier is limited to 15 requests/minute and 10K credits per IP. Dev is listed at $30/month with real-time data and immediate new-pool indexing; Pro is listed at $99/month with higher limits and streaming. Check the provider's pricing page before relying on any limits because plans can change.
 
-The app intentionally keeps a stricter 30-second source-observation limit for simulated orders. As a result, some valid Free-tier responses may be rejected; this is safer than silently using a delayed quote. Raising the cutoff to 60 seconds would not make the feed real-time. The selected pool list is cached briefly, while the selected pool detail and source price timestamp are checked again for each paper order. A provider quote is an indexed snapshot, not an instantaneous on-chain execution price.
+The app intentionally keeps a stricter 30-second source-observation limit for selected-pool market data. Raising the cutoff to 60 seconds would not make that feed real-time. Selected pool snapshots use a shared cache to reduce calls and preserve the source timestamp. A separate Jupiter indicative quote must be present and valid before a demo trade can be confirmed; stale market data is never used as a fill price.
 OPTIONAL RENDER ENVIRONMENT VARIABLES
 - DEXPAPRIKA_API_KEY: optional DexPaprika API key. Add it as a Render secret/environment variable, not in source code.
 - DEXPAPRIKA_API_BASE_URL: leave unset for the standard free API. Only set to https://api-pro.dexpaprika.com if the account actually has Pro access.
+- JUPITER_API_KEY: required for Swap API V2 demo order quotes. Add it as a Render secret; it remains server-side. Jupiter Price V3 may use keyless access for the reference-price fallback.
 
 DEPLOYMENT
 1. Replace the project files with this ZIP's contents.
 2. Preserve the existing Render database and environment variables. Do not reset the database.
 3. Optionally set DEXPAPRIKA_API_KEY in Render's Environment settings.
 4. Deploy and inspect Render logs for DexPaprika 401/402/429 responses or pool-not-indexed errors.
-5. Test with a token that has an indexed DexPaprika Solana pool. Verify the token page shows DEXPAPRIKA EXACT-POOL SNAPSHOT and a pool-update age. Then test a small buy and sell using demo balances only.
+5. Test a token with an indexed DexPaprika Solana pool and valid Jupiter route. Verify market source/age, request an indicative demo quote, and confirm only the simulated balance and position change.
 
 IMPORTANT LIMITATION
-This change cannot guarantee true tick-by-tick real-time data. The current official pricing page states that the Free API-key tier can lag by up to 60 seconds and newly created pools may take up to 1 hour to appear in search; keyless access has a lower request allowance. New or low-activity pools may be absent or have old price_time values; in those cases the app intentionally pauses simulated orders rather than inventing a quote. This ZIP has not been live-tested against the hosted database/provider.
+This change cannot guarantee true tick-by-tick real-time data. The current official pricing page states that the Free API-key tier can lag by up to 60 seconds and newly created pools may take up to 1 hour to appear in search; keyless access has a lower request allowance. New or low-activity pools may be absent or have old price_time values. In those cases market values are marked stale, while demo orders still require a fresh Jupiter quote and usable SOL/USD reference. This ZIP has not been live-tested against the hosted database/provider.
 
 OFFICIAL DOCS
 - Pool data and price_time: https://docs.dexpaprika.com/api-reference/pools/get-a-pool-on-a-network

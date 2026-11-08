@@ -310,24 +310,39 @@ window.openTipModal = function(username) {
 
 // ---- live SOL price in the header (every 12 seconds to reduce API and DB pressure) ----
 window.SOL_PRICE_TS = 0;
+window.SOL_PRICE_SOURCE = null;
 async function updateSol() {
   try {
     const r = await fetch("/api/sol", { cache: "no-store" });
     if (!r.ok) throw new Error("SOL reference quote unavailable");
     const d = await r.json();
+    const maxAge = d.source === "DexPaprika" ? 30000 : 12000;
     const usable = Number.isFinite(Number(d.price)) && Number(d.price) > 0
-      && !d.quote_stale && Number(d.quote_age_ms) <= 12000;
+      && !d.quote_stale && Number(d.quote_age_ms) <= maxAge;
     window.SOL_PRICE = usable ? Number(d.price) : null;
     window.SOL_PRICE_TS = usable ? Date.now() : 0;
+    window.SOL_PRICE_SOURCE = usable ? (d.source || "Market-data provider") : null;
     const priceNode = document.querySelector("#solPrice .sol-live-price");
-    if (priceNode) priceNode.textContent = usable ? "$" + window.SOL_PRICE.toFixed(2) : "—";
+    const labelNode = document.querySelector("#solPrice .sol-live-label");
+    if (priceNode) {
+      priceNode.textContent = usable ? "$" + window.SOL_PRICE.toFixed(2) : "—";
+      priceNode.title = usable
+        ? (d.status === "fallback" ? "Fallback reference from " : d.status === "delayed" ? "Delayed reference from " : "SOL/USD reference from ")
+          + window.SOL_PRICE_SOURCE + " · checked " + Math.floor(Number(d.quote_age_ms || 0) / 1000) + "s ago"
+        : "SOL/USD reference unavailable";
+    }
+    if (labelNode) labelNode.textContent = !usable ? "SOL/USD"
+      : d.status === "fallback" ? "SOL REF" : d.status === "delayed" ? "DELAYED SOL" : "LIVE SOL";
     document.dispatchEvent(new Event("solprice"));
   } catch (e) {
     // Do not let a failed refresh leave an old SOL/USD conversion looking current.
     if (!window.SOL_PRICE_TS || Date.now() - window.SOL_PRICE_TS > 15000) {
       window.SOL_PRICE = null;
+      window.SOL_PRICE_SOURCE = null;
       const priceNode = document.querySelector("#solPrice .sol-live-price");
       if (priceNode) priceNode.textContent = "—";
+      const labelNode = document.querySelector("#solPrice .sol-live-label");
+      if (labelNode) labelNode.textContent = "SOL/USD";
       document.dispatchEvent(new Event("solprice"));
     }
   }

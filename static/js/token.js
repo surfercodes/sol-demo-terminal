@@ -27,17 +27,30 @@ function rememberMarketCap(snapshot) {
   const value = Number(snapshot && snapshot.mcap);
   if (!(Number.isFinite(value) && value > 0)) return;
   const pair = String(snapshot.pair || "");
-  const checkedAt = Number(snapshot.market_checked_at || snapshot.quote_ts || snapshot.ts || 0);
+  const checkedAt = Number(snapshot.market_checked_at || (snapshot.mcap_source ? snapshot.quote_ts : 0) || 0);
   if (!lastKnownMcap || lastKnownMcap.pair !== pair || checkedAt >= lastKnownMcap.checkedAt) {
     lastKnownMcap = { value, pair, checkedAt, source: snapshot.mcap_source || snapshot.market_source || snapshot.source || "Market-data provider" };
   }
 }
 
+function marketSnapshotAge() {
+  if (!T) return null;
+  const now = Date.now() / 1000;
+  const checkedAt = Number(T.market_checked_at || (T.market_source ? T.quote_ts : 0) || 0);
+  if (checkedAt > 0) return Math.max(0, now - checkedAt);
+  const poolAge = Number(T.provider_price_age_ms);
+  return Number.isFinite(poolAge) ? Math.max(0, poolAge / 1000) : null;
+}
+
+function marketSnapshotCurrent() {
+  const age = marketSnapshotAge();
+  return age != null && age <= 60;
+}
+
 function marketCapView() {
   if (T) rememberMarketCap(T);
-  const marketTs = T ? Number(T.market_checked_at || T.quote_ts || T.ts || 0) : 0;
-  const marketAge = marketTs > 0 ? Math.max(0, Date.now() / 1000 - marketTs) : null;
-  if (T && !T.quote_stale && Number(T.mcap) > 0 && marketAge != null && marketAge <= 60) {
+  const marketAge = marketSnapshotAge();
+  if (T && Number(T.mcap) > 0 && marketAge != null && marketAge <= 60) {
     return { value: Number(T.mcap), stale: false, source: T.mcap_source || T.market_source || "Market-data provider", age: marketAge };
   }
   if (lastKnownMcap && (!T || !T.pair || lastKnownMcap.pair === String(T.pair))) {
@@ -84,10 +97,9 @@ function markQuoteUnavailable(message) {
     rememberMarketCap(T);
     // Stop treating the last quote as current or tradable. The UI can keep a
     // separately timestamped market cap, clearly marked stale.
-    T = { ...T, quote_stale:true, quote_executable:false, quote_error:message || "Quote unavailable",
-      price:null, mcap:null, liq:null, fdv:null, vol:{}, chg:{}, txns:{} };
+    T = { ...T, quote_stale:true, quote_executable:false, quote_error:message || "Quote unavailable" };
   }
-  $("tkErr").textContent = message || "Market data is stale. The last reported market cap is labeled below; new demo orders are paused.";
+  $("tkErr").textContent = message || "The selected-pool market feed is stale. Values show their own source age; request a Jupiter indicative quote to see whether this demo order is available.";
   if (T) render();
   renderPosition();
   updateTrade();
@@ -130,7 +142,7 @@ $("tkMcRefresh").addEventListener("click", async () => {
     btn.classList.add("is-fresh");
     const updatedAt = new Date(Number(d.ts || Date.now() / 1000) * 1000).toLocaleTimeString();
     btn.title = "Exact chart pool checked at " + updatedAt;
-    toast(d.quote_executable === true ? "Current pool quote refreshed" : "Fallback snapshot refreshed; demo orders remain disabled");
+    toast(d.quote_executable === true ? "Current pool quote refreshed" : "Display snapshot refreshed; request a Jupiter quote to check a demo order");
   } catch (e) {
     markQuoteUnavailable(e.message || "Could not refresh the current pool quote. Previous values are no longer marked current.");
     toast(e.message || "Could not refresh current quote");
@@ -204,12 +216,12 @@ async function poll() {
       nextDelay = Math.max(1200, Math.min(5000, Number(d.retry_after_ms) || 2500));
       const waited = (performance.now() - quoteStartedAt) / 1000;
       showChartLoading(waited > 8 ? "Still waiting for a market quote" : "Connecting to live market data", waited > 8
-        ? "The provider is taking longer than usual. The app is retrying; orders stay disabled until a verified pool quote arrives."
+      ? "The provider is taking longer than usual. Market values stay marked by age; a Jupiter indicative order quote is checked separately."
         : "The chart, quote and token details will appear as soon as the selected pool responds.");
       $("tkErr").textContent = "";
     } else if (!r.ok) {
       nextDelay = Math.max(1500, Math.min(8000, Number(d.retry_after_ms) || 4000));
-      if (T) markQuoteUnavailable(d.error || "The selected pool quote could not be confirmed. Last reported market cap remains labeled stale and orders are paused.");
+      if (T) markQuoteUnavailable(d.error || "The selected-pool feed could not be confirmed. Market values stay marked by age; Jupiter order quotes are checked separately.");
       else if (r.status === 404) showChartError("Token pool not found", d.error || "No indexed Solana pool was found for this address.");
       else showChartLoading("Market data is temporarily unavailable", d.error || "We will retry automatically as the live feed reconnects.");
     } else {
@@ -225,16 +237,16 @@ async function poll() {
         rememberMarketCap(T);
         if (!d.quote_stale) quoteFailureAt = 0;
         $("tkErr").textContent = d.quote_stale
-          ? "The selected pool update is stale. The last reported market cap is labeled below; demo orders remain paused until a fresh quote arrives."
+          ? "The selected-pool price feed is stale. Market statistics keep their own source age; request a Jupiter indicative quote to check this simulated order."
           : !d.quote_executable
-            ? "The selected pool is not reporting a usable current price and liquidity quote. Orders are paused rather than using an older or different-pool value."
+            ? "The selected pool is not reporting a current price. Price-based market actions stay paused; Jupiter can still provide a separate indicative demo quote."
             : "";
         render();
       }
     }
   } catch (e) {
     // Fail closed: a network failure must not leave a stale number looking current.
-    if (T) markQuoteUnavailable("The selected pool quote could not be confirmed. Last reported market cap remains labeled stale and orders are paused.");
+    if (T) markQuoteUnavailable("The selected-pool feed could not be confirmed. Market values retain their own source age; request a Jupiter indicative quote to check the demo order.");
     else if ((performance.now() - quoteStartedAt) / 1000 > 12) {
       showChartLoading("Waiting for the market feed", "The app will keep retrying. You can also return to Discover while the connection recovers.");
     }
@@ -251,11 +263,11 @@ function renderSnapshot() {
   if (!T) return;
   $("snapMc").textContent = marketCapText();
   $("snapMc").title = marketCapTitle();
-  $("snapLiq").textContent = !T.quote_stale && T.liq != null ? "$" + compact(T.liq) : "N/A";
+  $("snapLiq").textContent = marketSnapshotCurrent() && T.liq != null ? "$" + compact(T.liq) : "N/A";
   const liqSource = $("snapLiqSource");
   if (liqSource) liqSource.textContent = T.liq_source ? T.liq_source.toUpperCase() : "NOT REPORTED";
-  $("snapVol").textContent = !T.quote_stale && T.vol && T.vol.h24 != null ? "$" + compact(T.vol.h24) : "–";
-  const ch = pct((T.chg || {}).h24);
+  $("snapVol").textContent = marketSnapshotCurrent() && T.vol && T.vol.h24 != null ? "$" + compact(T.vol.h24) : "–";
+  const ch = marketSnapshotCurrent() ? pct((T.chg || {}).h24) : {txt:"–",cls:""};
   $("snapChg").textContent = ch.txt;
   $("snapChg").className = "snap-value " + ch.cls;
 }
@@ -305,10 +317,10 @@ function render() {
     : T.data_status === "delayed" ? "DELAYED · " + fallbackLabel : fallbackLabel;
   $("quoteSource").classList.toggle("delayed", !!T.quote_stale || T.status === "fallback");
   $("quoteSource").title = T.status === "fallback"
-    ? source + " does not provide a source price timestamp here. This fetched snapshot is display-only; demo orders stay disabled."
-    : T.quote_stale ? "The last selected-pool update is stale. Last reported market cap is shown separately and labeled stale; demo orders are disabled."
+    ? source + " does not provide a source price timestamp here. This fetched snapshot is display-only; Jupiter indicative demo quotes are checked independently."
+    : T.quote_stale ? "The selected-pool price update is stale. Market cap and pool statistics retain their separate source timestamps; request a Jupiter quote to check a demo order."
     : "Exact selected-pool market snapshot from " + source + ageLabel;
-  const c24 = T.quote_stale ? {txt:"–",cls:""} : pct((T.chg || {}).h24);
+  const c24 = !marketSnapshotCurrent() ? {txt:"–",cls:""} : pct((T.chg || {}).h24);
   $("tkChg").className = "chg " + c24.cls;
   $("tkChg").textContent = c24.txt + " (24h)";
 
@@ -322,13 +334,14 @@ function render() {
   // stats for the chosen timeframe
   $("sMc").textContent = marketCapText();
   $("sMc").title = marketCapTitle();
-  $("sLiq").textContent = !T.quote_stale && T.liq != null ? "$" + compact(T.liq) : "N/A";
-  $("sVol").textContent = !T.quote_stale && T.vol && T.vol[tf] != null ? "$" + compact(T.vol[tf]) : "–";
-  const c = T.quote_stale ? {txt:"–",cls:""} : pct((T.chg || {})[tf]);
+  const metricsCurrent = marketSnapshotCurrent();
+  $("sLiq").textContent = metricsCurrent && T.liq != null ? "$" + compact(T.liq) : "N/A";
+  $("sVol").textContent = metricsCurrent && T.vol && T.vol[tf] != null ? "$" + compact(T.vol[tf]) : "–";
+  const c = !metricsCurrent ? {txt:"–",cls:""} : pct((T.chg || {})[tf]);
   $("sChg").textContent = c.txt; $("sChg").className = c.cls;
 
   // buy / sell pressure (number of buy vs sell transactions)
-  const x = !T.quote_stale ? ((T.txns || {})[tf] || { buys: 0, sells: 0 }) : {buys:0,sells:0};
+  const x = metricsCurrent ? ((T.txns || {})[tf] || { buys: 0, sells: 0 }) : {buys:0,sells:0};
   const total = x.buys + x.sells;
   const bp = total ? (x.buys / total) * 100 : 50;
   $("pBuy").style.width = bp + "%";
@@ -415,7 +428,7 @@ function updateTrade() {
   const sp = window.SOL_PRICE;
   $("maxHint").textContent = mode === "buy" && T && T.max_buy_usd != null && sp
     ? "$0.10 simulated fee per order · pool limit ≈ " + money(T.max_buy_usd)
-    : (mode === "buy" && T && T.liq == null ? "Pool liquidity not reported · orders pause until verified" : "$0.10 simulated fee per order");
+    : (mode === "buy" && T && T.liq == null ? "Pool liquidity unavailable · Jupiter quote availability is checked when requested" : "$0.10 simulated fee per order");
   // balance (switches with the USD/SOL button)
   $("balTxt").textContent = !window.ME_LOADED ? "–" : !window.ME ? "Log in to trade"
     : (sp ? money(window.ME.sol * sp) : "–");
@@ -437,8 +450,9 @@ function updateTrade() {
   }
 
   const v = parseFloat($("amt").value);
-  const quoteReady = !!(T && T.pair && Number(T.price) > 0 && Number(T.liq) > 0
-    && !T.quote_stale && sp && Number(sp) > 0);
+  const quoteReady = !!(T && T.pair && (mode !== "sell" || HOLD > 0));
+  const marketEstimateReady = !!(T && Number(T.price) > 0 && Number(T.liq) > 0
+    && !T.quote_stale && marketSnapshotCurrent() && sp && Number(sp) > 0);
   const quoteMatches = activeDemoQuote && activeDemoQuote.expires_at * 1000 > Date.now()
     && activeDemoQuote.order.side === mode && activeDemoQuote.order.pair === T?.pair
     && String(activeDemoQuote.order.amount) === String(v)
@@ -450,15 +464,16 @@ function updateTrade() {
     activeDemoQuote = null;
     const review = $("demoQuoteReview"); if (review) { review.hidden = true; review.textContent = ""; }
   }
-  $("act").disabled = (!quoteReady || !(v > 0) || busy);
-  $("bolt").disabled = (!quoteReady || busy);
+  const inputValid = Number.isFinite(v) && v > 0 && (mode !== "sell" || v <= 100);
+  $("act").disabled = (!quoteReady || !inputValid || busy);
+  $("bolt").disabled = (!T || !T.pair || mode !== "buy" || busy);
   $("act").setAttribute("aria-disabled", String($("act").disabled));
   $("bolt").setAttribute("aria-disabled", String($("bolt").disabled));
   $("act").title = quoteMatches ? "Confirm the displayed simulated quote" : "Request an indicative quote for this simulated order";
   $("bolt").title = quickQuoteMatches ? "Confirm the displayed simulated quick buy" : "Request an indicative quick-buy quote";
   $("actTxt").textContent = quoteMatches ? `Confirm demo ${mode}` : "Get indicative quote";
   if (!quoteReady || !(v > 0)) {
-    $("recvTxt").textContent = "–";
+    $("recvTxt").textContent = T && T.pair ? "Enter an amount" : "–";
     $("recvLbl").textContent = mode === "buy" ? "You receive ≈" : "You get ≈";
     return;
   }
@@ -467,6 +482,11 @@ function updateTrade() {
     $("recvTxt").textContent = mode === "buy"
       ? compact(activeDemoQuote.output_tokens) + " " + T.symbol
       : money(activeDemoQuote.output_sol) + " SOL";
+    return;
+  }
+  if (!marketEstimateReady) {
+    $("recvLbl").textContent = "Indicative output";
+    $("recvTxt").textContent = "Request a Jupiter quote";
     return;
   }
   if (mode === "buy") {
@@ -617,13 +637,15 @@ async function requestDemoQuote(order, btn) {
     const output = order.side === "buy"
       ? compact(result.data.output_tokens) + " " + (result.data.symbol || T.symbol)
       : money(result.data.output_sol) + " SOL";
-    review.innerHTML = `<b>Indicative quote · simulated only</b><span>Simulated Fill Price: ${money(fill)} per token</span><span>Quoted output: ${esc(output)}</span><span>Price impact: ${esc(impact)} · $${Number(result.data.fee_usd || 0).toFixed(2)} demo fee</span><small>${esc(result.data.source)} · quote expires in 15 seconds · no transaction was created</small>`;
+    const solRef = result.data.sol_price_source ? ` · SOL/USD ${esc(result.data.sol_price_source)}${result.data.sol_price_status === "fallback" ? " fallback" : result.data.sol_price_status === "delayed" ? " delayed" : ""}` : "";
+    const expiresIn = Math.max(1, Math.ceil(Number(result.data.expires_at) - Date.now() / 1000));
+    review.innerHTML = `<b>Indicative quote · simulated only</b><span>Simulated Fill Price: ${money(fill)} per token</span><span>Quoted output: ${esc(output)}</span><span>Price impact: ${esc(impact)} · $${Number(result.data.fee_usd || 0).toFixed(2)} demo fee</span><small>${esc(result.data.source)}${solRef} · quote expires in ${expiresIn} seconds · no transaction was created</small>`;
     review.hidden = false;
     window.clearTimeout(window.__demoQuoteExpiryTimer);
     window.__demoQuoteExpiryTimer = window.setTimeout(() => {
       if (!activeDemoQuote || activeDemoQuote.expires_at * 1000 > Date.now()) return;
       activeDemoQuote = null; review.hidden = true; updateTrade();
-    }, 15100);
+    }, Math.max(50, Number(result.data.expires_at) * 1000 - Date.now() + 50));
   } catch (error) {
     btn.classList.remove("loading"); activeDemoQuote = null;
     const review = $("demoQuoteReview");

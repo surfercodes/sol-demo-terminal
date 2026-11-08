@@ -2,16 +2,18 @@ MARKET-CAP REFRESH FIX
 
 What changed
 - The manual Refresh MC API now requests the exact Solana pool currently embedded in the token chart.
-- It bypasses the app's local token/market-cap caches for a manual refresh.
+- It uses the shared provider-aware cache and rate-limit cooldown. It requests newer provider data after the cache expires instead of forcing a provider request for every click.
 - The endpoint validates that the requested pool exists on Solana and that its base token matches the token page contract address.
 - The endpoint sends no-store/no-cache response headers.
 - The browser sends the currently selected pool address and a cache-busting nonce.
 - Manual refresh updates the headline, snapshot, and stats MC values together, while leaving chart history tied to the selected pool.
 - If a refresh cannot confirm a newer market cap, the last reported value remains visible with a stale label, source and age. It is never presented as current.
 - The backend compares provider source timestamps, rather than the short local cache age, before changing a quote from live/delayed to stale.
-- The token page keeps the last reported cap separate from the executable quote. Stale values cannot enable demo orders.
+- The token page keeps the market-cap snapshot separate from the pool-price quote. Stale values are never used as fills; a current Jupiter indicative quote may still be requested independently.
 - Search navigates to the token page immediately; provider lookups run asynchronously after the page shell loads.
 - Bumped the token page and shared browser asset versions so clients request the updated scripts.
+
+Current provider behavior: a stale DexPaprika pool price no longer hides a separately timestamped recent DEX Screener market cap, and the quote panel may still request a validated Jupiter Swap API V2 quote. SOL/USD now falls back to a labeled Jupiter Price API V3 reference when DexPaprika is stale or unavailable. See DEPLOYMENT.md for the required `JUPITER_API_KEY` setting and provider limitations.
 
 Validation performed
 - Python compilation passed.

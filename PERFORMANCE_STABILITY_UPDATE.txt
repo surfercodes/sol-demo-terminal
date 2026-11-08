@@ -15,7 +15,7 @@ Changes in this update:
 - Propagate provider retry timing to Discover and Home so browsers do not hit the backend every few seconds during a cooldown; keep the last usable discovery list on screen.
 
 Provider note:
-This update keeps the existing Flask architecture and adds GeckoTerminal as a cached, display-only new-pool/token fallback. It does NOT make provider data real-time or weaken exact-pool paper-trade quote validation. Fallback quotes cannot enable demo orders, and unavailable market cap is never derived from unverified supply.
+This update keeps the existing Flask architecture and adds GeckoTerminal as a cached, display-only new-pool/token fallback. It does NOT make provider data real-time or weaken quote validation. Display-only fallback snapshots are never treated as fills; a valid Jupiter Swap API V2 quote can independently support a simulated order. Unavailable market cap is never derived from unverified supply.
 
 Validation to run after deployment:
 - Open a token page and verify token details/quote load.
