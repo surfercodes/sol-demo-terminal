@@ -99,7 +99,13 @@ def _cache_delete(key):
 # persistent worker pool. This reduces repeated TLS handshakes/thread creation
 # without increasing provider request frequency or relaxing quote validation.
 _http_local = threading.local()
-_cache_executor = ThreadPoolExecutor(max_workers=4, thread_name_prefix="market-refresh")
+_cache_executor = ThreadPoolExecutor(max_workers=4, thread_name_prefix="cache-refresh")
+# Slow discovery and low-priority history requests must not occupy the workers
+# that resolve a token page or the SOL reference price. These are shared per
+# process, just like the response cache; they do not create one feed per user.
+_market_executor = ThreadPoolExecutor(max_workers=2, thread_name_prefix="token-market")
+_discovery_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="discovery-refresh")
+_pool_index_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="pool-index-write")
 
 
 def http_session():
@@ -132,8 +138,9 @@ _paprika_cooldown_until = 0.0
 _paprika_cooldown_lock = threading.Lock()
 _paprika_monthly_exhausted = False
 _paprika_fallback_notice_at = {}
-_dexscreener_index_written_at = {}
 _pool_index_state = {}
+_pool_index_pending = set()
+_pool_index_pending_lock = threading.Lock()
 _position_risk_last = {}
 _position_stream_signature = None
 _position_metrics_last = {}
@@ -227,7 +234,13 @@ def cached_background(key, ttl, fn, default=None, empty_ttl=None):
                         with _background_refresh_lock:
                             _background_refreshes.discard(key)
 
-                _cache_executor.submit(refresh)
+                if key == "trending":
+                    executor = _discovery_executor
+                elif key == "sol" or key.startswith("tok:"):
+                    executor = _market_executor
+                else:
+                    executor = _cache_executor
+                executor.submit(refresh)
 
     if hit:
         return hit[1], True, True, hit[0]
@@ -582,6 +595,28 @@ def persist_token_pool_index(ca, paprika_pools, dex_pairs, selected_pair):
         app.logger.debug("Pool index could not be persisted for %s", ca, exc_info=True)
 
 
+def schedule_token_pool_index_persist(ca, paprika_pools, dex_pairs, selected_pair):
+    """Persist pool identity off the quote path so slow PostgreSQL cannot delay a token page."""
+    with _pool_index_pending_lock:
+        if ca in _pool_index_pending:
+            return
+        _pool_index_pending.add(ca)
+
+    def write():
+        try:
+            persist_token_pool_index(ca, paprika_pools, dex_pairs, selected_pair)
+        finally:
+            with _pool_index_pending_lock:
+                _pool_index_pending.discard(ca)
+
+    try:
+        _pool_index_executor.submit(write)
+    except RuntimeError:
+        with _pool_index_pending_lock:
+            _pool_index_pending.discard(ca)
+        app.logger.debug("Pool index persistence could not be queued for %s", ca)
+
+
 def _select_paprika_pool(paprika_pools, dex_pairs):
     """Choose the deepest common indexed pool; fall back to Paprika's best pool."""
     by_address = {str(p.get("pairAddress") or ""): p for p in dex_pairs or []}
@@ -720,7 +755,7 @@ def _get_token_from_paprika(ca):
     quote["all_pools"].extend({"address": str(row.get("pairAddress") or ""), "source": "dexscreener",
                                "liquidityUSD": liq(row), "volume24h": pair_volume(row)}
                               for row in dex_pairs if row.get("pairAddress"))
-    persist_token_pool_index(ca, pools, dex_pairs, pair)
+    schedule_token_pool_index_persist(ca, pools, dex_pairs, pair)
     # Metadata/socials are not required to render a valid market quote. Fetch
     # them in the shared background cache so a slow metadata endpoint cannot
     # hold the first price response hostage.
@@ -823,9 +858,7 @@ def _get_token_from_dexscreener(ca):
                                "volume24h": pair_volume(row),
                                "selected": row is selected}
                               for row in rows if row.get("pairAddress")]
-        if provider_ts - _dexscreener_index_written_at.get(ca, 0) >= 300:
-            persist_token_pool_index(ca, [], rows, token["pair"])
-            _dexscreener_index_written_at[ca] = provider_ts
+        schedule_token_pool_index_persist(ca, [], rows, token["pair"])
     return token
 
 
@@ -935,6 +968,22 @@ def build_trending():
         return []
     data = dex_get("/tokens/v1/solana/" + ",".join(addrs))
     pairs = data.get("pairs") or [] if isinstance(data, dict) else (data or [])
+    # The discovery response already contains exact DEX Screener pool rows.
+    # Seed the shared per-mint pool cache so opening a token card does not make
+    # another request to /token-pairs/v1 (which is commonly rate limited).
+    pools_by_mint = {}
+    for p in pairs:
+        if not isinstance(p, dict) or str(p.get("chainId") or "").lower() != "solana":
+            continue
+        pair_address = str(p.get("pairAddress") or "")
+        if not CA_RE.match(pair_address):
+            continue
+        for token_info in (p.get("baseToken") or {}, p.get("quoteToken") or {}):
+            mint = str(token_info.get("address") or "")
+            if CA_RE.match(mint):
+                pools_by_mint.setdefault(mint, []).append(p)
+    for mint, pool_rows in pools_by_mint.items():
+        _cache_set("dexscreener:pools:" + mint, pool_rows)
     best = {}
     for p in pairs:
         if p.get("chainId") != "solana":

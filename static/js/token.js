@@ -155,17 +155,20 @@ document.addEventListener("visibilitychange", () => { if (document.visibilitySta
 
 // ---------- live data (refreshes every 2 seconds) ----------
 async function poll() {
+  let nextDelay = 5000;
   try {
     // One shared quote stream drives the screen; trading separately fetches an uncached server quote.
     const r = await fetch("/api/token/" + encodeURIComponent(ca), { cache: "no-store" });
     const d = await r.json();
     if (d.loading && !T) {
+      nextDelay = Math.max(1200, Math.min(5000, Number(d.retry_after_ms) || 2500));
       const waited = (performance.now() - quoteStartedAt) / 1000;
       showChartLoading(waited > 8 ? "Still waiting for a market quote" : "Connecting to live market data", waited > 8
         ? "The provider is taking longer than usual. The app is retrying; orders stay disabled until a verified pool quote arrives."
         : "The chart, quote and token details will appear as soon as the selected pool responds.");
       $("tkErr").textContent = "";
     } else if (!r.ok) {
+      nextDelay = Math.max(1500, Math.min(8000, Number(d.retry_after_ms) || 4000));
       if (T) markQuoteUnavailable(d.error || "The selected pool quote could not be confirmed. Displayed values are cleared and orders are paused.");
       else if (r.status === 404) showChartError("Token pool not found", d.error || "No indexed Solana pool was found for this address.");
       else showChartLoading("Market data is temporarily unavailable", d.error || "We will retry automatically as the live feed reconnects.");
@@ -192,7 +195,7 @@ async function poll() {
       showChartLoading("Waiting for the market feed", "The app will keep retrying. You can also return to Discover while the connection recovers.");
     }
   }
-  setTimeout(poll, document.visibilityState === "visible" ? 5000 : 20000);
+  setTimeout(poll, document.visibilityState === "visible" ? nextDelay : 20000);
 }
 
 function pct(v) {
