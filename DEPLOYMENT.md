@@ -37,6 +37,8 @@ The repository root is the service root; leave **Root Directory** blank (or use 
 | Instance | Starter or higher for an always-on production service |
 | Auto deploy | On, for the selected GitHub branch |
 
+`render.yaml` also sets `PYTHON_VERSION=3.13.18` to match `.python-version`. If your existing service has its own `PYTHON_VERSION` environment variable, update it to `3.13.18`; an environment variable takes precedence over `.python-version`. If installation logs show wheel tags such as `cp314`, the build is running Python 3.14, so check the service root and that override before redeploying.
+
 Render supplies `PORT`; do not hardcode it in the dashboard. The app binds to `0.0.0.0`. Flask-SocketIO is configured for its threaded mode and the Gunicorn command uses one worker plus `simple-websocket` support. Keep one worker: in-process tracker subscriptions and Socket.IO rooms are shared within that process. Multi-worker/multi-instance deployment needs sticky sessions and a shared message queue, which this single-instance version intentionally does not add.
 
 ## 4. Create and connect PostgreSQL
@@ -54,6 +56,7 @@ Set these in **Render → Web Service → Environment**. Render's `DATABASE_URL`
 | Variable | Required? | Purpose / value |
 |---|---|---|
 | `APP_ENV` | Yes on Render | Set to `production`; requires PostgreSQL and `SECRET_KEY`. |
+| `PYTHON_VERSION` | Set by `render.yaml` | Pins Render to Python `3.13.18`, matching `.python-version`. For an existing service, check that its Environment value does not override this with another version. |
 | `SECRET_KEY` | Yes | Long random cookie-signing secret. Generate with `openssl rand -hex 32` or a password manager. Never reuse a source-control value. |
 | `DATABASE_URL` | Yes | Internal PostgreSQL connection URL from Render's database dashboard. |
 | `SESSION_COOKIE_SECURE` | Yes on HTTPS | Set to `1` for Render HTTPS. |
@@ -96,6 +99,12 @@ Then open `http://127.0.0.1:5000`. The local development runner reads `PORT` too
 
 Push the selected branch to GitHub. Render automatically builds and deploys it when auto deploy is enabled. Open the service's **Events** page to follow build/deploy progress and **Logs** to inspect startup, database migrations, Socket.IO, and provider errors. `/health` returns `200` only when the configured database can answer `SELECT 1`.
 
+For an existing Render service, check **Settings → Build & Deploy → Start Command** after connecting the repository. A dashboard-level command overrides the command in `render.yaml`; use the exact command below. In particular, `gunicorn app:app` starts Gunicorn's synchronous worker and does not select the threaded Socket.IO configuration used by this app.
+
+```sh
+gunicorn --worker-class gthread --workers 1 --threads 100 --timeout 120 --graceful-timeout 30 --bind 0.0.0.0:$PORT app:app
+```
+
 ## 8. Test the live application
 
 After deploy:
@@ -121,6 +130,10 @@ Commit and push changes to the connected branch. Render builds the new commit an
 | `/health` returns `503` | Check DB status, URL/credentials, network region and logs. A bad DB is a failed readiness check, not a reason to switch to local SQLite. |
 | `ModuleNotFoundError` during build/start | Check that `requirements.txt` is at the repository root and the build command completed successfully. |
 | Render reports port/bind failure | Keep the supplied start command; it binds `0.0.0.0:$PORT`. Do not set a constant port in production. |
+| Logs show `Using worker: sync` or Render is running `gunicorn app:app` | Update the service's dashboard Start Command to the exact `gthread` command in section 2, then redeploy. The repository's `render.yaml` does not override a command manually configured in the service dashboard. |
+| Build log shows `cp314` wheels despite `.python-version` | `cp314` means the build is running Python 3.14. Set the service's `PYTHON_VERSION` environment variable to `3.13.18`, confirm the repository root contains `.python-version`, and check Render's Root Directory. The environment variable takes precedence over `.python-version`. |
+| `DexPaprika request rate limit reached` / HTTP 429 | The app reached DexPaprika's upstream request limit. The updated code pauses requests after a 429 and backs off background refreshes; old positions without a saved pool are backfilled one at a time using the cached DEX Screener pool list. Confirm the server-side `DEXPAPRIKA_API_KEY` is the intended key, avoid multiple service instances, and let the provider's rate window reset. Market values may temporarily use a labeled fallback or show stale/unavailable. |
+| `Legacy pool lookup deferred` | A persisted position from an older version had no pool address. The app now retries pool resolution gradually; it may be deferred while a pool is not indexed or a provider is throttling. That position remains persisted, but price tracking may be unavailable until a pool resolves. |
 | Socket.IO returns a CORS/400 error | Set `SOCKETIO_ALLOWED_ORIGINS` to the exact HTTPS origin(s), with comma separators and no paths, then redeploy. Do not use `*` for authenticated sessions. |
 | Socket connects but no live position ticks arrive | Confirm `DEXPAPRIKA_API_KEY` is set, the token's selected pool is indexed, and the browser and service are connected. Provider reserve events arrive only when that pool has activity; fallback snapshots are labeled separately. |
 | A demo quote is unavailable or rate-limited | Wait and retry, check Jupiter status/key, and confirm the token has decimals and an available route. Confirmation stays disabled when there is no valid quote. |

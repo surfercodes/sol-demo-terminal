@@ -104,6 +104,10 @@ _position_stream_generation = 0
 _position_stream_responses = {}
 _position_stream_responses_lock = threading.Lock()
 _position_pool_backfill_at = 0
+_legacy_pool_retry_at = {}
+_legacy_pool_attempts = {}
+_paprika_cooldown_until = 0.0
+_paprika_cooldown_lock = threading.Lock()
 _position_risk_last = {}
 _position_stream_signature = None
 _position_metrics_last = {}
@@ -146,8 +150,9 @@ def cached(key, ttl, fn):
         return hit[1]
     try:
         data = fn()
-    except Exception:
-        _backoff[key] = now + 3
+    except Exception as exc:
+        message = str(exc or "").lower()
+        _backoff[key] = now + (60 if "rate limit" in message or "rate-limit" in message or "429" in message else 3)
         if hit:
             return hit[1]
         raise
@@ -177,7 +182,8 @@ def cached_background(key, ttl, fn, default=None, empty_ttl=None):
                         value = fn()
                     except Exception as exc:
                         failed_at = time.time()
-                        _backoff[key] = failed_at + 3
+                        message = str(exc or "").lower()
+                        _backoff[key] = failed_at + (60 if "rate limit" in message or "rate-limit" in message or "429" in message else 3)
                         safe_message = (str(exc) or type(exc).__name__)[:240]
                         _background_refresh_errors[key] = (failed_at, safe_message)
                         # Keep provider failures visible in Render and expose a
@@ -224,6 +230,12 @@ def dex_get(path):
 
 def paprika_get(path, params=None):
     """Request market data from DexPaprika. API keys stay server-side."""
+    global _paprika_cooldown_until
+    now = time.monotonic()
+    with _paprika_cooldown_lock:
+        if now < _paprika_cooldown_until:
+            remaining = max(1, int(_paprika_cooldown_until - now))
+            raise RuntimeError("DexPaprika is in rate-limit cooldown; retry in about %s seconds" % remaining)
     headers = {"Accept": "application/json", "User-Agent": "sol-demo-terminal/2.0"}
     api_key = os.environ.get("DEXPAPRIKA_API_KEY", "").strip()
     if api_key:
@@ -233,7 +245,14 @@ def paprika_get(path, params=None):
     if response.status_code == 402:
         raise RuntimeError("DexPaprika monthly request allowance is exhausted")
     if response.status_code == 429:
-        raise RuntimeError("DexPaprika request rate limit reached; retry after its rate-limit window")
+        try:
+            retry_after = float(response.headers.get("Retry-After", "60"))
+        except (TypeError, ValueError):
+            retry_after = 60
+        cooldown = min(300, max(30, retry_after))
+        with _paprika_cooldown_lock:
+            _paprika_cooldown_until = max(_paprika_cooldown_until, time.monotonic() + cooldown)
+        raise RuntimeError("DexPaprika request rate limit reached; provider cooldown set for %s seconds" % int(cooldown))
     response.raise_for_status()
     return response.json()
 
@@ -4331,27 +4350,53 @@ def api_stats(_refresh=False):
 
 
 def _tracked_position_pools():
-    """Load distinct open-position pools; resolve pre-migration positions once."""
+    """Load tracked pools and gently backfill one legacy position per cycle."""
     con = db()
     try:
-        rows = con.execute("SELECT DISTINCT ca,pair_address FROM positions WHERE tokens>0").fetchall()
+        rows = con.execute("SELECT DISTINCT ca,pair_address FROM positions WHERE tokens>0 ORDER BY ca").fetchall()
     finally:
         con.close()
     owners = {}
+    now = time.time()
+    attempted_legacy_lookup = False
     for row in rows:
         ca, pair = str(row["ca"]), str(row["pair_address"] or "")
         if not pair:
+            if attempted_legacy_lookup or _legacy_pool_retry_at.get(ca, 0) > now:
+                continue
+            attempted_legacy_lookup = True
             try:
-                token = get_token(ca)
-                pair = str((token or {}).get("pair") or "")
+                # Legacy positions have no previously selected pool identity. Use
+                # the cached DEX Screener pool list and choose its deepest pool;
+                # calling get_token() here fans out into several DexPaprika calls
+                # for every old position during startup.
+                pairs = dexscreener_pairs_for_token(ca)
+                eligible = [p for p in pairs if CA_RE.match(str(p.get("pairAddress") or ""))
+                            and ca in ((p.get("baseToken") or {}).get("address"),
+                                       (p.get("quoteToken") or {}).get("address"))]
+                selected = max(eligible, key=lambda p: (liq(p) or 0.0, pair_volume(p)), default=None)
+                pair = str((selected or {}).get("pairAddress") or "")
                 if pair and CA_RE.match(pair):
                     con = db()
                     try:
                         con.execute("UPDATE positions SET pair_address=? WHERE ca=? AND pair_address IS NULL", (pair, ca))
                     finally:
                         con.close()
-            except Exception:
-                app.logger.info("Could not resolve legacy position pool for %s", ca)
+                    _legacy_pool_retry_at.pop(ca, None)
+                    _legacy_pool_attempts.pop(ca, None)
+                else:
+                    # Newly discovered tokens may not be indexed yet. Recheck
+                    # later without blocking the remaining legacy positions.
+                    _legacy_pool_retry_at[ca] = now + 900
+            except Exception as exc:
+                attempts = _legacy_pool_attempts.get(ca, 0) + 1
+                _legacy_pool_attempts[ca] = attempts
+                delay = min(1800, 60 * (2 ** min(attempts - 1, 4)))
+                _legacy_pool_retry_at[ca] = now + delay
+                app.logger.warning("Legacy pool lookup deferred for %s (%s); retry in %ss",
+                                   ca, type(exc).__name__, delay)
+                # Avoid multiplying load while an upstream provider is failing.
+                break
         if pair and CA_RE.match(pair):
             owners.setdefault(pair, set()).add(ca)
     return owners
