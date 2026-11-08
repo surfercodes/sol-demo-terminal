@@ -32,14 +32,14 @@ The repository root is the service root; leave **Root Directory** blank (or use 
 |---|---|
 | Runtime | Python 3 (`.python-version` pins `3.13.18`) |
 | Build command | `pip install -r requirements.txt` |
-| Start command | `gunicorn --worker-class gthread --workers 1 --threads 100 --timeout 120 --graceful-timeout 30 --bind 0.0.0.0:$PORT app:app` |
+| Start command | `gunicorn --worker-class gthread --workers 1 --threads 32 --timeout 120 --graceful-timeout 30 --bind 0.0.0.0:$PORT app:app` |
 | Health check path | `/health` |
 | Instance | Starter or higher for an always-on production service |
 | Auto deploy | On, for the selected GitHub branch |
 
 `render.yaml` also sets `PYTHON_VERSION=3.13.18` to match `.python-version`. If your existing service has its own `PYTHON_VERSION` environment variable, update it to `3.13.18`; an environment variable takes precedence over `.python-version`. If installation logs show wheel tags such as `cp314`, the build is running Python 3.14, so check the service root and that override before redeploying.
 
-Render supplies `PORT`; do not hardcode it in the dashboard. The app binds to `0.0.0.0`. Flask-SocketIO is configured for its threaded mode and the Gunicorn command uses one worker plus `simple-websocket` support. Keep one worker: in-process tracker subscriptions and Socket.IO rooms are shared within that process. Multi-worker/multi-instance deployment needs sticky sessions and a shared message queue, which this single-instance version intentionally does not add.
+Render supplies `PORT`; do not hardcode it in the dashboard. The app binds to `0.0.0.0`. Flask-SocketIO is configured for its threaded mode and the Gunicorn command uses one worker plus `simple-websocket` support. It is capped at 32 threads to reduce memory pressure on a small instance; scale the instance before increasing that cap. Keep one worker: in-process tracker subscriptions and Socket.IO rooms are shared within that process. Multi-worker/multi-instance deployment needs sticky sessions and a shared message queue, which this single-instance version intentionally does not add.
 
 ## 4. Create and connect PostgreSQL
 
@@ -80,7 +80,7 @@ At the repository root:
 pip install -r requirements.txt
 
 # Render start command
-gunicorn --worker-class gthread --workers 1 --threads 100 --timeout 120 --graceful-timeout 30 --bind 0.0.0.0:$PORT app:app
+gunicorn --worker-class gthread --workers 1 --threads 32 --timeout 120 --graceful-timeout 30 --bind 0.0.0.0:$PORT app:app
 ```
 
 Local Windows development:
@@ -102,7 +102,7 @@ Push the selected branch to GitHub. Render automatically builds and deploys it w
 For an existing Render service, check **Settings → Build & Deploy → Start Command** after connecting the repository. A dashboard-level command overrides the command in `render.yaml`; use the exact command below. In particular, `gunicorn app:app` starts Gunicorn's synchronous worker and does not select the threaded Socket.IO configuration used by this app.
 
 ```sh
-gunicorn --worker-class gthread --workers 1 --threads 100 --timeout 120 --graceful-timeout 30 --bind 0.0.0.0:$PORT app:app
+gunicorn --worker-class gthread --workers 1 --threads 32 --timeout 120 --graceful-timeout 30 --bind 0.0.0.0:$PORT app:app
 ```
 
 ## 8. Test the live application
@@ -131,8 +131,11 @@ Commit and push changes to the connected branch. Render builds the new commit an
 | `ModuleNotFoundError` during build/start | Check that `requirements.txt` is at the repository root and the build command completed successfully. |
 | Render reports port/bind failure | Keep the supplied start command; it binds `0.0.0.0:$PORT`. Do not set a constant port in production. |
 | Logs show `Using worker: sync` or Render is running `gunicorn app:app` | Update the service's dashboard Start Command to the exact `gthread` command in section 2, then redeploy. The repository's `render.yaml` does not override a command manually configured in the service dashboard. |
+| DexPaprika reports `monthly request allowance is exhausted` or HTTP 402 | This is a spent credit allowance, not a short rate-limit window. Check usage for the configured key at the [DexPaprika console](https://console.dexpaprika.com/). Do not repeatedly retry or assume a second key on the same account restores credits. The app now uses a labeled DEX Screener snapshot for display and disables demo orders that lack a valid indicative quote. |
 | Build log shows `cp314` wheels despite `.python-version` | `cp314` means the build is running Python 3.14. Set the service's `PYTHON_VERSION` environment variable to `3.13.18`, confirm the repository root contains `.python-version`, and check Render's Root Directory. The environment variable takes precedence over `.python-version`. |
 | `DexPaprika request rate limit reached` / HTTP 429 | The app reached DexPaprika's upstream request limit. The updated code pauses requests after a 429 and backs off background refreshes; old positions without a saved pool are backfilled one at a time using the cached DEX Screener pool list. Confirm the server-side `DEXPAPRIKA_API_KEY` is the intended key, avoid multiple service instances, and let the provider's rate window reset. Market values may temporarily use a labeled fallback or show stale/unavailable. |
+| PostgreSQL logs show `SSL SYSCALL error`, `bad record mac`, or `/api/me` 503 | Check the Render Postgres Events page and database metrics around the error. Confirm `DATABASE_URL` is the database's **Internal Database URL** and the web service and database share a region. The app discards failed connections and the account UI retries briefly; if the DB is restarting or unreachable, requests remain temporarily unavailable until it recovers. |
+| Gunicorn worker is killed / logs say `SIGKILL` | Check the web service's **Metrics** memory and CPU graphs and its Events page at the exact timestamp. Keep the supplied one-worker, 32-thread command. If memory was at the plan limit, reduce traffic or move to a larger instance; `SIGKILL` alone does not prove an application bug. |
 | `Legacy pool lookup deferred` | A persisted position from an older version had no pool address. The app now retries pool resolution gradually; it may be deferred while a pool is not indexed or a provider is throttling. That position remains persisted, but price tracking may be unavailable until a pool resolves. |
 | Socket.IO returns a CORS/400 error | Set `SOCKETIO_ALLOWED_ORIGINS` to the exact HTTPS origin(s), with comma separators and no paths, then redeploy. Do not use `*` for authenticated sessions. |
 | Socket connects but no live position ticks arrive | Confirm `DEXPAPRIKA_API_KEY` is set, the token's selected pool is indexed, and the browser and service are connected. Provider reserve events arrive only when that pool has activity; fallback snapshots are labeled separately. |

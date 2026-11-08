@@ -59,8 +59,9 @@ function paintFreshQuote(d) {
       || !(Number(d.liq) > 0)) return false;
   quoteFailureAt = 0;
   const oldPair = T.pair;
-  T = { ...T, ...d, quote_stale:false, quote_executable:true,
-        _ts:Number(d.ts || Date.now()/1000), ts:Number(d.ts || Date.now()/1000), quote_age_ms:0 };
+  T = { ...T, ...d, quote_stale:!!d.quote_stale, quote_executable:d.quote_executable === true,
+        _ts:Number(d.ts || Date.now()/1000), ts:Number(d.ts || Date.now()/1000),
+        quote_age_ms:Number(d.quote_age_ms || 0) };
   if (T.pair && T.pair !== oldPair) lastPair = null;
   lastPrice = T.price;
   lastMcap = T.mcap;
@@ -89,7 +90,7 @@ $("tkMcRefresh").addEventListener("click", async () => {
     btn.classList.add("is-fresh");
     const updatedAt = new Date(Number(d.ts || Date.now() / 1000) * 1000).toLocaleTimeString();
     btn.title = "Exact chart pool checked at " + updatedAt;
-    toast("Current pool quote refreshed");
+    toast(d.quote_executable === true ? "Current pool quote refreshed" : "Fallback snapshot refreshed; demo orders remain disabled");
   } catch (e) {
     markQuoteUnavailable(e.message || "Could not refresh the current pool quote. Previous values are no longer marked current.");
     toast(e.message || "Could not refresh current quote");
@@ -191,7 +192,7 @@ async function poll() {
       showChartLoading("Waiting for the market feed", "The app will keep retrying. You can also return to Discover while the connection recovers.");
     }
   }
-  setTimeout(poll, document.visibilityState === "visible" ? 2500 : 12000);
+  setTimeout(poll, document.visibilityState === "visible" ? 5000 : 20000);
 }
 
 function pct(v) {
@@ -246,8 +247,15 @@ function render() {
   const source = String(T.data_source || T.quote_source || "DexPaprika").toUpperCase();
   const observedAge = Number(T.provider_price_age_ms);
   const ageLabel = Number.isFinite(observedAge) ? " · POOL UPDATE " + Math.max(0, Math.floor(observedAge / 1000)) + "s AGO" : "";
-  $("quoteSource").textContent = T.quote_stale ? "FEED UNAVAILABLE" : source + " EXACT-POOL SNAPSHOT" + ageLabel;
-  $("quoteSource").classList.toggle("delayed", !!T.quote_stale);
+  const snapshotAge = Number(T.quote_age_ms);
+  const fallbackLabel = T.status === "fallback"
+    ? "DEXSCREENER FALLBACK" + (Number.isFinite(snapshotAge) ? " · FETCHED " + Math.max(0, Math.floor(snapshotAge / 1000)) + "s AGO" : "")
+    : source + " EXACT-POOL SNAPSHOT" + ageLabel;
+  $("quoteSource").textContent = T.quote_stale ? "FEED UNAVAILABLE" : fallbackLabel;
+  $("quoteSource").classList.toggle("delayed", !!T.quote_stale || T.status === "fallback");
+  $("quoteSource").title = T.status === "fallback"
+    ? "DEX Screener does not provide a source price timestamp here. This fetched snapshot is display-only; demo orders stay disabled."
+    : "Exact selected-pool market snapshot from " + source + ageLabel;
   const c24 = T.quote_stale ? {txt:"–",cls:""} : pct((T.chg || {}).h24);
   $("tkChg").className = "chg " + c24.cls;
   $("tkChg").textContent = c24.txt + " (24h)";

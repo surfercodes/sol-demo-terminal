@@ -361,11 +361,19 @@ function paintAuth() {
   a.innerHTML = `<a class="bal-chip" href="/profile/${encodeURIComponent(window.ME.username)}">${avatar}<span class="u">${esc(window.ME.display_name || window.ME.username)}</span><b id="hdrBal">–</b></a><a class="gear" href="/settings" aria-label="Settings">⚙</a>`;
   paintBal();
 }
-async function loadMe() {
+async function loadMe(attempt = 0) {
   try {
     const r = await fetch("/api/me", { cache: "no-store" });
+    if (!r.ok) throw new Error("Account service temporarily unavailable");
     window.ME = (await r.json()).user;
-  } catch (e) { /* stay logged out in the UI */ }
+  } catch (e) {
+    // A short PostgreSQL network interruption should not immediately paint a
+    // logged-in user as logged out. Retry before falling back to anonymous UI.
+    if (attempt < 2) {
+      setTimeout(() => loadMe(attempt + 1), 800 * (attempt + 1));
+      return;
+    }
+  }
   window.ME_LOADED = true;
   paintAuth();
   document.dispatchEvent(new Event("me"));
