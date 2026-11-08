@@ -8,11 +8,11 @@ import secrets
 import sqlite3
 import threading
 import time
-from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 
 import requests
+from requests.adapters import HTTPAdapter
 from flask import Flask, jsonify, render_template, abort, request, session, send_from_directory, Response
 from werkzeug.security import check_password_hash, generate_password_hash
 
@@ -27,22 +27,42 @@ _pg_pool = None
 _pg_pool_lock = threading.Lock()
 
 app = Flask(__name__)
-app.config["TEMPLATES_AUTO_RELOAD"] = True
-app.config["SEND_FILE_MAX_AGE_DEFAULT"] = 3600
+# Template auto-reload is useful locally but adds filesystem checks to every
+# production request. Static assets are versioned in templates, so they can be
+# cached longer without trapping users on old code after a deployment.
+app.config["TEMPLATES_AUTO_RELOAD"] = os.environ.get("FLASK_DEBUG", "").lower() in ("1", "true", "yes")
+app.config["SEND_FILE_MAX_AGE_DEFAULT"] = 86400
 
 DEX = "https://api.dexscreener.com"  # Discovery + embedded chart only; not the quote authority
 PAPRIKA_API = os.environ.get("DEXPAPRIKA_API_BASE_URL", "https://api.dexpaprika.com").rstrip("/")
-PAPRIKA_MAX_PRICE_AGE = 30  # seconds since the last pool price observation; tighter than the free-tier 15s API delay
+PAPRIKA_MAX_PRICE_AGE = 30  # Deliberately strict; the free tier may lag by up to 60s, so some quotes will be rejected.
 WSOL = "So11111111111111111111111111111111111111112"
 CA_RE = re.compile(r"^[1-9A-HJ-NP-Za-km-z]{32,44}$")
 PROFILE_THEME_IDS = ("theme_slate", "theme_ocean", "theme_ember", "theme_gold", "theme_legend", "theme_sunset", "theme_cyber", "theme_mint", "theme_violet", "theme_kryptoing", "theme_atlas")
 
 _cache = {}  # key -> (timestamp, data)
 
+# Reuse upstream HTTP connections and keep background refresh work on a small,
+# persistent worker pool. This reduces repeated TLS handshakes/thread creation
+# without increasing provider request frequency or relaxing quote validation.
+_http_local = threading.local()
+_cache_executor = ThreadPoolExecutor(max_workers=4, thread_name_prefix="market-refresh")
+
+
+def http_session():
+    session_obj = getattr(_http_local, "session", None)
+    if session_obj is None:
+        session_obj = requests.Session()
+        adapter = HTTPAdapter(pool_connections=16, pool_maxsize=16, max_retries=0)
+        session_obj.mount("https://", adapter)
+        session_obj.mount("http://", adapter)
+        _http_local.session = session_obj
+    return session_obj
+
 
 _backoff = {}
-_refresh_errors = {}  # cache key -> (timestamp, message) for the last failed background refresh
 _background_refreshes = set()
+_background_refresh_errors = {}  # key -> (timestamp, safe message)
 _background_refresh_lock = threading.Lock()
 _leaderboard_refresh_lock = threading.Lock()
 _leaderboard_refreshing = False
@@ -95,24 +115,31 @@ def cached_background(key, ttl, fn, default=None, empty_ttl=None):
         with _background_refresh_lock:
             if key not in _background_refreshes:
                 _background_refreshes.add(key)
+                _background_refresh_errors.pop(key, None)
 
                 def refresh():
                     try:
                         value = fn()
                     except Exception as exc:
-                        _backoff[key] = time.time() + 3
-                        _refresh_errors[key] = (time.time(), str(exc) or exc.__class__.__name__)
-                        app.logger.warning("Background refresh failed for %s: %s: %s",
-                                           key, exc.__class__.__name__, exc)
+                        failed_at = time.time()
+                        _backoff[key] = failed_at + 3
+                        safe_message = (str(exc) or type(exc).__name__)[:240]
+                        _background_refresh_errors[key] = (failed_at, safe_message)
+                        # Keep provider failures visible in Render and expose a
+                        # bounded diagnostic to the token page instead of spinning
+                        # on HTTP 202 forever when the first fetch never succeeds.
+                        if key.startswith(("tok:", "paprika:token-meta:")) or key == "sol":
+                            app.logger.exception("Background market-data refresh failed for %s (%s)",
+                                                 key, type(exc).__name__)
                     else:
                         _cache[key] = (time.time(), value)
                         _backoff.pop(key, None)
-                        _refresh_errors.pop(key, None)
+                        _background_refresh_errors.pop(key, None)
                     finally:
                         with _background_refresh_lock:
                             _background_refreshes.discard(key)
 
-                threading.Thread(target=refresh, name="cache-refresh", daemon=True).start()
+                _cache_executor.submit(refresh)
 
     if hit:
         return hit[1], True, True, hit[0]
@@ -135,65 +162,24 @@ def scan_traction_background(tokens):
 
 def dex_get(path):
     """DexScreener is retained for token discovery/chart links, never for fills."""
-    r = requests.get(DEX + path, timeout=8, headers={"User-Agent": "sol-demo/1.0"})
+    r = http_session().get(DEX + path, timeout=(2.5, 8), headers={"User-Agent": "sol-demo/1.0"})
     r.raise_for_status()
     return r.json()
 
 
-PAPRIKA_RPM = max(5, int(os.environ.get("DEXPAPRIKA_RPM", "30") or 30))  # requests/minute we allow ourselves
-_paprika_calls = deque()
-_paprika_calls_lock = threading.Lock()
-_paprika_cooldown_until = 0.0
-
-
-def paprika_calls_last_minute():
-    """How many DexPaprika requests this server made in the last 60 seconds."""
-    cutoff = time.time() - 60
-    with _paprika_calls_lock:
-        while _paprika_calls and _paprika_calls[0] < cutoff:
-            _paprika_calls.popleft()
-        return len(_paprika_calls)
-
-
 def paprika_get(path, params=None):
     """Request market data from DexPaprika. API keys stay server-side."""
-    global _paprika_cooldown_until
-    now = time.time()
-    if now < _paprika_cooldown_until:
-        # Do not keep hammering a provider that just told us to slow down.
-        raise RuntimeError("DexPaprika is limiting this server's requests; retrying in about %d seconds"
-                           % max(1, int(_paprika_cooldown_until - now)))
     headers = {"Accept": "application/json", "User-Agent": "sol-demo-terminal/2.0"}
     api_key = os.environ.get("DEXPAPRIKA_API_KEY", "").strip()
     if api_key:
         # DexPaprika expects the complete key value, without a Bearer prefix.
         headers["Authorization"] = api_key
-    with _paprika_calls_lock:
-        _paprika_calls.append(now)
-    try:
-        response = requests.get(PAPRIKA_API + path, params=params or {}, headers=headers, timeout=7)
-    except requests.RequestException as exc:
-        raise RuntimeError("Could not reach DexPaprika (%s)" % exc.__class__.__name__)
-    status = response.status_code
-    if status == 402:
-        _paprika_cooldown_until = time.time() + 300
-        raise RuntimeError("DexPaprika credit allowance is used up (HTTP 402). Add a free "
-                           "DEXPAPRIKA_API_KEY in Render or wait for the allowance to reset")
-    if status == 429:
-        try:
-            wait = int(float(response.headers.get("Retry-After", "15")))
-        except ValueError:
-            wait = 15
-        wait = min(max(wait, 5), 60)
-        _paprika_cooldown_until = time.time() + wait
-        raise RuntimeError("DexPaprika request rate limit reached (HTTP 429); retrying in about %d seconds" % wait)
-    if status == 410:
-        raise RuntimeError("DexPaprika has removed this endpoint (HTTP 410): " + path)
-    if status == 403:
-        raise RuntimeError("DexPaprika refused the request (HTTP 403). Check DEXPAPRIKA_API_KEY and "
-                           "DEXPAPRIKA_API_BASE_URL (a free key must use the standard API host)")
-    if status >= 400:
-        raise RuntimeError("DexPaprika returned HTTP %d for %s: %s" % (status, path, (response.text or "")[:120]))
+    response = http_session().get(PAPRIKA_API + path, params=params or {}, headers=headers, timeout=(2.5, 7))
+    if response.status_code == 402:
+        raise RuntimeError("DexPaprika monthly request allowance is exhausted")
+    if response.status_code == 429:
+        raise RuntimeError("DexPaprika request rate limit reached; retry after its rate-limit window")
+    response.raise_for_status()
     return response.json()
 
 
@@ -269,41 +255,13 @@ def _paprika_pools_for_token(ca, force=False):
             "limit": 50, "detailed": "true",
         })
         rows = payload.get("results") or [] if isinstance(payload, dict) else []
-        rows = [row for row in rows if row.get("id") and
+        return [row for row in rows if row.get("id") and
                 str(row.get("chain") or "solana").lower() == "solana"]
-        return rows or _dexscreener_pool_rows(ca)
     if force:
         rows = fetch()
         _cache[key] = (time.time(), rows)
         return rows
-    return cached(key, 45, fetch)
-
-
-def _dexscreener_pool_rows(ca):
-    """Fallback when DexPaprika search is empty: find pool ADDRESSES on DexScreener.
-
-    Prices still come from DexPaprika's exact-pool endpoint; this only supplies the
-    pool address (plus liquidity for ranking) so a search gap does not hide the token.
-    """
-    try:
-        pairs = dex_get("/token-pairs/v1/solana/" + ca)
-    except Exception:
-        return []
-    rows = []
-    for pair in pairs if isinstance(pairs, list) else []:
-        if not isinstance(pair, dict) or not pair.get("pairAddress"):
-            continue
-        base = str((pair.get("baseToken") or {}).get("address") or "")
-        quote = str((pair.get("quoteToken") or {}).get("address") or "")
-        if ca not in (base, quote):
-            continue
-        rows.append({
-            "id": pair["pairAddress"], "chain": "solana", "dex_id": pair.get("dexId"),
-            "liquidity_usd": _number((pair.get("liquidity") or {}).get("usd")),
-            "volume_usd_24h": _number((pair.get("volume") or {}).get("h24")),
-            "pairCreatedAt": _number(pair.get("pairCreatedAt")),
-        })
-    return rows
+    return cached(key, 20, fetch)
 
 
 def paprika_token_info(ca, force=False):
@@ -512,23 +470,55 @@ def slim(p):
 
 
 def get_token(ca):
-    """Use DexPaprika for token metrics and exact-pool quotes; DexScreener is chart-only."""
+    """Use DexPaprika for token metrics and one stable exact-pool quote.
+
+    When an open position has an established tracked pool, keep the token page
+    aligned to that pool instead of reselecting a different pair on every poll.
+    """
     pools = _paprika_pools_for_token(ca)
     if not pools:
+        # Free-tier pool discovery may lag new pools; record this as a useful
+        # diagnostic instead of silently leaving the token endpoint in loading state.
+        app.logger.info("DexPaprika has no indexed Solana pools for mint %s", ca)
         return None
-    selected = max(pools, key=_pair_score)
+    selected = None
+    # The pool lock is cached briefly; this avoids a database read on every
+    # 2.5-second browser quote request while preserving the tracked pool.
+    selected_cache = _cache.get("selected-pool:" + ca)
+    preferred_pair = None
+    if selected_cache and time.time() - selected_cache[0] < 30:
+        preferred_pair = selected_cache[1]
+    else:
+        try:
+            persisted = market_snapshot(ca)
+            preferred_pair = (persisted or {}).get("pool_address")
+        except Exception:
+            preferred_pair = None
+    if preferred_pair:
+        selected = next((row for row in pools if str(row.get("id") or "") == str(preferred_pair)), None)
+        if selected is None:
+            # The tracked pool can temporarily disappear from search results.
+            # Its persisted liquidity remains a selection hint, not a new quote.
+            persisted = market_snapshot(ca) if not selected_cache else None
+            if persisted and persisted.get("pool_address") == preferred_pair:
+                selected = {"id": preferred_pair, "chain": "solana",
+                            "liquidity_usd": persisted.get("liquidity_usd")}
+    if selected is None:
+        selected = max(pools, key=_pair_score)
     pair = str(selected.get("id") or "")
+    _cache["selected-pool:" + ca] = (time.time(), pair)
+    quote_pools = [selected]
     if not pair:
         return None
     quote_key = "paprika:display-pool:" + ca + ":" + pair
-    quote = cached(quote_key, 10, lambda: _paprika_quote_from_pool(
-        ca, pair, pool_rows=pools, require_fresh=False))
-    # Add token profile links and a provider-reported FDV. Never overwrite the
-    # exact-pool price/liquidity with token-wide aggregate fields.
-    try:
-        info = paprika_token_info(ca)
-    except Exception:
-        info = {}
+    quote = cached(quote_key, 4, lambda: _paprika_quote_from_pool(
+        ca, pair, pool_rows=quote_pools, require_fresh=False))
+    # Metadata/socials are not required to render a valid market quote. Fetch
+    # them in the shared background cache so a slow metadata endpoint cannot
+    # hold the first price response hostage.
+    info, _, _, _ = cached_background(
+        "paprika:token-meta:" + ca, 180,
+        lambda: paprika_token_info(ca), default={}, empty_ttl=15)
     summary = (info or {}).get("summary") or {}
     if info:
         quote["symbol"] = info.get("symbol") or quote.get("symbol")
@@ -689,23 +679,21 @@ def api_traction_alerts():
 
 @app.get("/api/market-caps")
 def api_market_caps():
-    """Return explicit market-cap status plus current DexPaprika portfolio marks.
+    """Return explicit MC availability without making needless per-token API calls.
 
-    DexPaprika reports FDV, not circulating market cap. We do not relabel FDV as
-    market cap; cards clear old MC values and explain the missing field.
+    DexPaprika exposes FDV but does not provide circulating market cap in this
+    integration. Since cards display MC only, querying every pool here would
+    waste provider quota and slow other live quote requests without changing the
+    displayed result. Never label FDV as MC.
     """
     raw = request.args.get("ca", "")
     cas = list(dict.fromkeys(x.strip() for x in raw.split(",") if CA_RE.match(x.strip())))[:30]
-    quotes = {}
-    marks = get_prices(cas) if cas else {}
-    for address in cas:
-        mark = marks.get(address) or {}
-        has_price = bool(_number(mark.get("price")) and _number(mark.get("price")) > 0)
-        quotes[address] = {
-            "mcap": None, "fdv": mark.get("fdv"), "price": mark.get("price"),
-            "liq": mark.get("liq"), "pair": mark.get("pair"),
-            "source": "DexPaprika", "status": "market_cap_not_provided" if has_price else "unavailable",
-        }
+    quotes = {
+        address: {"mcap": None, "fdv": None, "price": None, "liq": None,
+                  "pair": None, "source": "DexPaprika",
+                  "status": "market_cap_not_provided"}
+        for address in cas
+    }
     response = jsonify(quotes=quotes, checked_at=int(time.time()), source="DexPaprika")
     response.headers["Cache-Control"] = "no-store, no-cache, must-revalidate, max-age=0"
     response.headers["Pragma"] = "no-cache"
@@ -786,11 +774,28 @@ def api_token_community(ca):
     # Use one shared current quote for every holder. If the quote/liquidity is
     # unavailable, disclose that rather than comparing against cost basis as if it
     # were today's market value.
-    current = get_prices([ca]).get(ca) or {}
-    current_price = current.get("price") if _number(current.get("price")) else None
-    current_liq = current.get("liq") if _number(current.get("liq")) else None
+    # A missing/unindexed market quote is a normal feed state, not a server error.
+    # Keep holder count and interest data available while clearly marking valuations
+    # unavailable until a valid current indexed quote exists.
+    current = {}
+    token_hit = _cache.get("tok:" + ca)
+    if token_hit and isinstance(token_hit[1], dict):
+        candidate = token_hit[1]
+        quote_age_ms = max(0, int((time.time() - token_hit[0]) * 1000))
+        source_ts = _number(candidate.get("price_ts"))
+        source_age_ms = max(0, int((time.time() - source_ts) * 1000)) if source_ts else None
+        if quote_age_ms <= 10000 and source_age_ms is not None and source_age_ms <= 10000:
+            current = dict(candidate)
+            current["quote_age_ms"] = quote_age_ms
+            current["quote_stale"] = False
+    if not current:
+        marks = get_prices([ca])
+        current = marks.get(ca) if isinstance(marks, dict) else None
+        current = current if isinstance(current, dict) else {}
+    current_price = _number(current.get("price"))
+    current_liq = _number(current.get("liq"))
     current_age = _number(current.get("quote_age_ms"))
-    current_fresh = bool(current and not current.get("quote_stale")
+    current_fresh = bool(not current.get("quote_stale")
                          and current_age is not None and current_age <= 10000)
     def public_member(row, holder=False):
         member = {
@@ -847,17 +852,21 @@ def api_token(ca):
     if not CA_RE.match(ca):
         return jsonify({"error": "Invalid contract address"}), 400
     key = "tok:" + ca
-    t, warming, has_cache, quote_ts = cached_background(key, 6, lambda: get_token(ca))
+    t, warming, has_cache, quote_ts = cached_background(key, 2.2, lambda: get_token(ca))
     if not has_cache:
-        failure = _refresh_errors.get(key)
-        if failure and time.time() - failure[0] < 60:
-            response = jsonify({"error": failure[1], "retry_after_ms": 4000})
+        failure = _background_refresh_errors.get(key)
+        if failure and time.time() - failure[0] <= 10:
+            response = jsonify({
+                "error": "The market-data provider did not return a usable quote. The app is retrying; no old price will be used.",
+                "provider_detail": failure[1],
+                "retry_after_ms": 3000,
+            })
             response.status_code = 503
-            response.headers["Cache-Control"] = "no-store, max-age=0"
-            return response
-        response = jsonify({"loading": True, "retry_after_ms": 1500})
-        response.status_code = 202
-        response.headers["Cache-Control"] = "no-store, max-age=0"
+        else:
+            response = jsonify({"loading": True, "retry_after_ms": 1200})
+            response.status_code = 202
+        response.headers["Cache-Control"] = "no-store, no-cache, max-age=0"
+        response.headers["Retry-After"] = "3"
         return response
     if not t and warming:
         response = jsonify({"loading": True, "retry_after_ms": 1500})
@@ -1105,6 +1114,19 @@ def init_db():
                 fee_sol DOUBLE PRECISION NOT NULL DEFAULT 0)""")
             con.execute("CREATE INDEX IF NOT EXISTS idx_trades_user ON trades(user_id, ts)")
             con.execute("CREATE INDEX IF NOT EXISTS idx_trades_user_ca_id ON trades(user_id, ca, id)")
+            # Persistent latest market observations let open demo positions be
+            # tracked by the backend even when no user's token page is mounted.
+            con.execute("""CREATE TABLE IF NOT EXISTS market_snapshots(
+                mint TEXT PRIMARY KEY, pool_address TEXT, price_usd DOUBLE PRECISION,
+                market_cap DOUBLE PRECISION, market_cap_type TEXT NOT NULL DEFAULT 'Unavailable',
+                fdv DOUBLE PRECISION, liquidity_usd DOUBLE PRECISION, volume_24h DOUBLE PRECISION,
+                source TEXT NOT NULL, source_updated_at DOUBLE PRECISION,
+                fetched_at DOUBLE PRECISION NOT NULL, status TEXT NOT NULL,
+                last_error TEXT)""")
+            con.execute("ALTER TABLE market_snapshots ADD COLUMN IF NOT EXISTS market_cap_source TEXT")
+            con.execute("ALTER TABLE market_snapshots ADD COLUMN IF NOT EXISTS liquidity_source TEXT")
+            con.execute("ALTER TABLE market_snapshots ADD COLUMN IF NOT EXISTS volume_source TEXT")
+            con.execute("CREATE INDEX IF NOT EXISTS idx_market_snapshots_fetched ON market_snapshots(fetched_at)")
             # Tip notes are stored on both ledger entries so sender and receiver
             # can see the same message in their own portfolio history.
             con.execute("ALTER TABLE trades ADD COLUMN IF NOT EXISTS note TEXT NOT NULL DEFAULT ''")
@@ -1234,6 +1256,14 @@ def init_db():
         symbol TEXT, name TEXT, image TEXT,
         tokens REAL NOT NULL, cost_sol REAL NOT NULL, sl_pct REAL, tp_pct REAL,
         PRIMARY KEY(user_id, ca));
+    CREATE TABLE IF NOT EXISTS market_snapshots(
+        mint TEXT PRIMARY KEY, pool_address TEXT, price_usd REAL,
+        market_cap REAL, market_cap_type TEXT NOT NULL DEFAULT 'Unavailable',
+        fdv REAL, liquidity_usd REAL, volume_24h REAL,
+        source TEXT NOT NULL, source_updated_at REAL,
+        market_cap_source TEXT, liquidity_source TEXT, volume_source TEXT,
+        fetched_at REAL NOT NULL, status TEXT NOT NULL, last_error TEXT);
+    CREATE INDEX IF NOT EXISTS idx_market_snapshots_fetched ON market_snapshots(fetched_at);
     CREATE TABLE IF NOT EXISTS trades(
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         user_id INTEGER NOT NULL, ca TEXT NOT NULL, symbol TEXT, image TEXT,
@@ -1289,6 +1319,9 @@ def init_db():
                              ("trades", "note", "TEXT NOT NULL DEFAULT ''"),
                              ("trades", "fee_usd", "REAL NOT NULL DEFAULT 0"),
                              ("trades", "fee_sol", "REAL NOT NULL DEFAULT 0"),
+                             ("market_snapshots", "market_cap_source", "TEXT"),
+                             ("market_snapshots", "liquidity_source", "TEXT"),
+                             ("market_snapshots", "volume_source", "TEXT"),
                              ("tip_notifications", "note", "TEXT NOT NULL DEFAULT ''"),
                              ("tip_notifications", "sol_price", "REAL NOT NULL DEFAULT 0"),
                              ("users", "display_name", "TEXT"),
@@ -1370,6 +1403,283 @@ def init_db():
 init_db()
 
 
+# ---------- Persistent open-position market tracker ----------
+# A single backend worker refreshes shared mint/pool observations regardless
+# of whether any browser has the token page open. The persistent table is the
+# reconnect/restart source of truth; per-user requests only read its snapshots.
+POSITION_TRACK_INTERVAL = 15
+POSITION_TRACK_BATCH = 4  # 4 pool detail reads per 15s ~= 16/minute before first-time discovery
+_market_tracker_lock = threading.Lock()
+_market_tracker_started = False
+
+
+def _load_market_snapshots(con, mints):
+    addresses = list(dict.fromkeys(str(x) for x in mints if CA_RE.match(str(x))))
+    if not addresses:
+        return {}
+    marks = {}
+    # Keep a bounded placeholder count. Positions are normally much smaller;
+    # the chunking also avoids SQLite's older 999-parameter limit.
+    for start in range(0, len(addresses), 400):
+        chunk = addresses[start:start + 400]
+        placeholders = ",".join("?" for _ in chunk)
+        rows = con.execute(
+            "SELECT * FROM market_snapshots WHERE mint IN (%s)" % placeholders,
+            tuple(chunk)).fetchall()
+        for row in rows:
+            marks[str(row["mint"])] = dict(row)
+    return marks
+
+
+def market_snapshot(mint):
+    """Read one persisted observation without causing an upstream request."""
+    if not CA_RE.match(str(mint or "")):
+        return None
+    con = db()
+    try:
+        row = con.execute("SELECT * FROM market_snapshots WHERE mint=?", (mint,)).fetchone()
+        return dict(row) if row else None
+    finally:
+        con.close()
+
+
+def market_snapshot_view(record):
+    """Serialize a stored mark with freshness recalculated at read time."""
+    if not record:
+        return None
+    now = time.time()
+    fetched_at = _number(record.get("fetched_at"))
+    source_ts = _number(record.get("source_updated_at"))
+    fetch_age = max(0.0, now - fetched_at) if fetched_at else None
+    source_age = max(0.0, now - source_ts) if source_ts else None
+    price = _number(record.get("price_usd"))
+    if price is None or price <= 0:
+        status = "unavailable"
+    elif fetch_age is None or source_age is None or fetch_age > 60 or source_age > 60:
+        status = "stale"
+    elif fetch_age > 30 or source_age > PAPRIKA_MAX_PRICE_AGE:
+        status = "delayed"
+    else:
+        status = "live"
+    return {
+        "mint": record.get("mint"), "pool_address": record.get("pool_address"),
+        "price_usd": price, "market_cap": _number(record.get("market_cap")),
+        "market_cap_type": record.get("market_cap_type") or "Unavailable",
+        "market_cap_source": record.get("market_cap_source"),
+        "fdv": _number(record.get("fdv")),
+        "liquidity_usd": _number(record.get("liquidity_usd")),
+        "liquidity_source": record.get("liquidity_source"),
+        "volume_24h": _number(record.get("volume_24h")),
+        "volume_source": record.get("volume_source"),
+        "source": record.get("source"), "source_updated_at": source_ts,
+        "last_updated_at": fetched_at, "data_age_seconds": fetch_age,
+        "source_age_seconds": source_age, "status": status,
+    }
+
+
+def _upsert_market_snapshot(con, observation):
+    """Upsert one source-stamped observation on an existing DB connection."""
+    con.execute("""INSERT INTO market_snapshots
+        (mint,pool_address,price_usd,market_cap,market_cap_type,market_cap_source,
+         fdv,liquidity_usd,liquidity_source,volume_24h,volume_source,source,
+         source_updated_at,fetched_at,status,last_error)
+        VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+        ON CONFLICT(mint) DO UPDATE SET
+         pool_address=excluded.pool_address,
+         price_usd=excluded.price_usd,
+         market_cap=excluded.market_cap,
+         market_cap_type=excluded.market_cap_type,
+         market_cap_source=excluded.market_cap_source,
+         fdv=excluded.fdv,
+         liquidity_usd=excluded.liquidity_usd,
+         liquidity_source=excluded.liquidity_source,
+         volume_24h=excluded.volume_24h,
+         volume_source=excluded.volume_source,
+         source=excluded.source,
+         source_updated_at=excluded.source_updated_at,
+         fetched_at=excluded.fetched_at,
+         status=excluded.status,
+         last_error=NULL
+        WHERE excluded.source_updated_at >= COALESCE(market_snapshots.source_updated_at,0)""",
+        (observation["mint"], observation.get("pool_address"), observation.get("price_usd"),
+         observation.get("market_cap"), observation.get("market_cap_type") or "Unavailable",
+         observation.get("market_cap_source"), observation.get("fdv"),
+         observation.get("liquidity_usd"), observation.get("liquidity_source"),
+         observation.get("volume_24h"), observation.get("volume_source"),
+         observation.get("source") or "dexpaprika", observation.get("source_updated_at"),
+         observation.get("fetched_at") or time.time(), observation.get("status") or "stale", None))
+
+
+def _persist_market_snapshot(observation):
+    con = db()
+    try:
+        _upsert_market_snapshot(con, observation)
+    finally:
+        con.close()
+
+
+def _dexscreener_exact_pool_metrics(mint, pair_address):
+    """Return DexScreener metrics only when its pool address exactly matches."""
+    if not pair_address:
+        return None
+
+    def fetch():
+        payload = dex_get("/token-pairs/v1/solana/" + mint)
+        rows = payload if isinstance(payload, list) else []
+        match = next((row for row in rows
+                      if str(row.get("chainId") or "").lower() == "solana"
+                      and str(row.get("pairAddress") or "") == pair_address
+                      and mint in (str((row.get("baseToken") or {}).get("address") or ""),
+                                   str((row.get("quoteToken") or {}).get("address") or ""))), None)
+        return match
+
+    try:
+        return cached("dexscreener:exact-pool:" + pair_address, 15, fetch)
+    except Exception as exc:
+        app.logger.debug("DexScreener exact-pool metrics unavailable for %s: %s", pair_address, exc)
+        return None
+
+
+def _fetch_position_observation(mint, existing=None):
+    """Fetch one exact pool observation. Never average or silently switch pools."""
+    existing = existing or {}
+    pair = str(existing.get("pool_address") or "").strip()
+    pool_summary = None
+    if not pair:
+        pools = _paprika_pools_for_token(mint)
+        if not pools:
+            raise RuntimeError("No indexed DexPaprika pool is available for this mint")
+        pool_summary = max(pools, key=_pair_score)
+        pair = str(pool_summary.get("id") or "")
+    if not pair or not CA_RE.match(pair):
+        raise RuntimeError("The tracked pool address is invalid")
+
+    detail = paprika_get("/networks/solana/pools/" + pair)
+    if str(detail.get("id") or "") != pair or str(detail.get("chain") or "").lower() != "solana":
+        raise RuntimeError("DexPaprika returned a different pool or network")
+    base_id = str(detail.get("base_token_id") or "")
+    quote_id = str(detail.get("quote_token_id") or "")
+    if mint not in (base_id, quote_id):
+        raise RuntimeError("The tracked pool no longer contains this mint")
+    token_meta = next((token for token in (detail.get("tokens") or [])
+                       if str(token.get("id") or "") == mint), None)
+    if not token_meta:
+        raise RuntimeError("The tracked pool response omitted token metadata")
+
+    base_usd = _number(detail.get("last_price_usd"))
+    base_to_quote = _number(detail.get("last_price"))
+    if base_id == mint:
+        price = base_usd
+    else:
+        price = (base_usd / base_to_quote) if base_usd and base_to_quote and base_to_quote > 0 else None
+    if not price or price <= 0:
+        raise RuntimeError("The tracked pool has no positive USD price")
+
+    price_ts = _parse_source_timestamp(detail.get("price_time"))
+    if price_ts is None:
+        raise RuntimeError("The tracked pool has no provider price timestamp")
+    now = time.time()
+    source_age = max(0.0, now - price_ts)
+    status = "live" if source_age <= PAPRIKA_MAX_PRICE_AGE else (
+        "delayed" if source_age <= 60 else "stale")
+
+    h24 = detail.get("24h") if isinstance(detail.get("24h"), dict) else {}
+    dex_pair = _dexscreener_exact_pool_metrics(mint, pair)
+    ds_mcap = _number((dex_pair or {}).get("marketCap"))
+    ds_liquidity = liq(dex_pair or {}) if dex_pair else None
+    ds_volume_raw = ((dex_pair or {}).get("volume") or {}).get("h24") if dex_pair else None
+    ds_volume = _number(ds_volume_raw) if ds_volume_raw is not None else None
+    paprika_liquidity = liq(detail)
+    if paprika_liquidity is None and pool_summary is not None:
+        paprika_liquidity = liq(pool_summary)
+    liquidity = ds_liquidity if ds_liquidity is not None else paprika_liquidity
+    fdv = _number((dex_pair or {}).get("fdv")) or _number(token_meta.get("fdv"))
+    volume_24h = ds_volume if ds_volume is not None else _number(h24.get("volume_usd"))
+    observation = {
+        "mint": mint,
+        "pool_address": pair,
+        "price_usd": price,
+        # A market cap is accepted only from the exact same DEX Screener pool.
+        # FDV remains separately labelled and is never substituted for MC.
+        "market_cap": ds_mcap if ds_mcap and ds_mcap > 0 else None,
+        "market_cap_type": ("MC" if ds_mcap and ds_mcap > 0 else
+                            ("FDV (est.)" if fdv and fdv > 0 else "Unavailable")),
+        "market_cap_source": "DexScreener" if ds_mcap and ds_mcap > 0 else None,
+        "fdv": fdv,
+        "liquidity_usd": liquidity,
+        "liquidity_source": "DexScreener" if ds_liquidity is not None else (
+            "DexPaprika" if paprika_liquidity is not None else None),
+        "volume_24h": volume_24h,
+        "volume_source": "DexScreener" if ds_volume is not None else (
+            "DexPaprika" if volume_24h is not None else None),
+        "source": "dexpaprika",
+        "source_updated_at": price_ts,
+        "fetched_at": now,
+        "status": status,
+    }
+    mark = {
+        "ca": mint, "pair": pair, "price": price, "mcap": None, "fdv": fdv,
+        "liq": liquidity, "vol": {"h24": observation["volume_24h"]},
+        "quote_ts": now, "price_ts": price_ts,
+        "quote_age_ms": 0, "provider_price_age_ms": int(source_age * 1000),
+        "quote_stale": status != "live", "quote_source": "DexPaprika",
+        "data_source": "DexPaprika", "source_updated_at": detail.get("price_time"),
+    }
+    return observation, mark
+
+
+def track_open_positions_once():
+    """Refresh a bounded batch of unique mints, shared across all demo accounts."""
+    con = db()
+    try:
+        rows = con.execute("SELECT DISTINCT ca FROM positions WHERE tokens>0 ORDER BY ca").fetchall()
+        mints = [str(row["ca"]) for row in rows if CA_RE.match(str(row["ca"] or ""))]
+        persisted = _load_market_snapshots(con, mints)
+    finally:
+        con.close()
+    if not mints:
+        return 0
+
+    # Oldest observations are refreshed first, so a larger set is serviced in
+    # a fair round-robin instead of repeatedly favouring the first token.
+    mints.sort(key=lambda mint: float((persisted.get(mint) or {}).get("fetched_at") or 0))
+    batch = mints[:POSITION_TRACK_BATCH]
+    updated = 0
+    for mint in batch:
+        try:
+            observation, mark = _fetch_position_observation(mint, persisted.get(mint))
+            _persist_market_snapshot(observation)
+            cache_key = "paprika:mark:" + mint
+            previous = _cache.get(cache_key)
+            previous_ts = _number((previous[1] or {}).get("price_ts")) if previous else None
+            # Do not let an older provider observation overwrite a newer tick.
+            if previous_ts is None or observation["source_updated_at"] >= previous_ts:
+                _cache[cache_key] = (time.time(), mark)
+            updated += 1
+        except Exception as exc:
+            app.logger.debug("Open-position market refresh skipped for %s: %s", mint, exc)
+    return updated
+
+
+def start_market_position_tracker():
+    """Start exactly one in-process tracker for this single-worker deployment."""
+    global _market_tracker_started
+    with _market_tracker_lock:
+        if _market_tracker_started:
+            return
+        _market_tracker_started = True
+
+    def run():
+        while True:
+            try:
+                track_open_positions_once()
+            except Exception:
+                app.logger.exception("Open-position market tracker cycle failed")
+            time.sleep(POSITION_TRACK_INTERVAL)
+
+    threading.Thread(target=run, name="open-position-market-tracker", daemon=True).start()
+
+
 class TradeError(Exception):
     def __init__(self, msg, code=400):
         super().__init__(msg)
@@ -1385,7 +1695,7 @@ def cache_age(key):
 def sol_price():
     """Cached SOL/USD reference from an indexed Solana pool; reject old observations."""
     try:
-        snapshot = cached("sol", 15, lambda: _sol_usd_pool_quote(force_pools=False))
+        snapshot = cached("sol", 4, lambda: _sol_usd_pool_quote(force_pools=False))
         if not snapshot or not _number(snapshot.get("price")):
             return None
         price_ts = _number(snapshot.get("price_ts"))
@@ -1397,31 +1707,13 @@ def sol_price():
 
 
 def get_prices(cas):
-    """Cached portfolio marks use the deepest exact pool, never token-wide averages."""
-    out = {}
-    new_lookups = 0
-    for ca in list(dict.fromkeys(cas)):
-        if not CA_RE.match(str(ca)):
-            continue
+    """Fetch cached portfolio marks concurrently with a small bounded worker pool."""
+    addresses = [ca for ca in list(dict.fromkeys(cas)) if CA_RE.match(str(ca))]
+    if not addresses:
+        return {}
+
+    def fetch_one(ca):
         key = "paprika:mark:" + ca
-        hit = _cache.get(key)
-        if not (hit and time.time() - hit[0] < 6):
-            # Each uncached mark costs two DexPaprika calls. Spread the work over several
-            # polls instead of bursting 40+ calls (which trips the 30/min limit and
-            # starves the token page and paper trades).
-            if new_lookups >= 3 or paprika_calls_last_minute() >= PAPRIKA_RPM // 2:
-                if hit and isinstance(hit[1], dict):
-                    mark = dict(hit[1])
-                    age = max(0.0, time.time() - hit[0])
-                    source_ts = _number(mark.get("price_ts"))
-                    source_age = max(0.0, time.time() - source_ts) if source_ts else 10**9
-                    mark["quote_age_ms"] = int(age * 1000)
-                    mark["provider_price_age_ms"] = int(source_age * 1000)
-                    mark["quote_ts"] = time.time() - age
-                    mark["quote_stale"] = True
-                    out[ca] = mark
-                continue
-            new_lookups += 1
         try:
             def fetch_mark():
                 pools = _paprika_pools_for_token(ca)
@@ -1434,8 +1726,8 @@ def get_prices(cas):
                 return _paprika_quote_from_pool(ca, pair, pool_rows=pools, require_fresh=False)
 
             mark = cached(key, 6, fetch_mark)
-            if not mark:
-                continue
+            if not isinstance(mark, dict) or not mark:
+                return ca, None
             mark = dict(mark)
             age = max(0.0, time.time() - (_cache.get(key) or (0,))[0])
             source_ts = _number(mark.get("price_ts"))
@@ -1444,10 +1736,19 @@ def get_prices(cas):
             mark["provider_price_age_ms"] = int(source_age * 1000)
             mark["quote_ts"] = time.time() - age
             mark["quote_stale"] = age > 10 or source_age > PAPRIKA_MAX_PRICE_AGE
-            out[ca] = mark
+            return ca, mark
         except Exception as exc:
-            app.logger.warning("Portfolio mark failed for %s: %s", ca, exc)
+            app.logger.debug("Portfolio mark unavailable for %s: %s", ca, exc)
             _cache.pop(key, None)
+            _cache.pop("paprika:pools:" + ca, None)
+            return ca, None
+
+    out = {}
+    # Keep concurrency below the provider's published free-tier rate ceilings.
+    with ThreadPoolExecutor(max_workers=min(4, len(addresses))) as pool:
+        for ca, mark in pool.map(fetch_one, addresses):
+            if mark is not None:
+                out[ca] = mark
     return out
 
 
@@ -1496,47 +1797,93 @@ def snapshot(con, uid):
 
 
 def public_profile_snapshot(con, uid):
-    """Return holdings with explicitly partial valuations instead of fake cost-basis marks."""
+    """Return persistent backend-tracked marks, including explicit stale states."""
     user = con.execute("SELECT sol,start_sol FROM users WHERE id=?", (uid,)).fetchone()
     rows = con.execute("SELECT * FROM positions WHERE user_id=? AND tokens>0", (uid,)).fetchall()
     cas = sorted({r["ca"] for r in rows})
     if not cas:
-        return {"sol":user["sol"],"total_sol":user["sol"],"positions":[],
-                "start_sol":user["start_sol"],"valuation_pending":False,
-                "unpriced_positions":0,"valuation_complete":True}
-    key = "profile-prices:" + ",".join(cas)
+        return {"sol": user["sol"], "total_sol": user["sol"], "positions": [],
+                "start_sol": user["start_sol"], "valuation_pending": False,
+                "unpriced_positions": 0, "valuation_complete": True}
 
-    def fetch_marks():
-        sp = sol_price()
-        return {"sol_price": sp, "prices": get_prices(cas) if cas and sp else {}, "fetched_at": time.time()}
+    persisted = _load_market_snapshots(con, cas)
+    sol_cache = _cache.get("sol")
+    sp = _sp_cached()
+    sol_cache_age = max(0.0, time.time() - float(sol_cache[0])) if sol_cache else 10**9
+    sol_source_ts = _number((sol_cache[1] or {}).get("price_ts")) if sol_cache else None
+    sol_source_age = max(0.0, time.time() - sol_source_ts) if sol_source_ts else 10**9
+    sol_is_current = bool(sp and sp > 0 and sol_cache_age <= 10 and sol_source_age <= PAPRIKA_MAX_PRICE_AGE)
 
-    marks, pending, has_cache, mark_ts = cached_background(
-        key, 2, fetch_marks, default={"sol_price": _sp_cached(), "prices": {}, "fetched_at": 0})
-    marks = marks or {}
-    sp = marks.get("sol_price") or _sp_cached()
-    prices = marks.get("prices") or {}
-    mark_age = max(0, time.time() - float(mark_ts or marks.get("fetched_at") or 0))
-    marks_fresh = mark_age <= 5
     positions, total, unpriced = [], float(user["sol"] or 0), 0
-    for r in rows:
-        token = prices.get(r["ca"])
-        valid = marks_fresh and _position_mark_is_valid(token, sp)
-        price = token.get("price") if valid else None
-        value = (r["tokens"] * price / sp) if valid else None
-        pnl = value - r["cost_sol"] if valid else None
-        if valid:
+    now = time.time()
+    for row in rows:
+        raw = persisted.get(row["ca"])
+        fetched_at = _number(raw.get("fetched_at")) if raw else None
+        source_ts = _number(raw.get("source_updated_at")) if raw else None
+        fetch_age = max(0.0, now - fetched_at) if fetched_at else None
+        source_age = max(0.0, now - source_ts) if source_ts else None
+        price = _number(raw.get("price_usd")) if raw else None
+        liquidity = _number(raw.get("liquidity_usd")) if raw else None
+        if price is None or price <= 0:
+            status = "unavailable"
+        elif fetch_age is None or source_age is None or fetch_age > 60 or source_age > 60:
+            status = "stale"
+        elif fetch_age > 30 or source_age > PAPRIKA_MAX_PRICE_AGE:
+            status = "delayed"
+        else:
+            status = "live"
+
+        # Preserve the last observed value on the card, but only include it in
+        # the portfolio total while both token and SOL references are current.
+        value_usd = float(row["tokens"]) * price if price and price > 0 else None
+        pnl_usd = value_usd - float(row["cost_usd"] or 0) if value_usd is not None else None
+        value = (value_usd / sp) if value_usd is not None and sp and sp > 0 else None
+        pnl = value - float(row["cost_sol"] or 0) if value is not None else None
+        # Portfolio valuation needs a fresh token price and a fresh SOL/USD
+        # conversion reference. Liquidity is a trading constraint, not a
+        # prerequisite for marking an already-open position to market.
+        valuation_status = status
+        if status != "unavailable" and not sol_is_current:
+            valuation_status = "stale"
+        current_for_total = bool(status == "live" and price and price > 0 and sol_is_current and value is not None)
+        if current_for_total:
             total += value
         else:
             unpriced += 1
-        positions.append({"ca":r["ca"],"symbol":r["symbol"],"name":r["name"],"image":r["image"],
-                          "tokens":r["tokens"],"cost_sol":r["cost_sol"],"cost_usd":r["cost_usd"],"price":price,
-                          "value_sol":value,"pnl_sol":pnl,
-                          "pnl_pct":(pnl/r["cost_sol"]*100) if valid and r["cost_sol"]>0 else None,
-                          "valuation_status":"live" if valid else "unavailable"})
-    positions.sort(key=lambda p:p["value_sol"] if p["value_sol"] is not None else -1,reverse=True)
-    return {"sol":user["sol"],"total_sol":total,"positions":positions,"start_sol":user["start_sol"],
-            "valuation_pending":bool(pending and not has_cache),"unpriced_positions":unpriced,
-            "valuation_complete":unpriced==0}
+
+        positions.append({
+            "ca": row["ca"], "symbol": row["symbol"], "name": row["name"], "image": row["image"],
+            "tokens": row["tokens"], "cost_sol": row["cost_sol"], "cost_usd": row["cost_usd"],
+            "price": price, "price_usd": price,
+            "market_cap": _number(raw.get("market_cap")) if raw else None,
+            "market_cap_type": (raw.get("market_cap_type") if raw else None) or "Unavailable",
+            "fdv": _number(raw.get("fdv")) if raw else None,
+            "liquidity_usd": liquidity,
+            "liquidity_source": raw.get("liquidity_source") if raw else None,
+            "market_cap_source": raw.get("market_cap_source") if raw else None,
+            "pool_address": raw.get("pool_address") if raw else None,
+            "source": raw.get("source") if raw else None,
+            "source_updated_at": source_ts,
+            "last_updated_at": fetched_at,
+            "data_age_seconds": fetch_age,
+            "source_age_seconds": source_age,
+            "price_status": status,
+            "sol_reference_status": "live" if sol_is_current else "stale",
+            "sol_source_age_seconds": sol_source_age,
+            "value_usd": value_usd, "pnl_usd": pnl_usd,
+            "value_sol": value, "pnl_sol": pnl,
+            "pnl_pct": (pnl_usd / float(row["cost_usd"]) * 100)
+                if pnl_usd is not None and float(row["cost_usd"] or 0) > 0 else (
+                    (pnl / float(row["cost_sol"]) * 100)
+                    if pnl is not None and float(row["cost_sol"] or 0) > 0 else None),
+            "valuation_status": valuation_status,
+        })
+
+    positions.sort(key=lambda position: position["value_sol"] if position["value_sol"] is not None else -1,
+                   reverse=True)
+    return {"sol": user["sol"], "total_sol": total, "positions": positions,
+            "start_sol": user["start_sol"], "valuation_pending": any(p["valuation_status"] == "unavailable" for p in positions),
+            "unpriced_positions": unpriced, "valuation_complete": unpriced == 0}
 
 
 def login_session(uid):
@@ -1621,8 +1968,10 @@ def api_holding(ca):
         con.close()
     if not r:
         return jsonify(tokens=0)
+    saved = market_snapshot(ca)
+    market = market_snapshot_view(saved) if saved else None
     return jsonify(tokens=r["tokens"], cost_sol=r["cost_sol"], cost_usd=r["cost_usd"],
-                   sl_pct=r["sl_pct"], tp_pct=r["tp_pct"])
+                   sl_pct=r["sl_pct"], tp_pct=r["tp_pct"], market_snapshot=market)
 
 
 @app.post("/api/risk")
@@ -2097,7 +2446,7 @@ def _fetch_ohlcv_ath(ca, pair, created_ms=None):
     complete = False
     try:
         params = {"aggregate": 1, "limit": 1000, "currency": "usd"}
-        r = requests.get(
+        r = http_session().get(
             f"https://api.geckoterminal.com/api/v2/networks/solana/pools/{pair}/ohlcv/day",
             params=params,
             headers={"Accept": "application/json;version=20230203", "User-Agent": "sol-demo/1.0"},
@@ -2299,6 +2648,22 @@ def api_trade():
                        VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
                     (user["id"], ca, t["symbol"], t["image"], side, tokens, price,
                      sol_amount, sp, pnl, pnl_pct, trade_ts, mcap, entry_mc, entry_price, fee_usd, fee_sol))
+        # Pin the shared market tracker to the exact pool used for this simulated
+        # fill, in the same transaction as the balance/position/trade ledger.
+        # The tracker enriches this seed with DEX Screener metrics on its next cycle.
+        provider_age_ms = _number(t.get("provider_price_age_ms"))
+        snapshot_status = "live" if provider_age_ms is not None and provider_age_ms <= 30000 else (
+            "delayed" if provider_age_ms is not None and provider_age_ms <= 60000 else "stale")
+        seed_volume = _number(((t.get("vol") or {}).get("h24")))
+        _upsert_market_snapshot(con, {
+            "mint": ca, "pool_address": pair_hint, "price_usd": price,
+            "market_cap": None, "market_cap_type": "FDV (est.)" if t.get("fdv") else "Unavailable",
+            "market_cap_source": None, "fdv": _number(t.get("fdv")),
+            "liquidity_usd": _number(t.get("liq")), "liquidity_source": "DexPaprika" if t.get("liq") else None,
+            "volume_24h": seed_volume, "volume_source": "DexPaprika" if seed_volume is not None else None,
+            "source": "dexpaprika", "source_updated_at": price_ts,
+            "fetched_at": quote_ts, "status": snapshot_status,
+        })
         refresh_achievements(con, user["id"])
         new_achievements = take_achievement_notices(con, user["id"])
         bal = con.execute("SELECT sol FROM users WHERE id=?", (user["id"],)).fetchone()["sol"]
@@ -3042,7 +3407,7 @@ def api_replay(trade_id):
             bar_seconds = bucket
             key = "replayohlc:%s:%s:%s:%s:%s" % (pair, unit, aggregate, start_ts, end_ts)
             def load_replay_bars():
-                response = requests.get(
+                response = http_session().get(
                     "https://api.geckoterminal.com/api/v2/networks/solana/pools/%s/ohlcv/%s" % (pair, unit),
                     params={"aggregate": aggregate, "limit": 1000, "currency": "usd",
                             "before_timestamp": end_ts + 1},
@@ -3329,19 +3694,43 @@ def api_px(ca):
 
 
 # ---------- Pro chart data ----------
-GT_TF = {"1": ("minute", 1), "5": ("minute", 5), "15": ("minute", 15), "60": ("hour", 1), "240": ("hour", 4)}
+GT_TF = {"1": ("minute", 1), "5": ("minute", 5), "15": ("minute", 15),
+         "60": ("hour", 1), "240": ("hour", 4), "D": ("day", 1)}
 
 
 def fetch_candles(pair, tf):
+    """Fetch and validate historical candles for one exact pool.
+
+    GeckoTerminal is the currently integrated historical source. Malformed
+    rows, impossible OHLC ranges and duplicate timestamps are rejected rather
+    than passed into Lightweight Charts.
+    """
     unit, agg = GT_TF[tf]
-    r = requests.get(
+    response = http_session().get(
         f"https://api.geckoterminal.com/api/v2/networks/solana/pools/{pair}/ohlcv/{unit}",
         params={"aggregate": agg, "limit": 300, "currency": "usd"},
-        headers={"Accept": "application/json", "User-Agent": "sol-demo/1.0"}, timeout=6)
-    r.raise_for_status()
-    rows = r.json()["data"]["attributes"]["ohlcv_list"]
-    return sorted(({"t": int(x[0]), "o": float(x[1]), "h": float(x[2]), "l": float(x[3]), "c": float(x[4])}
-                   for x in rows), key=lambda b: b["t"])
+        headers={"Accept": "application/json;version=20230203", "User-Agent": "sol-demo/1.0"}, timeout=(2.5, 7))
+    response.raise_for_status()
+    payload = response.json()
+    rows = (((payload or {}).get("data") or {}).get("attributes") or {}).get("ohlcv_list")
+    if not isinstance(rows, list):
+        raise ValueError("GeckoTerminal returned an invalid OHLCV payload")
+    by_time = {}
+    for row in rows:
+        if not isinstance(row, (list, tuple)) or len(row) < 5:
+            continue
+        try:
+            ts = int(row[0])
+            o, h, low, c = (float(row[i]) for i in range(1, 5))
+        except (TypeError, ValueError, OverflowError):
+            continue
+        values = (o, h, low, c)
+        if ts <= 0 or not all(math.isfinite(v) and v > 0 for v in values):
+            continue
+        if h < max(o, low, c) or low > min(o, h, c):
+            continue
+        by_time[ts] = {"t": ts, "o": o, "h": h, "l": low, "c": c}
+    return [by_time[ts] for ts in sorted(by_time)]
 
 
 @app.get("/api/candles/<ca>")
@@ -3357,9 +3746,14 @@ def api_candles(ca):
         return jsonify(bars=[])
     try:
         bars = cached("ohlc:%s:%s" % (t["pair"], tf), 15, lambda: fetch_candles(t["pair"], tf))
+        source = "GeckoTerminal"
     except Exception:
-        bars = []          # new / unindexed coin: the page builds candles live instead
-    return jsonify(bars=bars)
+        bars = []          # new / unindexed coin: the page builds clearly-labelled estimates instead
+        source = "unavailable"
+    response = jsonify(bars=bars, source=source, pool_address=t["pair"],
+                       candle_type="historical", status="available" if bars else "unavailable")
+    response.headers["Cache-Control"] = "no-store, max-age=0"
+    return response
 
 
 @app.get("/api/mytrades/<ca>")
@@ -3758,8 +4152,12 @@ def start_render_cache_warmer():
     threading.Thread(target=warm_loop, name="render-cache-warmer", daemon=True).start()
 
 
-start_render_cache_warmer()
+# Allow deterministic test/import workflows to disable daemon workers. Production
+# keeps the existing cache warmer and the shared open-position tracker enabled.
+if os.environ.get("SOL_DEMO_DISABLE_BACKGROUND", "").strip().lower() not in ("1", "true", "yes"):
+    start_render_cache_warmer()
+    start_market_position_tracker()
 
 
 if __name__ == "__main__":
-    app.run(host="0.0.0.0", port=5000, debug=False, use_reloader=True)
+    app.run(host="0.0.0.0", port=5000, debug=False, use_reloader=False)

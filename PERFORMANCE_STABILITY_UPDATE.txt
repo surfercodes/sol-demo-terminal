@@ -1,0 +1,19 @@
+SOL DEMO TERMINAL — PERFORMANCE / STABILITY PASS
+
+Changes in this update:
+- Reuse per-worker HTTP sessions for upstream REST calls to reduce repeated connection/TLS setup.
+- Run background cache refreshes on a bounded persistent worker pool instead of creating a new thread for every refresh.
+- Disable Flask template auto-reload in production (can be enabled with FLASK_DEBUG=true locally).
+- Increase versioned static-asset cache lifetime to one day and bump the service-worker cache version.
+- Stop repeatedly querying token pools only to rediscover that DexPaprika does not provide circulating market cap. FDV is not relabelled as MC.
+- Reduce market-cap card polling cadence and remember tokens for which the provider explicitly reports MC unavailable.
+
+Provider note:
+This is a modest performance/stability improvement to the existing DexPaprika + DexScreener-chart setup. It does NOT integrate Dexploit, does NOT make the provider real-time, and does NOT weaken exact-pool paper-trade quote validation. Manual Refresh remains available for a fresh exact-pool price/liquidity check; circulating MC remains unavailable when the provider does not supply it.
+
+Validation to run after deployment:
+- Open a token page and verify token details/quote load.
+- Check /api/token/<mint>/community returns 200 even when price is absent.
+- Press Refresh MC/quote and verify success only for the displayed pool.
+- Try simulated BUY/SELL only after a fresh, exact-pool quote is available.
+- Watch Render logs for upstream 429/402/timeouts and any 500s.

@@ -58,7 +58,7 @@
       <div class="ctf" id="ctf">
         <span class="cmode" id="cmode"><button data-m="live" class="on">Live MC</button><button data-m="pro">Pro price candles</button></span>
         <button data-i="1" class="on">1m</button><button data-i="5">5m</button>
-        <button data-i="15">15m</button><button data-i="60">1h</button><button data-i="240">4h</button>
+        <button data-i="15">15m</button><button data-i="60">1h</button><button data-i="240">4h</button><button data-i="D">1d</button>
       </div>
 
       <!-- Position insight lives under the chart, away from the BUY/SELL controls. -->
@@ -69,10 +69,13 @@
           <div class="pos-r"><div id="posPnl">–</div><b class="pct" id="posPct">–</b></div>
         </div>
         <div class="pos-hold"><span id="posTok">–</span><span class="mult" id="posMult">–</span></div>
+        <div class="pos-freshness" id="posFreshness">Waiting for a persisted market snapshot</div>
         <div class="pos-track"><div id="posTrack"></div><i></i></div>
         <div class="pos-grid">
+          <div><span>Avg. entry price</span><b id="posEntryPrice">–</b></div>
           <div><span>Entry MC</span><b id="posEntry">–</b></div>
           <div><span>Current MC</span><b id="posNow">–</b></div>
+          <div><span>Current price</span><b id="posPrice">–</b></div>
           <div><span>Invested</span><b id="posInv">–</b></div>
         </div>
         <div class="risk-panel" id="riskPanel">
@@ -185,4 +188,4 @@
 </div>
 <div class="sheet-bg" id="sheetBg"></div>
 {% endblock %}
-{% block scripts %}<script src="{{ url_for('static', filename='js/token.js', v=37) }}"></script>{% endblock %}
+{% block scripts %}<script src="{{ url_for('static', filename='js/token.js', v=41) }}"></script>{% endblock %}

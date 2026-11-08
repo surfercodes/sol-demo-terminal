@@ -11,8 +11,9 @@ WHAT CHANGED
 - The $0.10 per-order fee and all balances/orders remain simulated demo values only.
 
 FRESHNESS LIMITS
-DexPaprika's current published pricing table lists up to 15 seconds of added data delay for Keyless and Free tiers, 30 REST requests/minute, 200K monthly credits without a key and 500K with a free API key. Its Pro lists 0-second added delay, 300 REST requests/minute and $99/month; a Dev tier is not listed in the current pricing table. These are provider-published limits, not a guarantee that every new pool/token is indexed immediately. The app rejects paper orders if the pool's last indexed price observation is older than 30 seconds, if price/liquidity is unavailable, or if a sharp move fails the same-pool consistency check. The selected pool list is cached briefly to conserve the 30-request/minute free-tier allowance, but the selected pool detail and its source price timestamp are requested again for each paper order. A provider quote is still an indexed snapshot, not an instantaneous on-chain execution price.
+The current official DexPaprika pricing page lists the Free API-key tier at 100K credits/month and 30 requests/minute, with token-price data delayed by up to 60 seconds. New pools/tokens may take up to 1 hour to appear in Free-tier search. The keyless tier is limited to 15 requests/minute and 10K credits per IP. Dev is listed at $30/month with real-time data and immediate new-pool indexing; Pro is listed at $99/month with higher limits and streaming. Check the provider's pricing page before relying on any limits because plans can change.
 
+The app intentionally keeps a stricter 30-second source-observation limit for simulated orders. As a result, some valid Free-tier responses may be rejected; this is safer than silently using a delayed quote. Raising the cutoff to 60 seconds would not make the feed real-time. The selected pool list is cached briefly, while the selected pool detail and source price timestamp are checked again for each paper order. A provider quote is an indexed snapshot, not an instantaneous on-chain execution price.
 OPTIONAL RENDER ENVIRONMENT VARIABLES
 - DEXPAPRIKA_API_KEY: optional DexPaprika API key. Add it as a Render secret/environment variable, not in source code.
 - DEXPAPRIKA_API_BASE_URL: leave unset for the standard free API. Only set to https://api-pro.dexpaprika.com if the account actually has Pro access.
@@ -25,7 +26,7 @@ DEPLOYMENT
 5. Test with a token that has an indexed DexPaprika Solana pool. Verify the token page shows DEXPAPRIKA EXACT-POOL SNAPSHOT and a pool-update age. Then test a small buy and sell using demo balances only.
 
 IMPORTANT LIMITATION
-This change cannot guarantee true tick-by-tick real-time data. DexPaprika's Free/Keyless plan documentation states up to 15 seconds maximum provider data delay and 30 calls/minute. New or low-activity pools may be absent or have old price_time values; in those cases the app intentionally pauses simulated orders rather than inventing a quote. This ZIP has not been deployed to Render and has not been live-tested against the hosted database/provider.
+This change cannot guarantee true tick-by-tick real-time data. The current official pricing page states that the Free API-key tier can lag by up to 60 seconds and newly created pools may take up to 1 hour to appear in search; keyless access has a lower request allowance. New or low-activity pools may be absent or have old price_time values; in those cases the app intentionally pauses simulated orders rather than inventing a quote. This ZIP has not been live-tested against the hosted database/provider.
 
 OFFICIAL DOCS
 - Pool data and price_time: https://docs.dexpaprika.com/api-reference/pools/get-a-pool-on-a-network

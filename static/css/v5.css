@@ -457,3 +457,10 @@
 @media(max-width:680px){.feature-guide-grid{grid-template-columns:1fr}.home-feature-guide{padding:14px}.feature-guide-card{grid-template-columns:32px minmax(0,1fr)}}
 
 @media(max-width:520px){.community-badge-row{grid-template-columns:repeat(2,minmax(0,1fr))!important;gap:6px!important}.community-badge{min-width:0;overflow-wrap:anywhere;text-align:center}}
+
+
+/* Keep paper-order controls visibly unavailable until a verified quote is ready. */
+#act:disabled, #bolt:disabled { opacity: .48; cursor: not-allowed; filter: saturate(.55); transform: none !important; box-shadow: none !important; }
+
+/* Persistent market mark provenance on token position cards. */
+.tokpage .pos-freshness{margin:7px 0 2px;color:var(--mute);font-size:10px;line-height:1.4;letter-spacing:.04em;text-transform:uppercase}

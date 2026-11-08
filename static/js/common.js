@@ -731,11 +731,13 @@ window.logoutAndRedirect = logoutAndRedirect;
 // Shared market-cap-only refresh for visible token/position cards. One batched request
 // keeps cards aligned to the same deepest-pool selection used by the token page.
 let cardMcapBusy = false;
+const cardMcapUnavailable = new Set();
 async function refreshCardMarketCaps() {
   if (cardMcapBusy || document.visibilityState === "hidden") return;
   const cards = [...document.querySelectorAll("[data-ca] [data-mcap-value]")];
   if (!cards.length) return;
-  const cas = [...new Set(cards.map(node => node.closest("[data-ca]")?.dataset.ca).filter(Boolean))];
+  const cas = [...new Set(cards.map(node => node.closest("[data-ca]")?.dataset.ca)
+    .filter(ca => ca && !cardMcapUnavailable.has(ca)))];
   if (!cas.length) return;
   cardMcapBusy = true;
   try {
@@ -760,7 +762,8 @@ async function refreshCardMarketCaps() {
         const quote = quotes[ca] || { status:"unavailable", mcap:null };
         if (quote.mcap == null || !Number.isFinite(Number(quote.mcap)) || Number(quote.mcap) <= 0) {
           node.textContent = quote.status === "no_pair" ? "Pool unavailable" : "MC unavailable";
-          node.title = "DexPaprika did not provide circulating market cap; FDV is not substituted.";
+          node.title = "DexPaprika does not provide circulating market cap here; FDV is not substituted.";
+          if (quote.status === "market_cap_not_provided") cardMcapUnavailable.add(ca);
           return;
         }
         node.textContent = "$" + compact(Number(quote.mcap));
@@ -773,7 +776,7 @@ async function refreshCardMarketCaps() {
   } finally { cardMcapBusy = false; }
 }
 setTimeout(refreshCardMarketCaps, 1200);
-setInterval(refreshCardMarketCaps, 10000);
+setInterval(refreshCardMarketCaps, 30000);
 document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") refreshCardMarketCaps(); });
 
 // Global presence uses the same heartbeat freshness window as the API's online status.
