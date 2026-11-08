@@ -107,7 +107,7 @@
           <div class="press-bot"><span class="up" id="pBuyTxt">–</span><span class="dn" id="pSellTxt">–</span></div>
         </div>
         <div class="miles">
-          <div class="mile"><span>Indexed pool ATH price</span><b id="mAth">–</b><small id="mAthSub"></small></div>
+          <div class="mile"><span id="mAthTitle">Available pool-history high</span><b id="mAth">N/A</b><small id="mAthSub"></small></div>
           <div class="mile">
             <div class="press-top"><span>Graduation progress</span><b class="inl" id="mGradPct">–</b></div>
             <div class="grad"><div id="mGradBar" style="width:0"></div></div>
@@ -186,4 +186,4 @@
 </div>
 <div class="sheet-bg" id="sheetBg"></div>
 {% endblock %}
-{% block scripts %}<script src="{{ url_for('static', filename='js/token.js', v=40) }}"></script>{% endblock %}
+{% block scripts %}<script src="{{ url_for('static', filename='js/token.js', v=41) }}"></script>{% endblock %}

@@ -770,13 +770,17 @@ async function refreshCardMarketCaps() {
         const quote = quotes[ca] || { status:"unavailable", mcap:null };
         if (quote.mcap == null || !Number.isFinite(Number(quote.mcap)) || Number(quote.mcap) <= 0) {
           node.textContent = quote.status === "no_pair" ? "Pool unavailable" : "MC unavailable";
-          node.title = "DexPaprika does not provide circulating market cap here; FDV is not substituted.";
+          node.title = quote.status === "stale" ? "Saved DEX Screener data is too old; market cap is hidden."
+            : quote.status === "provider_unavailable" ? "DEX Screener is unavailable or rate-limited; market cap will retry later."
+            : quote.status === "market_cap_unavailable" ? "DEX Screener did not report market cap for this token side; FDV is not substituted."
+            : quote.status === "no_pair" ? "No matching Solana pool was returned by DEX Screener."
+            : "DEX Screener did not confirm a current market cap; FDV is not substituted.";
           if (quote.status === "market_cap_not_provided") cardMcapUnavailable.add(ca);
           return;
         }
         node.textContent = "$" + compact(Number(quote.mcap));
-        node.title = "Market cap reported by " + (quote.source || "DexPaprika") +
-          (d.checked_at ? " · checked " + new Date(d.checked_at * 1000).toLocaleTimeString() : "");
+        node.title = "Market cap reported by " + (quote.source || "DexScreener") +
+          (d.checked_at ? " · fetched " + new Date(d.checked_at * 1000).toLocaleTimeString() : "");
       });
     }
   } catch (_) {

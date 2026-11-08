@@ -795,23 +795,43 @@ $("tkName").addEventListener("click", e => copyContract(e.currentTarget));
 // ---------- ATH + graduation progress ----------
 function renderMilestones() {
   if (!T) return;
-  $("mAth").textContent = T.ath ? fmtPrice(T.ath) : "–";
+  const historyHigh = Number(T.available_history_ath ?? T.ath);
+  const hasPoolHistory = !!T.ath_history_available && Number.isFinite(historyHigh) && historyHigh > 0;
+  $("mAth").textContent = hasPoolHistory ? fmtPrice(historyHigh) : "N/A";
+  $("mAthTitle").textContent = T.ath_label || (hasPoolHistory ? "Available pool-history high" : "Pool-history ATH unavailable");
   const athBits = [];
-  if (T.ath_mcap != null) athBits.push("est. MC $" + compact(T.ath_mcap));
-  if (T.from_ath != null) {
-    const highLabel = T.ath_history_rows > 0 ? "indexed pool high" : "observed high";
-    athBits.push(T.from_ath > -0.5 ? "At " + highLabel : T.from_ath.toFixed(1) + "% from " + highLabel);
+  if (hasPoolHistory && T.ath_mcap != null) athBits.push("est. MC $" + compact(T.ath_mcap));
+  if (hasPoolHistory && T.from_ath != null) {
+    athBits.push(T.from_ath > 0.5
+      ? "+" + T.from_ath.toFixed(1) + "% above available-history high"
+      : T.from_ath > -0.5 ? "At available-history high"
+      : Math.abs(T.from_ath).toFixed(1) + "% below available-history high");
   }
-  if (!T.ath_history_ready) athBits.push("loading indexed pool history…");
-  else if (!T.ath_history_rows) athBits.push("no indexed candles · observed high only");
-  else athBits.push(T.ath_history_complete ? "complete indexed pool history" : "partial indexed history");
+  if (hasPoolHistory) {
+    athBits.push(T.ath_history_complete ? "history reaches pool start date · not a lifetime guarantee" : "partial available history · not lifetime ATH");
+    const historyAge = Math.max(0, Number(T.ath_history_age_seconds) || 0);
+    const historyAgeText = historyAge < 60 ? Math.floor(historyAge) + "s ago"
+      : historyAge < 3600 ? Math.floor(historyAge / 60) + "m ago"
+      : historyAge < 86400 ? Math.floor(historyAge / 3600) + "h ago"
+      : Math.floor(historyAge / 86400) + "d ago";
+    if (historyAge > 0) athBits.push("history checked " + historyAgeText);
+    if (T.ath_history_error) athBits.push("refresh failed · keeping saved provider history");
+  } else if (!T.ath_history_ready) athBits.push("checking GeckoTerminal pool history…");
+  else if (T.ath_history_error) athBits.push("provider history unavailable");
+  else athBits.push("no confirmed daily candles for this pool");
+  if (Number(T.tracked_ath) > 0) {
+    const trackedDate = Number(T.tracked_ath_since) > 0
+      ? new Date(Number(T.tracked_ath_since) * 1000).toLocaleDateString()
+      : "tracking start";
+    athBits.push("observed high since " + trackedDate + ": " + fmtPrice(Number(T.tracked_ath)));
+  }
   $("mAthSub").textContent = athBits.join(" · ");
   const athPanel = $("mAth").closest(".mile");
-  const nearAth = !!(T.ath_history_ready && T.ath_history_rows > 0 && T.from_ath != null && T.from_ath >= -1.0);
-  const atAth = !!(nearAth && T.from_ath >= -0.25);
+  const nearAth = !!(hasPoolHistory && T.from_ath != null && T.from_ath >= -1.0 && T.from_ath <= 1.0);
+  const atAth = !!(nearAth && Math.abs(T.from_ath) <= 0.25);
   athPanel.classList.toggle("ath-near", nearAth);
   athPanel.classList.toggle("ath-record", atAth);
-  athPanel.setAttribute("aria-label", atAth ? "At indexed pool all-time high" : nearAth ? "Within one percent of indexed pool high" : "Indexed pool all-time high");
+  athPanel.setAttribute("aria-label", atAth ? "At available pool-history high" : nearAth ? "Within one percent of available pool-history high" : hasPoolHistory ? "Available pool-history high; coverage shown below" : "Pool-history ATH unavailable; observed high shown below");
   $("snapLiq").title = "Liquidity source: " + (T.liq_source || "not reported");
   const g = T.grad || { state: "na" };
   if (g.state === "curve") {

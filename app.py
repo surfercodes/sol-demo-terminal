@@ -120,6 +120,7 @@ def http_session():
 
 
 _backoff = {}
+_backoff_rate_limited = set()
 _background_refreshes = set()
 _background_refresh_errors = {}  # key -> (timestamp, safe message)
 _background_refresh_lock = threading.Lock()
@@ -136,6 +137,9 @@ _legacy_pool_retry_at = {}
 _legacy_pool_attempts = {}
 _paprika_cooldown_until = 0.0
 _paprika_cooldown_lock = threading.Lock()
+_dexscreener_cooldown_until = 0.0
+_dexscreener_cooldown_lock = threading.Lock()
+_dexscreener_cooldown_notice_at = 0.0
 _paprika_monthly_exhausted = False
 _paprika_fallback_notice_at = {}
 _pool_index_state = {}
@@ -170,6 +174,7 @@ def invalidate_public_cache():
                     or key.startswith("paprika:mark:")):
                 _cache.pop(key, None)
                 _backoff.pop(key, None)
+                _backoff_rate_limited.discard(key)
 _traction_scan_lock = threading.Lock()
 _last_traction_scan = 0
 
@@ -180,17 +185,27 @@ def cached(key, ttl, fn):
     hit = _cache.get(key)
     if hit and now - hit[0] < ttl:
         return hit[1]
-    if hit and now < _backoff.get(key, 0):      # the feed just failed: don't hammer it
-        return hit[1]
+    if now < _backoff.get(key, 0):
+        if hit:
+            return hit[1]
+        reason = "rate-limit" if key in _backoff_rate_limited else "temporary"
+        raise RuntimeError("Provider %s retry backoff is active" % reason)
     try:
         data = fn()
     except Exception as exc:
         message = str(exc or "").lower()
-        _backoff[key] = now + (60 if "rate limit" in message or "rate-limit" in message or "429" in message else 3)
+        rate_limited = "rate limit" in message or "rate-limit" in message or "429" in message
+        _backoff[key] = now + (60 if rate_limited else 3)
+        if rate_limited:
+            _backoff_rate_limited.add(key)
+        else:
+            _backoff_rate_limited.discard(key)
         if hit:
             return hit[1]
         raise
     _cache_set(key, data, now)
+    _backoff_rate_limited.discard(key)
+    _backoff.pop(key, None)
     return data
 
 
@@ -217,7 +232,12 @@ def cached_background(key, ttl, fn, default=None, empty_ttl=None):
                     except Exception as exc:
                         failed_at = time.time()
                         message = str(exc or "").lower()
-                        _backoff[key] = failed_at + (60 if "rate limit" in message or "rate-limit" in message or "429" in message else 3)
+                        rate_limited = "rate limit" in message or "rate-limit" in message or "429" in message
+                        _backoff[key] = failed_at + (60 if rate_limited else 3)
+                        if rate_limited:
+                            _backoff_rate_limited.add(key)
+                        else:
+                            _backoff_rate_limited.discard(key)
                         safe_message = (str(exc) or type(exc).__name__)[:240]
                         _background_refresh_errors[key] = (failed_at, safe_message)
                         # Keep provider failures visible in Render and expose a
@@ -229,6 +249,7 @@ def cached_background(key, ttl, fn, default=None, empty_ttl=None):
                     else:
                         _cache_set(key, value)
                         _backoff.pop(key, None)
+                        _backoff_rate_limited.discard(key)
                         _background_refresh_errors.pop(key, None)
                     finally:
                         with _background_refresh_lock:
@@ -263,7 +284,26 @@ def scan_traction_background(tokens):
 
 def dex_get(path):
     """DexScreener is retained for token discovery/chart links, never for fills."""
+    global _dexscreener_cooldown_until, _dexscreener_cooldown_notice_at
+    now = time.monotonic()
+    with _dexscreener_cooldown_lock:
+        if now < _dexscreener_cooldown_until:
+            remaining = max(1, int(_dexscreener_cooldown_until - now))
+            raise RuntimeError("DEX Screener rate-limit cooldown active; retry in about %s seconds" % remaining)
     r = http_session().get(DEX + path, timeout=(2.5, 8), headers={"User-Agent": "sol-demo/1.0"})
+    if r.status_code == 429:
+        try:
+            retry_after = float(r.headers.get("Retry-After", "60"))
+        except (TypeError, ValueError):
+            retry_after = 60
+        cooldown = min(300, max(30, retry_after))
+        with _dexscreener_cooldown_lock:
+            _dexscreener_cooldown_until = max(_dexscreener_cooldown_until,
+                                              time.monotonic() + cooldown)
+            if time.monotonic() - _dexscreener_cooldown_notice_at >= 300:
+                _dexscreener_cooldown_notice_at = time.monotonic()
+                app.logger.warning("DEX Screener returned HTTP 429; pausing requests for %s seconds", int(cooldown))
+        raise RuntimeError("DEX Screener rate limit reached; provider cooldown set for %s seconds" % int(cooldown))
     r.raise_for_status()
     return r.json()
 
@@ -379,7 +419,10 @@ def _paprika_pools_for_token(ca, force=False):
         rows = fetch()
         _cache_set(key, rows)
         return rows
-    return cached(key, 20, fetch)
+    # Pool topology changes far less often than prices. A shared minute cache
+    # avoids one pool-search request per viewer refresh while still allowing
+    # newly indexed pools to appear shortly afterwards.
+    return cached(key, 60, fetch)
 
 
 def paprika_token_info(ca, force=False):
@@ -540,6 +583,33 @@ def dexscreener_pairs_for_token(ca, force=False):
         rows = fetch()
         _cache_set(key, rows)
         return rows
+    return cached(key, DEXSCREENER_MARKET_TTL, fetch)
+
+
+def dexscreener_pairs_for_tokens(cas):
+    """Fetch pool rows for up to 30 mints with one shared DEX Screener request."""
+    addresses = sorted(set(ca for ca in cas if CA_RE.match(str(ca or ""))))[:30]
+    if not addresses:
+        return []
+    key = "dexscreener:batch-pools:" + ",".join(addresses)
+
+    def fetch():
+        payload = dex_get("/tokens/v1/solana/" + ",".join(addresses))
+        rows = payload.get("pairs") if isinstance(payload, dict) else payload
+        if not isinstance(rows, list):
+            raise RuntimeError("DEX Screener returned an invalid batched pool list")
+        accepted = []
+        address_set = set(addresses)
+        for row in rows:
+            if not isinstance(row, dict) or str(row.get("chainId") or "").lower() != "solana":
+                continue
+            pair = str(row.get("pairAddress") or "")
+            base = str((row.get("baseToken") or {}).get("address") or "")
+            quote = str((row.get("quoteToken") or {}).get("address") or "")
+            if CA_RE.match(pair) and (base in address_set or quote in address_set):
+                accepted.append(row)
+        return accepted
+
     return cached(key, DEXSCREENER_MARKET_TTL, fetch)
 
 
@@ -718,7 +788,7 @@ def _get_token_from_paprika(ca):
     if not pair:
         return None
     quote_key = "paprika:display-pool:" + ca + ":" + pair
-    quote = cached(quote_key, 4, lambda: _paprika_quote_from_pool(
+    quote = cached(quote_key, 8, lambda: _paprika_quote_from_pool(
         ca, pair, pool_rows=pools, require_fresh=False))
     dex_pair = exact_dexscreener_pool(ca, pair, rows=dex_pairs)
     if dex_pair:
@@ -1049,34 +1119,52 @@ def api_traction_alerts():
 
 @app.get("/api/market-caps")
 def api_market_caps():
-    """Return reported market-cap snapshots from DEX Screener pools."""
+    """Return batched DEX Screener caps without confusing the pair's base token."""
     raw = request.args.get("ca", "")
     cas = list(dict.fromkeys(x.strip() for x in raw.split(",") if CA_RE.match(x.strip())))[:30]
     quotes = {}
     checked_at = int(time.time())
-    for address in cas:
-        try:
-            pairs = dexscreener_pairs_for_token(address)
-            pair = max(pairs, key=_pair_score) if pairs else None
-            mc = _number(pair.get("marketCap")) if pair else None
-            fdv = _number(pair.get("fdv")) if pair else None
+    if not cas:
+        return jsonify(quotes=quotes, checked_at=checked_at, source="DexScreener")
+    cache_key = "dexscreener:batch-pools:" + ",".join(sorted(cas))
+    try:
+        pairs = dexscreener_pairs_for_tokens(cas)
+        cache_entry = _cache.get(cache_key)
+        fetched_at = int(cache_entry[0]) if cache_entry else checked_at
+        checked_at = fetched_at
+        is_stale = int(time.time()) - fetched_at > 60
+        for address in cas:
+            eligible = [row for row in pairs
+                        if address in (str((row.get("baseToken") or {}).get("address") or ""),
+                                       str((row.get("quoteToken") or {}).get("address") or ""))]
+            # Prefer rows that actually quote the requested token as the base;
+            # DEX Screener's marketCap/fdv fields describe the base token only.
+            base_rows = [row for row in eligible
+                         if str((row.get("baseToken") or {}).get("address") or "") == address]
+            pair = max(base_rows or eligible, key=_pair_score) if eligible else None
+            base_matches = bool(pair and str((pair.get("baseToken") or {}).get("address") or "") == address)
+            mc = _number(pair.get("marketCap")) if pair and base_matches else None
+            fdv = _number(pair.get("fdv")) if pair and base_matches else None
+            snapshot = _dexscreener_token_snapshot(address, pair, fetched_at) if pair else None
             quotes[address] = {
-                "mcap": mc if mc and mc > 0 else None,
-                "mcap_type": "MC" if mc and mc > 0 else "Unavailable",
-                "fdv": fdv if fdv and fdv > 0 else None,
-                "price": _number(pair.get("priceUsd")) if pair else None,
-                "liq": liq(pair) if pair else None,
+                "mcap": mc if mc and mc > 0 and not is_stale else None,
+                "mcap_type": "MC" if mc and mc > 0 and not is_stale else "Unavailable",
+                "fdv": fdv if fdv and fdv > 0 and not is_stale else None,
+                "price": _number((snapshot or {}).get("price")) if not is_stale else None,
+                "liq": liq(pair) if pair and not is_stale else None,
                 "pair": pair.get("pairAddress") if pair else None,
                 "source": "DexScreener", "source_updated_at": None,
-                "checked_at": checked_at,
-                "status": "available" if mc and mc > 0 else "unavailable",
+                "checked_at": fetched_at,
+                "status": "stale" if is_stale else "available" if mc and mc > 0
+                         else "market_cap_unavailable" if pair else "no_pair",
             }
-        except Exception as exc:
-            app.logger.info("DEX Screener market-cap read unavailable for %s: %s", address, exc)
+    except Exception as exc:
+        app.logger.info("DEX Screener batched market-cap read unavailable: %s", exc)
+        for address in cas:
             quotes[address] = {"mcap": None, "mcap_type": "Unavailable", "fdv": None,
                                "price": None, "liq": None, "pair": None,
                                "source": "DexScreener", "source_updated_at": None,
-                               "checked_at": checked_at, "status": "unavailable"}
+                               "checked_at": checked_at, "status": "provider_unavailable"}
     response = jsonify(quotes=quotes, checked_at=checked_at, source="DexScreener")
     response.headers["Cache-Control"] = "no-store, no-cache, must-revalidate, max-age=0"
     response.headers["Pragma"] = "no-cache"
@@ -1270,21 +1358,24 @@ def api_token(ca):
     if not CA_RE.match(ca):
         return jsonify({"error": "Invalid contract address"}), 400
     key = "tok:" + ca
-    t, warming, has_cache, quote_ts = cached_background(key, 5, lambda: get_token(ca), empty_ttl=5)
+    t, warming, has_cache, quote_ts = cached_background(key, 8, lambda: get_token(ca), empty_ttl=8)
     if not has_cache:
         failure = _background_refresh_errors.get(key)
-        if failure and time.time() - failure[0] <= 10:
+        now = time.time()
+        cooldown_left = max(0.0, _backoff.get(key, 0.0) - now)
+        if failure and (now - failure[0] <= 10 or cooldown_left > 0):
+            retry_ms = max(1200, min(60000, int(max(cooldown_left, 1.2) * 1000)))
             response = jsonify({
                 "error": "The market-data provider did not return a usable quote. The app is retrying; no old price will be used.",
                 "provider_detail": failure[1],
-                "retry_after_ms": 3000,
+                "retry_after_ms": retry_ms,
             })
             response.status_code = 503
         else:
             response = jsonify({"loading": True, "retry_after_ms": 1200})
             response.status_code = 202
         response.headers["Cache-Control"] = "no-store, no-cache, max-age=0"
-        response.headers["Retry-After"] = "3"
+        response.headers["Retry-After"] = str(max(1, int(math.ceil(cooldown_left))))
         return response
     if not t and warming:
         response = jsonify({"loading": True, "retry_after_ms": 1500})
@@ -1614,6 +1705,13 @@ def init_db():
             con.execute("CREATE TABLE IF NOT EXISTS token_ath(ca TEXT PRIMARY KEY, price DOUBLE PRECISION NOT NULL, ts BIGINT NOT NULL)")
             # New verified-history cache: old token_ath values came from a single incomplete candle page.
             con.execute("CREATE TABLE IF NOT EXISTS token_ath_v2(ca TEXT PRIMARY KEY, price DOUBLE PRECISION NOT NULL, ts BIGINT NOT NULL, pair_address TEXT)")
+            con.execute("""CREATE TABLE IF NOT EXISTS token_pool_ath(
+                ca TEXT NOT NULL, pair_address TEXT NOT NULL,
+                observed_high DOUBLE PRECISION, first_observed_at BIGINT, observed_updated_at BIGINT,
+                history_high DOUBLE PRECISION, history_oldest_ts BIGINT,
+                history_rows INTEGER NOT NULL DEFAULT 0, history_complete SMALLINT NOT NULL DEFAULT 0,
+                history_checked_at BIGINT, history_success_at BIGINT, history_error TEXT,
+                PRIMARY KEY(ca,pair_address))""")
             con.execute("""CREATE TABLE IF NOT EXISTS market_marks(
                 ca TEXT NOT NULL, pair_address TEXT NOT NULL, price_usd DOUBLE PRECISION,
                 market_cap DOUBLE PRECISION, market_cap_type TEXT NOT NULL DEFAULT 'Unavailable',
@@ -1752,6 +1850,13 @@ def init_db():
         day TEXT PRIMARY KEY, settled_at INTEGER NOT NULL, winner_count INTEGER NOT NULL DEFAULT 0);
     CREATE TABLE IF NOT EXISTS token_ath(ca TEXT PRIMARY KEY, price REAL NOT NULL, ts INTEGER NOT NULL);
     CREATE TABLE IF NOT EXISTS token_ath_v2(ca TEXT PRIMARY KEY, price REAL NOT NULL, ts INTEGER NOT NULL, pair_address TEXT);
+    CREATE TABLE IF NOT EXISTS token_pool_ath(
+        ca TEXT NOT NULL, pair_address TEXT NOT NULL,
+        observed_high REAL, first_observed_at INTEGER, observed_updated_at INTEGER,
+        history_high REAL, history_oldest_ts INTEGER,
+        history_rows INTEGER NOT NULL DEFAULT 0, history_complete INTEGER NOT NULL DEFAULT 0,
+        history_checked_at INTEGER, history_success_at INTEGER, history_error TEXT,
+        PRIMARY KEY(ca,pair_address));
     CREATE TABLE IF NOT EXISTS account_resets(
         id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER NOT NULL, ts INTEGER NOT NULL);
     CREATE INDEX IF NOT EXISTS idx_account_resets_user_ts ON account_resets(user_id, ts);
@@ -2630,113 +2735,184 @@ def settle_rewards(now=None):
         _settle_rewards_lock.release()
 
 
-# ---- Pool ATH from indexed daily history ----
-# DexScreener exposes live snapshots, not a token ATH field. We use the selected pool's
-# indexed OHLC history and separately retain prices observed by this app. The old
-# token_ath table is intentionally not read: it was populated from one truncated page.
+# ---- Pool-scoped observations and provider history ----
+# One token can migrate across many pools. Keep observed maxima and GeckoTerminal
+# history per exact (mint, pool) pair; the old token-wide row mixed pools and could
+# present one market's maximum as another market's ATH.
 _ath_mem = {}
-_ath_meta = {}
 _ath_inflight = set()
 _ath_lock = threading.Lock()
 _ath_background_pending = set()
 
 
-def _ath_stored(ca):
-    if ca not in _ath_mem:
-        con = db()
-        try:
-            r = con.execute("SELECT price, pair_address FROM token_ath_v2 WHERE ca=?", (ca,)).fetchone()
-        finally:
-            con.close()
-        _ath_mem[ca] = (r["price"], r["pair_address"]) if r else (0.0, None)
-    return _ath_mem[ca][0]
+def _ath_record(ca, pair):
+    pair = str(pair or "")
+    if not CA_RE.match(str(ca or "")) or not CA_RE.match(pair):
+        return None
+    key = (ca, pair)
+    with _ath_lock:
+        cached_record = _ath_mem.get(key)
+        if cached_record is not None:
+            return dict(cached_record)
+    con = db()
+    try:
+        row = con.execute("SELECT * FROM token_pool_ath WHERE ca=? AND pair_address=?", key).fetchone()
+    finally:
+        con.close()
+    record = dict(row) if row else {
+        "ca": ca, "pair_address": pair, "observed_high": None,
+        "first_observed_at": None, "observed_updated_at": None,
+        "history_high": None, "history_oldest_ts": None, "history_rows": 0,
+        "history_complete": 0, "history_checked_at": None,
+        "history_success_at": None, "history_error": None,
+    }
+    with _ath_lock:
+        record = _ath_mem.setdefault(key, record)
+        return dict(record)
 
 
 def _ath_save(ca, price, pair=None):
-    """Persist the high for the currently selected pool, never carry another pool's ATH forward."""
+    """Persist a validated observed maximum independently for each selected pool."""
     price = _number(price)
-    if not price or price <= 0:
+    pair = str(pair or "")
+    if not price or price <= 0 or not CA_RE.match(str(ca or "")) or not CA_RE.match(pair):
         return
-    old_price = _ath_stored(ca)
-    old_pair = _ath_mem.get(ca, (old_price, None))[1]
-    pair_changed = bool(pair and old_pair and pair != old_pair)
-    if price <= old_price and not pair_changed:
-        # Attach the selected pair to a legacy/incomplete cache row without lowering its high.
-        if pair and not old_pair:
-            _ath_mem[ca] = (old_price, pair)
-            con = db()
-            try:
-                con.execute("UPDATE token_ath_v2 SET pair_address=? WHERE ca=? AND pair_address IS NULL", (pair, ca))
-            finally:
-                con.close()
+    record = _ath_record(ca, pair) or {}
+    old_high = _number(record.get("observed_high")) or 0.0
+    if price <= old_high:
         return
-    value = price if pair_changed or price > old_price else old_price
-    _ath_mem[ca] = (value, pair or old_pair)
+    now = int(time.time())
     con = db()
     try:
-        if pair_changed:
-            con.execute("""INSERT INTO token_ath_v2(ca, price, ts, pair_address) VALUES(?,?,?,?)
-                           ON CONFLICT(ca) DO UPDATE SET price=excluded.price, ts=excluded.ts,
-                           pair_address=excluded.pair_address""",
-                        (ca, value, int(time.time()), pair))
-        else:
-            con.execute("""INSERT INTO token_ath_v2(ca, price, ts, pair_address) VALUES(?,?,?,?)
-                           ON CONFLICT(ca) DO UPDATE SET price=excluded.price, ts=excluded.ts,
-                           pair_address=COALESCE(excluded.pair_address, token_ath_v2.pair_address)
-                           WHERE excluded.price > token_ath_v2.price""",
-                        (ca, value, int(time.time()), pair))
+        con.execute("""INSERT INTO token_pool_ath(ca,pair_address,observed_high,first_observed_at,observed_updated_at)
+                       VALUES(?,?,?,?,?) ON CONFLICT(ca,pair_address) DO UPDATE SET
+                       observed_high=CASE WHEN observed_high IS NULL OR excluded.observed_high>observed_high
+                         THEN excluded.observed_high ELSE observed_high END,
+                       first_observed_at=COALESCE(first_observed_at,excluded.first_observed_at),
+                       observed_updated_at=excluded.observed_updated_at""",
+                    (ca, pair, price, now, now))
     finally:
         con.close()
+    _ath_record(ca, pair)
+    with _ath_lock:
+        current = _ath_mem.get((ca, pair)) or {}
+        old = _number(current.get("observed_high")) or 0.0
+        current["observed_high"] = max(old, price)
+        current["first_observed_at"] = current.get("first_observed_at") or now
+        current["observed_updated_at"] = now
+        current["ca"] = ca
+        current["pair_address"] = pair
+        _ath_mem[(ca, pair)] = current
+
+
+def _ath_save_history(ca, pair, *, checked_at, history_high=None,
+                      oldest_ts=None, rows=0, complete=False, error=None):
+    """Save history-fetch state without discarding a previously verified high on failure."""
+    key = (ca, pair)
+    if error:
+        con = db()
+        try:
+            con.execute("""INSERT INTO token_pool_ath(ca,pair_address,history_checked_at,history_error)
+                           VALUES(?,?,?,?) ON CONFLICT(ca,pair_address) DO UPDATE SET
+                           history_checked_at=excluded.history_checked_at,
+                           history_error=excluded.history_error""",
+                        (ca, pair, int(checked_at), str(error)[:80]))
+        finally:
+            con.close()
+    else:
+        con = db()
+        try:
+            con.execute("""INSERT INTO token_pool_ath(ca,pair_address,history_high,history_oldest_ts,
+                           history_rows,history_complete,history_checked_at,history_success_at,history_error)
+                           VALUES(?,?,?,?,?,?,?,?,NULL) ON CONFLICT(ca,pair_address) DO UPDATE SET
+                           history_high=excluded.history_high,history_oldest_ts=excluded.history_oldest_ts,
+                           history_rows=excluded.history_rows,history_complete=excluded.history_complete,
+                           history_checked_at=excluded.history_checked_at,
+                           history_success_at=excluded.history_success_at,history_error=NULL""",
+                        (ca, pair, history_high, oldest_ts, int(rows), int(bool(complete)),
+                         int(checked_at), int(checked_at)))
+        finally:
+            con.close()
+    with _ath_lock:
+        _ath_mem.pop(key, None)
+    _ath_record(ca, pair)
 
 
 def _fetch_ohlcv_ath(ca, pair, created_ms=None):
-    """Read the largest public daily-history page for the selected pool.
-
-    GeckoTerminal's public API is cached and rate-limited. One 1,000-candle
-    request is the best balance: it covers roughly 2.7 years of daily history
-    without hammering the public endpoint. Older pools are explicitly marked
-    partial rather than pretending the first page is a verified lifetime high.
-    """
-    highest = 0.0
-    complete = False
+    """Fetch and validate daily OHLC only for the exact selected pool."""
+    key = (ca, pair)
+    checked_at = time.time()
     try:
+        if not CA_RE.match(str(ca or "")) or not CA_RE.match(str(pair or "")):
+            raise ValueError("Invalid mint or pool address for ATH history")
         params = {"aggregate": 1, "limit": 1000, "currency": "usd"}
-        r = http_session().get(
+        response = http_session().get(
             f"https://api.geckoterminal.com/api/v2/networks/solana/pools/{pair}/ohlcv/day",
             params=params,
             headers={"Accept": "application/json;version=20230203", "User-Agent": "sol-demo/1.0"},
-            timeout=7)
-        r.raise_for_status()
-        rows = r.json().get("data", {}).get("attributes", {}).get("ohlcv_list", [])
+            timeout=(2.5, 7))
+        response.raise_for_status()
+        payload = response.json()
+        pool_id = str(((payload.get("data") or {}).get("id")) or "") if isinstance(payload, dict) else ""
+        if pool_id and pool_id.split("_")[-1] != pair:
+            raise ValueError("GeckoTerminal returned history for a different pool")
+        rows = (((payload.get("data") or {}).get("attributes") or {}).get("ohlcv_list") or [])
+        valid_bars = []
         for candle in rows:
-            if len(candle) >= 3:
-                highest = max(highest, _number(candle[2]) or 0.0)
-        if rows:
-            oldest = min(int(candle[0]) for candle in rows)
-            created_sec = int(created_ms / 1000) if created_ms else 0
-            complete = len(rows) < 1000 or (created_sec and oldest <= created_sec + 86400)
-        else:
-            # Empty history is not a successful lifetime-high scan.
-            complete = False
-        if highest > 0:
-            _ath_save(ca, highest, pair)
-        _ath_meta[ca] = {"pair": pair, "complete": bool(complete),
-                         "checked_at": time.time(), "rows": len(rows)}
-    except Exception:
+            if not isinstance(candle, (list, tuple)) or len(candle) < 5:
+                continue
+            try:
+                ts = int(candle[0])
+            except (TypeError, ValueError, OverflowError):
+                continue
+            o, high, low, close = (_number(candle[i]) for i in (1, 2, 3, 4))
+            if (ts <= 0 or ts > time.time() + 300 or not all(x is not None and x > 0 for x in (o, high, low, close))
+                    or low > min(o, close) or high < max(o, close) or high < low):
+                continue
+            valid_bars.append((ts, high))
+        if not valid_bars:
+            raise RuntimeError("GeckoTerminal returned no valid daily candles for this pool")
+        highest = max(high for _, high in valid_bars)
+        oldest = min(ts for ts, _ in valid_bars)
+        created_value = _number(created_ms)
+        if created_value is not None and created_value > 100000000000:
+            created_value /= 1000.0
+        # This identifies whether returned daily history reaches the pool's
+        # creation day. It does not prove a lifetime maximum between samples.
+        covers_start = bool(created_value and oldest <= created_value + 86400)
+        _ath_save_history(ca, pair, checked_at=checked_at, history_high=highest,
+                          oldest_ts=oldest, rows=len(valid_bars), complete=covers_start)
+    except Exception as exc:
+        try:
+            _ath_save_history(ca, pair, checked_at=checked_at, error=type(exc).__name__)
+        except Exception:
+            app.logger.debug("Pool ATH history state could not be saved for %s", ca, exc_info=True)
         app.logger.debug("Pool ATH history temporarily unavailable for %s", ca, exc_info=True)
     finally:
-        _ath_inflight.discard(ca)
+        with _ath_lock:
+            _ath_inflight.discard(key)
 
 
 def ath_value(ca, pair, price, created_ms=None):
-    meta = _ath_meta.get(ca) or {}
-    pair_changed = pair and meta.get("pair") and meta.get("pair") != pair
-    if pair and ca not in _ath_inflight and (pair_changed or cache_age("athchk:" + ca) > 3600):
-        _cache_set("athchk:" + ca, True)
-        _ath_inflight.add(ca)
-        threading.Thread(target=_fetch_ohlcv_ath, args=(ca, pair, created_ms), daemon=True).start()
+    pair = str(pair or "")
+    record = _ath_record(ca, pair) if pair else None
+    now = time.time()
+    attempted_at = _number(record.get("history_checked_at")) if record else None
+    successful_at = _number(record.get("history_success_at")) if record else None
+    retry_due = bool(attempted_at and record.get("history_error") and now - attempted_at >= 300)
+    history_expired = bool(successful_at and not (record or {}).get("history_error")
+                           and now - successful_at >= 3600)
+    key = (ca, pair)
+    with _ath_lock:
+        should_fetch = (bool(pair) and CA_RE.match(pair) and key not in _ath_inflight
+                        and (not attempted_at or retry_due or history_expired))
+        if should_fetch:
+            _ath_inflight.add(key)
+    if should_fetch:
+        threading.Thread(target=_fetch_ohlcv_ath, args=(ca, pair, created_ms),
+                         name="ath-history", daemon=True).start()
     _ath_save(ca, price, pair)
-    return _ath_stored(ca)
+    return (_ath_record(ca, pair) or {}).get("observed_high") if pair else None
 
 
 # ---- pump.fun graduation progress ----
@@ -2759,17 +2935,8 @@ def add_extras(t, ca):
     sp = _sp_cached()
     if sp is None:
         cached_background("sol", 3, lambda: get_token(WSOL))
-    price = t["price"]
-    supply = (t["mcap"] / price) if (t.get("mcap") and price) else None
-    ath = ath_value(ca, t.get("pair"), price, t.get("created"))
-    t["ath"] = ath or None
-    t["ath_mcap"] = ath * supply if (ath and supply) else None
-    ath_meta = _ath_meta.get(ca) or {}
-    t["ath_history_ready"] = bool(ath_meta.get("checked_at"))
-    t["ath_history_complete"] = bool(ath_meta.get("complete"))
-    t["ath_history_rows"] = int(ath_meta.get("rows") or 0)
-    t["ath_source"] = "GeckoTerminal pool OHLCV + prices observed by this app"
-    t["from_ath"] = (price / ath - 1) * 100 if (ath and price) else None
+    ath_value(ca, t.get("pair"), t.get("price"), t.get("created"))
+    _attach_ath_fields(t, ca)
     t["grad"] = graduation(ca, t, sp)
 
 
@@ -2780,7 +2947,39 @@ def _ath_background_refresh(ca, pair, price, created_ms):
         app.logger.debug("Background ATH refresh unavailable for %s", ca, exc_info=True)
     finally:
         with _ath_lock:
-            _ath_background_pending.discard(ca)
+            _ath_background_pending.discard((ca, pair))
+
+
+def _attach_ath_fields(t, ca):
+    """Attach a provider-history high separately from the observed pool high."""
+    pair = str(t.get("pair") or "")
+    price = _number(t.get("price"))
+    # Keep token-detail polling off the database path. The worker/tracker loads
+    # persistent history in the background; this request uses its warmed cache.
+    record = _ath_mem.get((ca, pair)) if pair else None
+    history_high = _number(record.get("history_high")) if record else None
+    has_history = bool(history_high and int(record.get("history_rows") or 0) > 0
+                       and record.get("history_success_at")) if record else False
+    tracked_high = _number(record.get("observed_high")) if record else None
+    mcap = _number(t.get("mcap"))
+    supply = (mcap / price if mcap and price and price > 0 and t.get("mcap_type") == "MC"
+              else None)
+    t["ath"] = history_high if has_history else None
+    t["available_history_ath"] = history_high if has_history else None
+    t["tracked_ath"] = tracked_high
+    t["tracked_ath_since"] = _number(record.get("first_observed_at")) if record else None
+    t["ath_mcap"] = history_high * supply if (has_history and supply) else None
+    t["ath_history_ready"] = bool(record and record.get("history_checked_at"))
+    t["ath_history_available"] = has_history
+    t["ath_history_error"] = bool(record and record.get("history_error"))
+    t["ath_history_complete"] = bool(record and record.get("history_complete"))
+    t["ath_history_rows"] = int(record.get("history_rows") or 0) if record else 0
+    t["ath_history_age_seconds"] = (max(0, int(time.time() - float(record["history_success_at"])))
+                                      if has_history else None)
+    t["ath_label"] = "Available pool-history high" if has_history else "Pool-history ATH unavailable"
+    t["ath_source"] = "GeckoTerminal daily OHLC for selected pool" if has_history else None
+    t["from_ath"] = ((price / history_high - 1) * 100
+                      if has_history and price and price > 0 else None)
 
 
 def add_extras_fast(t, ca):
@@ -2791,20 +2990,12 @@ def add_extras_fast(t, ca):
     price = _number(t.get("price"))
     pair = t.get("pair")
     if price and price > 0 and pair:
+        pending_key = (ca, str(pair))
         with _ath_lock:
-            if ca not in _ath_background_pending:
-                _ath_background_pending.add(ca)
+            if pending_key not in _ath_background_pending:
+                _ath_background_pending.add(pending_key)
                 _cache_executor.submit(_ath_background_refresh, ca, pair, price, t.get("created"))
-    ath = _number((_ath_mem.get(ca) or (0.0, None))[0])
-    supply = (t.get("mcap") / price) if (t.get("mcap") and price) else None
-    meta = _ath_meta.get(ca) or {}
-    t["ath"] = ath or None
-    t["ath_mcap"] = ath * supply if (ath and supply) else None
-    t["ath_history_ready"] = bool(meta.get("checked_at"))
-    t["ath_history_complete"] = bool(meta.get("complete"))
-    t["ath_history_rows"] = int(meta.get("rows") or 0)
-    t["ath_source"] = "GeckoTerminal pool OHLCV + prices observed by this app"
-    t["from_ath"] = (price / ath - 1) * 100 if (ath and price) else None
+    _attach_ath_fields(t, ca)
     t["grad"] = graduation(ca, t, sp)
 
 
