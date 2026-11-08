@@ -1,4 +1,5 @@
 import unittest
+from decimal import Decimal
 
 from market_utils import (
     human_amount,
@@ -25,7 +26,7 @@ class PrecisionTests(unittest.TestCase):
         # 0.5 SOL (9 decimals) buys 2.5 tokens (6 decimals): 0.2 SOL/token.
         self.assertEqual(
             simulated_fill_price("500000000", "2500000", 9, 6),
-            0.2,
+            Decimal("0.2"),
         )
 
 

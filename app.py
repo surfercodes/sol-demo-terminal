@@ -10,14 +10,17 @@ import secrets
 import sqlite3
 import threading
 import time
-from decimal import Decimal, InvalidOperation, ROUND_DOWN, localcontext
+from collections import deque
+from decimal import Decimal, InvalidOperation, ROUND_DOWN, ROUND_UP, localcontext
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
+from urllib.parse import urlparse
 
 import requests
 from requests.adapters import HTTPAdapter
 from dotenv import load_dotenv
 from flask import Flask, jsonify, render_template, abort, request, session, send_from_directory, Response
+from werkzeug.middleware.proxy_fix import ProxyFix
 from werkzeug.security import check_password_hash, generate_password_hash
 from market_utils import (
     decimal_value, human_amount, normalize_candles, parse_sse_block,
@@ -64,7 +67,13 @@ socketio = SocketIO(app, async_mode="threading",
 
 DEX = "https://api.dexscreener.com"  # Discovery + embedded chart only; not the quote authority
 PAPRIKA_API = os.environ.get("DEXPAPRIKA_API_BASE_URL", "https://api.dexpaprika.com").rstrip("/")
-PAPRIKA_MAX_PRICE_AGE = 30  # Deliberately strict; the free tier may lag by up to 60s, so some quotes will be rejected.
+# Max age of a pool's last indexed price before paper orders pause. DexPaprika's
+# price_time is the last indexed trade/update, so thin pools and the free tier's
+# lag (up to ~60s) trip a 30s limit constantly. Override with PAPRIKA_MAX_PRICE_AGE.
+try:
+    PAPRIKA_MAX_PRICE_AGE = max(10, int(os.environ.get("PAPRIKA_MAX_PRICE_AGE", "30")))
+except ValueError:
+    PAPRIKA_MAX_PRICE_AGE = 30
 DEXPAPRIKA_STREAM = "https://streaming.dexpaprika.com/sse/reserves"
 DEXSCREENER_MARKET_TTL = 15
 WSOL = "So11111111111111111111111111111111111111112"
@@ -83,7 +92,7 @@ def _cache_set(key, value, timestamp=None):
     with _cache_lock:
         _cache[key] = (stamp, value)
         if len(_cache) > _CACHE_MAX_ENTRIES:
-            protected = {"sol", "trending", "leaderboard:api", "board:all", "stats:api"}
+            protected = {"sol", "sol_ref", "trending", "leaderboard:api", "board:all", "stats:api"}
             oldest = sorted((entry[0], cache_key) for cache_key, entry in _cache.items()
                             if cache_key not in protected)
             remove_count = max(0, len(_cache) - _CACHE_TRIM_TO)
@@ -390,11 +399,14 @@ def pair_volume(p, window="h24"):
 
 def _sp_cached():
     """SOL price from the cache only (never triggers a request)."""
-    hit = _cache.get("sol")
-    try:
-        return hit[1]["price"] if hit and hit[1] else None
-    except Exception:
-        return None
+    for key in ("sol", "sol_ref"):
+        hit = _cache.get(key)
+        try:
+            if hit and hit[1] and hit[1].get("price"):
+                return hit[1]["price"]
+        except Exception:
+            continue
+    return None
 
 
 def _pair_score(p):
@@ -484,7 +496,7 @@ def _paprika_quote_from_pool(ca, pair_hint, pool_rows=None, require_fresh=False)
     now = time.time()
     source_age = max(0.0, now - price_ts)
     if require_fresh and source_age > PAPRIKA_MAX_PRICE_AGE:
-        raise RuntimeError("The selected pool's last indexed price is older than 30 seconds; paper orders are paused")
+        raise RuntimeError("The selected pool's last indexed price is older than %d seconds; paper orders are paused" % PAPRIKA_MAX_PRICE_AGE)
 
     def period(key):
         return detail.get(key) if isinstance(detail.get(key), dict) else {}
@@ -719,7 +731,7 @@ def fresh_sol_usd_price():
     # Reuse a very recent SOL reference already checked by the app. This keeps
     # repeated paper orders inside the provider's modest free-tier RPM while
     # still requiring a fresh underlying pool observation.
-    hit = _cache.get("sol")
+    hit = _cache.get("sol_ref")
     if hit and time.time() - hit[0] <= 3 and isinstance(hit[1], dict):
         current = hit[1]
         source_ts = _number(current.get("price_ts"))
@@ -728,7 +740,7 @@ def fresh_sol_usd_price():
                 and time.time() - fetched_ts <= 5 and _number(current.get("price"))):
             return float(current["price"])
     snapshot = _sol_usd_pool_quote(force_pools=False)
-    _cache_set("sol", snapshot)
+    _cache_set("sol_ref", snapshot)
     return float(snapshot["price"])
 
 
@@ -1680,7 +1692,7 @@ def api_token(ca):
 
 # ---------- Database & accounts ----------
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
-DB_PATH = os.path.join(BASE_DIR, "sol_demo.db")
+DB_PATH = os.environ.get("SOL_DEMO_DB", "").strip() or os.path.join(BASE_DIR, "sol_demo.db")  # SQLite (local/tests only)
 START_SOL = 1.0          # every new account starts with 1 demo SOL
 MIN_BUY_SOL = 0.01
 MAX_BUY_LIQ_PCT = 0.10   # one buy can't be bigger than 10% of the pool's liquidity
@@ -1714,6 +1726,110 @@ _app_log_handler.setFormatter(StructuredLogFormatter())
 app.logger.handlers = [_app_log_handler]
 app.logger.propagate = False
 app.logger.setLevel(os.environ.get("LOG_LEVEL", "INFO").upper())
+
+
+# ---------- Request hardening: client IP, rate limits, CSRF origin check, headers ----------
+# Render terminates TLS in front of gunicorn, so request.remote_addr is the proxy.
+# TRUSTED_PROXY_HOPS is how many proxies append to X-Forwarded-For (0 = none).
+# Check the "rate limit" log line after your first deploy to confirm it shows real
+# client IPs rather than a shared proxy address.
+try:
+    _proxy_hops = max(0, int(os.environ.get("TRUSTED_PROXY_HOPS", "1")))
+except ValueError:
+    _proxy_hops = 1
+if _proxy_hops:
+    app.wsgi_app = ProxyFix(app.wsgi_app, x_for=_proxy_hops, x_proto=0, x_host=0, x_prefix=0)
+
+RATE_LIMITS_ENABLED = os.environ.get("RATE_LIMITS_ENABLED", "1").strip().lower() not in ("0", "false", "no", "off")
+_rate_buckets = {}
+_rate_lock = threading.Lock()
+_RATE_MAX_KEYS = 20000
+
+
+def rate_limited(bucket, key, limit, window):
+    """Sliding-window limiter held in process memory (the app runs one worker).
+
+    Returns the number of seconds to wait if the caller is over the limit, else 0.
+    """
+    if not RATE_LIMITS_ENABLED:
+        return 0
+    now = time.monotonic()
+    full_key = (bucket, key)
+    with _rate_lock:
+        hits = _rate_buckets.get(full_key)
+        if hits is None:
+            if len(_rate_buckets) >= _RATE_MAX_KEYS:
+                for stale_key in [k for k, v in _rate_buckets.items() if not v or now - v[-1] > 3600][:2000]:
+                    _rate_buckets.pop(stale_key, None)
+                if len(_rate_buckets) >= _RATE_MAX_KEYS:
+                    _rate_buckets.clear()
+            hits = _rate_buckets[full_key] = deque()
+        while hits and now - hits[0] > window:
+            hits.popleft()
+        if len(hits) >= limit:
+            return max(1, int(window - (now - hits[0])) + 1)
+        hits.append(now)
+        return 0
+
+
+def client_ip():
+    return request.remote_addr or "unknown"
+
+
+def rate_limit_response(wait, what):
+    app.logger.warning("Rate limit hit for %s from %s", what, client_ip())
+    response = jsonify(error="Too many attempts. Please wait %d seconds and try again." % wait)
+    response.status_code = 429
+    response.headers["Retry-After"] = str(wait)
+    return response
+
+
+@app.before_request
+def _same_origin_guard():
+    """Reject cross-site state-changing API requests (CSRF backstop on top of SameSite)."""
+    if request.method in ("GET", "HEAD", "OPTIONS") or not request.path.startswith("/api/"):
+        return None
+    origin = request.headers.get("Origin")
+    if origin:
+        allowed = {request.host.lower()} | {urlparse(o).netloc.lower() for o in _socket_origins}
+        if urlparse(origin).netloc.lower() not in allowed:
+            return jsonify(error="Cross-site request blocked"), 403
+    elif request.headers.get("Sec-Fetch-Site", "").lower() == "cross-site":
+        return jsonify(error="Cross-site request blocked"), 403
+    return None
+
+
+# Content-Security-Policy ships in report-only mode by default so nothing breaks
+# silently; set CSP_MODE=enforce once the browser console shows no violations.
+_CSP = "; ".join([
+    "default-src 'self'",
+    "script-src 'self' 'unsafe-inline' https://cdn.socket.io https://cdn.jsdelivr.net",
+    "style-src 'self' 'unsafe-inline'",
+    "img-src 'self' data: blob: https:",
+    "font-src 'self' data:",
+    "connect-src 'self' ws: wss:",
+    "frame-src https://dexscreener.com",
+    "object-src 'none'",
+    "base-uri 'self'",
+    "form-action 'self'",
+    "frame-ancestors 'self'",
+])
+_CSP_HEADER = ("Content-Security-Policy"
+               if os.environ.get("CSP_MODE", "report").strip().lower() == "enforce"
+               else "Content-Security-Policy-Report-Only")
+
+
+@app.after_request
+def _security_headers(response):
+    response.headers.setdefault("X-Content-Type-Options", "nosniff")
+    response.headers.setdefault("X-Frame-Options", "SAMEORIGIN")
+    response.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
+    response.headers.setdefault("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
+    if _is_production or app.config.get("SESSION_COOKIE_SECURE"):
+        response.headers.setdefault("Strict-Transport-Security", "max-age=31536000")
+    if not request.path.startswith("/static/"):
+        response.headers.setdefault(_CSP_HEADER, _CSP)
+    return response
 
 
 def _database_unavailable_response(exc):
@@ -2281,7 +2397,7 @@ def cache_age(key):
 def sol_price():
     """Cached SOL/USD reference from an indexed Solana pool; reject old observations."""
     try:
-        snapshot = cached("sol", 4, lambda: _sol_usd_pool_quote(force_pools=False))
+        snapshot = cached("sol_ref", 4, lambda: _sol_usd_pool_quote(force_pools=False))
         if not snapshot or not _number(snapshot.get("price")):
             return None
         price_ts = _number(snapshot.get("price_ts"))
@@ -2347,7 +2463,7 @@ def _position_mark_is_valid(mark, sol_usd):
         and _number(mark.get("liq")) and _number(mark.get("liq")) > 0
         and _number(mark.get("provider_price_age_ms")) is not None
         and _number(mark.get("provider_price_age_ms")) <= PAPRIKA_MAX_PRICE_AGE * 1000
-        and sol_usd and sol_usd > 0 and cache_age("sol") <= 10
+        and sol_usd and sol_usd > 0 and cache_age("sol_ref") <= 10
     )
 
 
@@ -2513,6 +2629,10 @@ def login_session(uid):
 
 @app.post("/api/signup")
 def api_signup():
+    ip = client_ip()
+    wait = rate_limited("signup-hour", ip, 5, 3600) or rate_limited("signup-day", ip, 15, 86400)
+    if wait:
+        return rate_limit_response(wait, "signup")
     d = request.get_json(silent=True) or {}
     name = str(d.get("username", "")).strip()
     pw = str(d.get("password", ""))
@@ -2544,6 +2664,10 @@ def api_login():
     d = request.get_json(silent=True) or {}
     name = str(d.get("username", "")).strip()
     pw = str(d.get("password", ""))
+    ip = client_ip()
+    wait = rate_limited("login-ip", ip, 30, 600) or rate_limited("login-user", ip + "|" + name.lower()[:32], 8, 600)
+    if wait:
+        return rate_limit_response(wait, "login")
     con = db()
     try:
         u = con.execute("SELECT * FROM users WHERE username=?", (name,)).fetchone()
@@ -2651,7 +2775,7 @@ def _auto_close_position(uid, ca, token, sp):
         # been crossed. The actual simulated exit always re-requests that same pool.
         token = fresh_dexpaprika_quote(ca, pair_hint, require_fresh=True, force_pools=False)
         sp = fresh_sol_usd_price()
-        if not sp or cache_age("sol") > 5:
+        if not sp or cache_age("sol_ref") > 5:
             return None
     except Exception as exc:
         app.logger.info("Automatic paper exit paused for %s: latest quote unavailable (%s)", ca, exc)
@@ -2673,7 +2797,7 @@ def _auto_close_position(uid, ca, token, sp):
             pos_sql += " FOR UPDATE"
         user = con.execute(user_sql, (uid,)).fetchone()
         pos = con.execute(pos_sql, (uid, ca)).fetchone()
-        if time.time() - float(token.get("quote_ts") or 0) > 5 or cache_age("sol") > 5:
+        if time.time() - float(token.get("quote_ts") or 0) > 5 or cache_age("sol_ref") > 5:
             con.execute("ROLLBACK")
             return None
         if not user or not pos or pos["tokens"] <= 0:
@@ -2759,7 +2883,7 @@ def api_risk_check():
         sp = sol_price()
     except Exception:
         sp = None
-    if not sp or cache_age("sol") > 10:
+    if not sp or cache_age("sol_ref") > 10:
         return jsonify(closed=[])
 
     closed = []
@@ -3466,6 +3590,10 @@ def api_trade():
     if not re.fullmatch(r"[A-Za-z0-9_-]{12,96}", idempotency_key):
         return jsonify(error="A valid idempotency key is required"), 400
 
+    # A quote is reserved (not consumed) while the order is being recorded, so a
+    # failed commit does not burn it and a concurrent submit cannot reuse it.
+    reserved_quote_id = None
+    committed = False
     con = db()
     try:
         existing = con.execute("SELECT * FROM trades WHERE user_id=? AND idempotency_key=?",
@@ -3497,7 +3625,10 @@ def api_trade():
             if quote.get("used") or time.time() - quote["created_at"] > 15:
                 _demo_quotes.pop(quote_id, None)
                 return jsonify(error="This quote expired. Request a fresh indicative quote."), 409
-            quote["used"] = True
+            if quote.get("inflight"):
+                return jsonify(error="This quote is already being processed."), 409
+            quote["inflight"] = True
+            reserved_quote_id = quote_id
             quote = dict(quote)
 
         con.execute("BEGIN" if isinstance(con, PostgresConnection) else "BEGIN IMMEDIATE")
@@ -3639,6 +3770,9 @@ def api_trade():
         updated_user = con.execute("SELECT sol,sol_exact FROM users WHERE id=?", (uid,)).fetchone()
         left = con.execute("SELECT * FROM positions WHERE user_id=? AND ca=?", (uid, ca)).fetchone()
         con.execute("COMMIT")
+        committed = True
+        with _demo_quotes_lock:
+            _demo_quotes.pop(quote_id, None)
         invalidate_public_cache()
         return jsonify(ok=True, side=side, symbol=quote["symbol"],
                        tokens=float(trade_tokens), tokens_exact=format(trade_tokens, "f"),
@@ -3672,6 +3806,11 @@ def api_trade():
         app.logger.exception("Demo trade could not be committed")
         return jsonify(error="The demo trade could not be recorded. Your balance and position were not confirmed."), 500
     finally:
+        if reserved_quote_id and not committed:
+            with _demo_quotes_lock:
+                held = _demo_quotes.get(reserved_quote_id)
+                if held is not None:
+                    held["inflight"] = False
         con.close()
 
 # ---------- Leaderboard ----------
@@ -4464,6 +4603,9 @@ def api_tip():
     sender_id = session.get("uid")
     if not sender_id:
         return jsonify(error="Log in first"), 401
+    wait = rate_limited("tip-user", str(sender_id), 20, 3600)
+    if wait:
+        return rate_limit_response(wait, "tip")
     data = request.get_json(silent=True) or {}
     recipient_name = str(data.get("recipient", "")).strip()
     request_id = str(data.get("request_id", "")).strip()
@@ -4479,10 +4621,10 @@ def api_tip():
     if isinstance(raw_amount, bool):
         return jsonify(error="Enter a valid tip amount"), 400
     try:
-        amount_input = float(raw_amount)
-    except (TypeError, ValueError):
+        amount_input = decimal_value(raw_amount)
+    except ValueError:
         return jsonify(error="Enter a valid tip amount"), 400
-    if not math.isfinite(amount_input) or amount_input <= 0:
+    if amount_input <= 0 or amount_input > Decimal("1e12"):
         return jsonify(error="Enter a valid tip amount"), 400
 
     note = str(data.get("note", "") or "").replace("\r\n", "\n").replace("\r", "\n")
@@ -4500,17 +4642,21 @@ def api_tip():
         quote = float(quote)
     except (TypeError, ValueError):
         quote = 0.0
-    if not math.isfinite(quote) or quote <= 0 or cache_age("sol") > 5:
+    if not math.isfinite(quote) or quote <= 0 or cache_age("sol_ref") > 5:
         return jsonify(error="A current SOL/USD quote is unavailable. Please try again shortly."), 503
-    fee_usd = 0.10
-    fee_sol = fee_usd / quote
+    # Money is Decimal end to end (matching the trade path). The fee is rounded up
+    # to a lamport and the amount down to 6 places, so rounding never favours the sender.
+    quote_d = Decimal(str(quote))
+    fee_usd_d = Decimal("0.10")
+    fee_sol_d = (fee_usd_d / quote_d).quantize(Decimal("1e-9"), rounding=ROUND_UP)
     if currency == "usd":
-        amount = round(amount_input / quote, 6)
+        amount_d = (amount_input / quote_d).quantize(Decimal("1e-6"), rounding=ROUND_DOWN)
     else:
-        amount = round(amount_input, 6)
-    if not math.isfinite(amount) or amount < 0.001 or amount > 100000:
+        amount_d = amount_input.quantize(Decimal("1e-6"), rounding=ROUND_DOWN)
+    if amount_d < Decimal("0.001") or amount_d > Decimal("100000"):
         return jsonify(error="Tips must be at least 0.001 demo SOL and no more than 100,000 demo SOL"), 400
-    amount_usd = round(amount * quote, 2) if quote > 0 else None
+    amount_usd = round(float(amount_d * quote_d), 2)
+    fee_usd, fee_sol, amount = float(fee_usd_d), float(fee_sol_d), float(amount_d)
 
     con = db()
     try:
@@ -4541,7 +4687,7 @@ def api_tip():
             con.execute("ROLLBACK")
             return jsonify(error="You can't tip your own account"), 400
 
-        id_sql = "SELECT id,username,sol FROM users WHERE id IN (?,?) ORDER BY id"
+        id_sql = "SELECT id,username,sol,sol_exact FROM users WHERE id IN (?,?) ORDER BY id"
         if isinstance(con, PostgresConnection):
             id_sql += " FOR UPDATE"
         accounts = con.execute(id_sql, (sender_id, recipient["id"])).fetchall()
@@ -4565,17 +4711,18 @@ def api_tip():
         if not sender or not receiver:
             con.execute("ROLLBACK")
             return jsonify(error="One of these accounts no longer exists"), 404
-        if cache_age("sol") > 5:
+        if cache_age("sol_ref") > 5:
             con.execute("ROLLBACK")
             return jsonify(error="The SOL/USD quote expired before the tip could be recorded. Please try again."), 503
-        balance = float(sender["sol"] or 0)
-        total_debit = amount + fee_sol
-        if total_debit > balance + 1e-9:
+        balance_d = decimal_from_row(sender, "sol_exact", "sol")
+        total_debit_d = amount_d + fee_sol_d
+        total_debit = float(total_debit_d)
+        if total_debit_d > balance_d:
             con.execute("ROLLBACK")
-            return jsonify(error="Not enough demo SOL for this tip plus the $0.10 simulated fee", balance_sol=balance), 400
+            return jsonify(error="Not enough demo SOL for this tip plus the $0.10 simulated fee", balance_sol=float(balance_d)), 400
         now = int(time.time())
-        adjust_user_balance(con, sender_id, -Decimal(str(total_debit)))
-        adjust_user_balance(con, recipient["id"], Decimal(str(amount)))
+        adjust_user_balance(con, sender_id, -total_debit_d)
+        adjust_user_balance(con, recipient["id"], amount_d)
         con.execute("""INSERT INTO trades(user_id,ca,symbol,image,side,tokens,price_usd,sol,sol_price,
                        pnl_sol,pnl_pct,ts,note,fee_usd,fee_sol) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
                     (sender_id, reference, "@" + receiver["username"], None, "tip_sent",

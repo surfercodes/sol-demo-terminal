@@ -67,6 +67,11 @@ Set these in **Render → Web Service → Environment**. Render's `DATABASE_URL`
 | `PORT` | Render supplies it | Local fallback is `5000`; do not set a fixed production port. |
 | `LOG_LEVEL` | Optional | Defaults to `INFO`; application logs are emitted as JSON to standard output. |
 | `FLASK_DEBUG` | Optional | Leave unset/false in production. |
+| `PAPRIKA_MAX_PRICE_AGE` | Recommended: `120` | Maximum age in seconds of a pool's last indexed price before paper orders and SOL/USD tips pause. Defaults to `30`, which thin pools and DexPaprika's free-tier lag trip constantly ("last indexed price is older than 30 seconds"). The fill price still comes from the fresh Jupiter quote. |
+| `TRUSTED_PROXY_HOPS` | Optional | Number of proxies in front of gunicorn that append to `X-Forwarded-For` (default `1`, for Render). Used so rate limits see real client IPs. After the first deploy, check a `Rate limit hit` log line shows a real client address and not a shared proxy IP; set `0` to ignore the header entirely. |
+| `RATE_LIMITS_ENABLED` | Optional | Defaults to `1`. Login: 8 tries per 10 min per IP+username (30 per IP). Signup: 5 per hour, 15 per day per IP. Tips: 20 per hour per account. In-process limits (single worker). |
+| `CSP_MODE` | Optional | `report` (default) sends `Content-Security-Policy-Report-Only`; set `enforce` after the browser console shows no violations on every page. |
+| `SOL_DEMO_DB` | Local/tests only | Overrides the local SQLite file path. Ignored when `DATABASE_URL` is set. |
 
 DEX Screener is used without a key. GeckoTerminal's public API is also used for new-pool discovery and display-only token fallback when DEX Screener is unavailable; its data is cached and marked as fallback/stale by age. This version does not require a RugCheck account. PumpPortal discovery and Jupiter Price V3 fallback are not currently implemented. No provider key belongs in the browser bundle.
 
