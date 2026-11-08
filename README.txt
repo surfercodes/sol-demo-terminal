@@ -15,14 +15,9 @@ WHAT'S NEW IN STAGE 11
 - Added subtle motion, button feedback, card hover states, and reduced-motion support.
 - Reduced high-frequency polling and enabled browser caching for static assets.
 
-CLOUD HOSTING / 24-7 NOTES
-- Deploy this folder as a Python web service. The included Procfile runs Gunicorn.
-- Install dependencies from requirements.txt. Set a long random SECRET_KEY environment variable in the host dashboard.
-- IMPORTANT: SQLite stores accounts and trades in sol_demo.db beside app.py. Choose a host with a persistent disk/volume and mount it at the project directory, or migrate the database to managed PostgreSQL before using an ephemeral/serverless host. Without persistent storage, accounts and trades can disappear on redeploy/restart.
-- Keep one Gunicorn worker while using the current in-process price cache and SQLite setup. Multiple workers have separate caches and can cause unnecessary external API calls. Set SESSION_COOKIE_SECURE=1 when the site is served over HTTPS; leave it unset for local HTTP development.
-- Set the service start command to: gunicorn --worker-class gthread --workers 1 --threads 8 --timeout 120 --graceful-timeout 30 app:app
-- Add HTTPS at the host/proxy. Do not expose the Flask development server for production.
-- The app depends on third-party market-data APIs and a browser chart CDN; 24/7 hosting does not guarantee those external services are always available.
+DEPLOYMENT
+- See DEPLOYMENT.md for GitHub and Render setup, persistent PostgreSQL configuration, all environment variables, commands, migration details, live checks and troubleshooting.
+- Production requires DATABASE_URL (PostgreSQL) and SECRET_KEY. Local SQLite is for development only and is git-ignored.
 
 This is a demo trading simulator. It does not execute real blockchain trades or hold real funds.
 
@@ -34,10 +29,8 @@ STAGE 11.1 NOTES
 - Static asset query versions are bumped so browsers fetch the updated CSS and JavaScript.
 
 BEFORE GOING LIVE
-- Set SECRET_KEY to a long random value in your cloud host environment variables.
-- Set SESSION_COOKIE_SECURE=1 when HTTPS is enabled.
-- Use a persistent disk for the project directory because the SQLite database is stored beside app.py.
-- This is still a demo simulator: it does not send real Solana transactions and the displayed prices depend on third-party data providers.
+- Follow DEPLOYMENT.md and configure PostgreSQL, SECRET_KEY, HTTPS cookies, provider credentials, and the /health check.
+- This is a demo simulator: it does not sign, send or execute real Solana transactions, and displayed market data depends on third-party providers.
 
 
 STAGE 12 HOTFIX / TERMINAL REFRESH
@@ -248,7 +241,7 @@ notice. No real SOL or wallet funds are transferred.
 
 
 CURRENT MARKET-DATA PROVIDER (LATEST UPDATE)
-The latest market-data update supersedes older historical notes above that describe DexScreener as the quote provider. DexPaprika supplies selected-pool prices and the existing simulated trade quote path. The persistent position tracker now also queries DEX Screener's token-pairs endpoint for a market-cap value, liquidity and volume, but it accepts these metrics only when the response matches the exact selected Solana pool and mint. This enrichment currently runs for tokens with open demo positions; it is not yet a universal market-data layer for every token/discovery row. If market cap is absent, MC remains unavailable and FDV is shown separately, never substituted for MC. Simulated buy/sell quotes still use a fresh DexPaprika read for the exact selected pool. The app does not execute blockchain transactions. Provider freshness is displayed from the source timestamp; local refresh intervals do not guarantee new upstream data. See MARKET_DATA_PROVIDER_UPDATE.txt and IMPLEMENTATION_AUDIT.md for the current scope and remaining provider work.
+The latest market-data update supersedes older historical notes above that describe DexScreener as the quote provider. DexPaprika now supplies selected-pool prices/liquidity and simulated trade quotes; DexScreener remains for the embedded chart and discovery links. DexPaprika does not document circulating market cap in the relevant token/pool responses, so MC remains N/A and FDV is shown separately. Paper orders refresh the selected pool price and reject source observations older than 30 seconds. The keyless/free provider tier may add up to 15 seconds of data delay and permits 30 REST requests/minute. See MARKET_DATA_PROVIDER_UPDATE.txt for details and optional Render environment variables.
 
 
 STAGE 20 — MARKET-DATA LOG HOTFIX
@@ -258,24 +251,3 @@ STAGE 20 — MARKET-DATA LOG HOTFIX
 - Updated provider notes to reflect the current DexPaprika Free-tier limit: up to 60 seconds of price delay and possible one-hour delay before new pools appear in search. The app retains its stricter 30-second paper-order cutoff.
 
 This remains a paper-trading simulator only. No real funds or blockchain transactions are involved.
-
-
-STAGE 25 — PERSISTENT OPEN-POSITION MARKET SNAPSHOTS (8 NOV 2026)
-- Audited the supplied Flask/Jinja/vanilla-JavaScript application before editing. Kept the current architecture, Python backend, templates, existing demo ledger and working account/profile/reward/community features. No React/TypeScript or Node rewrite was attempted.
-- Added a persistent market_snapshots table and additive schema setup for SQLite/PostgreSQL. A backend daemon now tracks distinct mints with open demo positions independently of token-page/browser visibility, sharing each mint observation across accounts.
-- The tracker refreshes up to four unique mint/pool observations per cycle, then sleeps 15 seconds (plus provider request time), validates the exact DexPaprika pool and provider timestamp, and protects stored data from older source timestamps. This is bounded scheduling, not a guarantee of provider freshness; large open-position sets may take multiple cycles.
-- A successful simulated trade pins the market snapshot to the exact selected pool used for its fill within the same database transaction. The selected pool snapshot is retained after closing so later page views do not silently jump to another pool; the tracker only polls mints with active positions. The next tracker cycle obtains exact-pool DEX Screener market metrics. DEX Screener values are accepted only for the same Solana pair and mint; market cap remains null when absent and FDV remains separately labelled.
-- `/api/holding` and portfolio responses now include persisted quote provenance and freshness. Returning to a token tab reloads the stored position snapshot; the existing portfolio refresh continues. Portfolio cards now show average entry price, latest available price, market cap or explicitly labelled FDV, P&L and source/time age.
-- Added 1-day GeckoTerminal candles; candle data is validated, sorted and deduplicated. Existing estimated candles remain explicitly described as local estimates, not verified trade history.
-- Added `.env.example`, `requirements-dev.txt`, `IMPLEMENTATION_AUDIT.md`, focused tests and the `SOL_DEMO_DISABLE_BACKGROUND=1` test/import switch. Bumped changed static asset/service-worker versions.
-
-STAGE 25 LIMITATIONS
-- This pass does not add DexPaprika SSE, Jupiter Price V3, Jupiter Swap API V2 quotes, Socket.IO, PumpPortal, RugCheck, a new ATH ledger, full provider failover or precision-safe/idempotent demo orders. Existing demo trade fills continue to use the app's verified exact-pool DexPaprika quote path and existing numeric database fields.
-- The app remains Flask with Jinja and vanilla JavaScript. The current single-worker Gunicorn configuration is required for one in-process tracker; adding workers/instances requires distributed coordination.
-- GeckoTerminal remains the Pro historical-candle provider. Estimated candle creation continues only while the page's quote updates are running; historical provider confirmation/replacement is not implemented.
-- The nine focused pytest helper/database cases passed under a minimal Flask import shim. This does not exercise the real Flask test client or sessions. Flask/Werkzeug/psycopg2 and package installation/network access were unavailable, so real route, PostgreSQL and live provider integration tests could not be run. Python compilation, Jinja template parsing and Node syntax checks passed; a staging deployment and provider/database integration test is still required.
-
-
-Incremental market-tracking scope and limitations
-------------------------------------------------
-This update adds a persistent backend market snapshot for tokens with open demo positions. It does not yet persist every pool for each token; it pins one scored/selected pool so the token page and position tracker remain consistent. The market-cap/liquidity/volume enrichment is currently for held tokens, not a universal market-data layer across every discovery row and token header. The existing discovery sections remain in place: PumpPortal new-token/migration feeds, a separate Boosted section, and a fully independent organic trending score are not part of this incremental update. See IMPLEMENTATION_AUDIT.md for the complete list of implemented items, test scope, and remaining work.

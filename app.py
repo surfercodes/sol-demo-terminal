@@ -1,6 +1,8 @@
 import math
 import base64
 import binascii
+import json
+import logging
 import os
 import queue
 import re
@@ -8,13 +10,36 @@ import secrets
 import sqlite3
 import threading
 import time
+from decimal import Decimal, InvalidOperation, ROUND_DOWN, localcontext
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 
 import requests
 from requests.adapters import HTTPAdapter
+from dotenv import load_dotenv
 from flask import Flask, jsonify, render_template, abort, request, session, send_from_directory, Response
 from werkzeug.security import check_password_hash, generate_password_hash
+from market_utils import (
+    decimal_value, human_amount, normalize_candles, parse_sse_block,
+    raw_amount, simulated_fill_price, validate_jupiter_quote,
+)
+
+load_dotenv()
+
+
+class StructuredLogFormatter(logging.Formatter):
+    def format(self, record):
+        item = {"time": datetime.now(timezone.utc).isoformat(), "level": record.levelname,
+                "logger": record.name, "message": record.getMessage()}
+        if record.exc_info:
+            item["exception"] = self.formatException(record.exc_info)
+        return json.dumps(item, ensure_ascii=False)
+
+try:
+    from flask_socketio import SocketIO, join_room
+except ImportError:  # Keep local startup usable until requirements are installed.
+    SocketIO = None
+    join_room = None
 
 try:
     import psycopg2
@@ -32,10 +57,16 @@ app = Flask(__name__)
 # cached longer without trapping users on old code after a deployment.
 app.config["TEMPLATES_AUTO_RELOAD"] = os.environ.get("FLASK_DEBUG", "").lower() in ("1", "true", "yes")
 app.config["SEND_FILE_MAX_AGE_DEFAULT"] = 86400
+_socket_origins = [origin.strip() for origin in os.environ.get("SOCKETIO_ALLOWED_ORIGINS", "").split(",")
+                   if origin.strip()]
+socketio = SocketIO(app, async_mode="threading",
+                    cors_allowed_origins=_socket_origins or None) if SocketIO else None
 
 DEX = "https://api.dexscreener.com"  # Discovery + embedded chart only; not the quote authority
 PAPRIKA_API = os.environ.get("DEXPAPRIKA_API_BASE_URL", "https://api.dexpaprika.com").rstrip("/")
 PAPRIKA_MAX_PRICE_AGE = 30  # Deliberately strict; the free tier may lag by up to 60s, so some quotes will be rejected.
+DEXPAPRIKA_STREAM = "https://streaming.dexpaprika.com/sse/reserves"
+DEXSCREENER_MARKET_TTL = 15
 WSOL = "So11111111111111111111111111111111111111112"
 CA_RE = re.compile(r"^[1-9A-HJ-NP-Za-km-z]{32,44}$")
 PROFILE_THEME_IDS = ("theme_slate", "theme_ocean", "theme_ember", "theme_gold", "theme_legend", "theme_sunset", "theme_cyber", "theme_mint", "theme_violet", "theme_kryptoing", "theme_atlas")
@@ -66,6 +97,30 @@ _background_refresh_errors = {}  # key -> (timestamp, safe message)
 _background_refresh_lock = threading.Lock()
 _leaderboard_refresh_lock = threading.Lock()
 _leaderboard_refreshing = False
+_position_tracker_started = False
+_position_tracker_start_lock = threading.Lock()
+_position_marks_lock = threading.Lock()
+_position_stream_generation = 0
+_position_stream_responses = {}
+_position_stream_responses_lock = threading.Lock()
+_position_pool_backfill_at = 0
+_position_risk_last = {}
+_position_stream_signature = None
+_position_metrics_last = {}
+_demo_quotes = {}
+_demo_quotes_lock = threading.Lock()
+_demo_order_response_cache = {}
+_jupiter_request_lock = threading.Lock()
+_jupiter_last_request = 0.0
+
+
+if socketio:
+    @socketio.on("connect")
+    def socket_connect(auth=None):
+        uid = session.get("uid")
+        if not uid:
+            return False
+        join_room("user:%s" % uid)
 
 
 def invalidate_public_cache():
@@ -363,6 +418,7 @@ def _paprika_quote_from_pool(ca, pair_hint, pool_rows=None, require_fresh=False)
         "source_updated_at": detail.get("price_time"),
         "quote_executable": source_age <= PAPRIKA_MAX_PRICE_AGE,
         "pool_base_token": base_id, "pool_quote_token": quote_id,
+        "decimals": int(token_meta.get("decimals")) if str(token_meta.get("decimals", "")).isdigit() else None,
     }
     return quote
 
@@ -396,6 +452,89 @@ def fresh_verified_dexpaprika_quote(ca, pair_hint):
 def _pairs_for_token(ca):
     """DexPaprika-indexed Solana pools containing a mint, sorted by liquidity."""
     return _paprika_pools_for_token(ca)
+
+
+def dexscreener_pairs_for_token(ca, force=False):
+    """Fetch and cache every DEX Screener Solana pool returned for a mint."""
+    key = "dexscreener:pools:" + ca
+
+    def fetch():
+        payload = dex_get("/token-pairs/v1/solana/" + ca)
+        if not isinstance(payload, list):
+            raise RuntimeError("DEX Screener returned an invalid pool list")
+        rows = []
+        for row in payload:
+            if not isinstance(row, dict) or str(row.get("chainId") or "").lower() != "solana":
+                continue
+            pair = str(row.get("pairAddress") or "")
+            base = (row.get("baseToken") or {}).get("address")
+            quote = (row.get("quoteToken") or {}).get("address")
+            if CA_RE.match(pair) and ca in (base, quote):
+                rows.append(row)
+        return rows
+
+    if force:
+        rows = fetch()
+        _cache[key] = (time.time(), rows)
+        return rows
+    return cached(key, DEXSCREENER_MARKET_TTL, fetch)
+
+
+def exact_dexscreener_pool(ca, pair_address, rows=None, force=False):
+    """Return DEX Screener data only when mint and selected pool both match."""
+    if not CA_RE.match(str(pair_address or "")):
+        return None
+    pairs = rows if rows is not None else dexscreener_pairs_for_token(ca, force=force)
+    return next((p for p in pairs or []
+                 if str(p.get("pairAddress") or "") == pair_address
+                 and str(p.get("chainId") or "").lower() == "solana"
+                 and ca in ((p.get("baseToken") or {}).get("address"),
+                            (p.get("quoteToken") or {}).get("address"))), None)
+
+
+def persist_token_pool_index(ca, paprika_pools, dex_pairs, selected_pair):
+    """Persist pool identities from both indexes without conflating their metrics."""
+    pool_rows = {}
+    for row in paprika_pools or []:
+        address = str(row.get("id") or "")
+        if CA_RE.match(address):
+            pool_rows[("dexpaprika", address)] = {
+                "address": address, "source": "dexpaprika",
+                "liquidityUSD": liq(row), "selected": address == selected_pair,
+            }
+    for row in dex_pairs or []:
+        address = str(row.get("pairAddress") or "")
+        if CA_RE.match(address):
+            pool_rows[("dexscreener", address)] = {
+                "address": address, "source": "dexscreener",
+                "liquidityUSD": liq(row), "volume24h": pair_volume(row),
+                "selected": address == selected_pair,
+            }
+    try:
+        con = db()
+        try:
+            con.execute("""INSERT INTO token_pool_index(ca,pools_json,selected_pool,updated_at)
+                          VALUES(?,?,?,?) ON CONFLICT(ca) DO UPDATE SET
+                          pools_json=excluded.pools_json, selected_pool=excluded.selected_pool,
+                          updated_at=excluded.updated_at""",
+                        (ca, json.dumps(list(pool_rows.values()), separators=(",", ":")),
+                         selected_pair, time.time()))
+        finally:
+            con.close()
+    except Exception:
+        app.logger.debug("Pool index could not be persisted for %s", ca, exc_info=True)
+
+
+def _select_paprika_pool(paprika_pools, dex_pairs):
+    """Choose the deepest common indexed pool; fall back to Paprika's best pool."""
+    by_address = {str(p.get("pairAddress") or ""): p for p in dex_pairs or []}
+    common = [row for row in paprika_pools or [] if str(row.get("id") or "") in by_address]
+    if common:
+        def common_score(row):
+            pair = by_address[str(row.get("id") or "")]
+            return (liq(pair) or liq(row) or 0.0, pair_volume(pair), _pair_score(row))
+        return max(common, key=common_score)
+    return max(paprika_pools, key=_pair_score)
 
 
 def _sol_usd_pool_quote(force_pools=False):
@@ -470,49 +609,61 @@ def slim(p):
 
 
 def get_token(ca):
-    """Use DexPaprika for token metrics and one stable exact-pool quote.
-
-    When an open position has an established tracked pool, keep the token page
-    aligned to that pool instead of reselecting a different pair on every poll.
-    """
+    """Use one selected pool for price, chart and market information."""
     pools = _paprika_pools_for_token(ca)
     if not pools:
         # Free-tier pool discovery may lag new pools; record this as a useful
         # diagnostic instead of silently leaving the token endpoint in loading state.
         app.logger.info("DexPaprika has no indexed Solana pools for mint %s", ca)
         return None
-    selected = None
-    # The pool lock is cached briefly; this avoids a database read on every
-    # 2.5-second browser quote request while preserving the tracked pool.
-    selected_cache = _cache.get("selected-pool:" + ca)
-    preferred_pair = None
-    if selected_cache and time.time() - selected_cache[0] < 30:
-        preferred_pair = selected_cache[1]
-    else:
-        try:
-            persisted = market_snapshot(ca)
-            preferred_pair = (persisted or {}).get("pool_address")
-        except Exception:
-            preferred_pair = None
-    if preferred_pair:
-        selected = next((row for row in pools if str(row.get("id") or "") == str(preferred_pair)), None)
-        if selected is None:
-            # The tracked pool can temporarily disappear from search results.
-            # Its persisted liquidity remains a selection hint, not a new quote.
-            persisted = market_snapshot(ca) if not selected_cache else None
-            if persisted and persisted.get("pool_address") == preferred_pair:
-                selected = {"id": preferred_pair, "chain": "solana",
-                            "liquidity_usd": persisted.get("liquidity_usd")}
-    if selected is None:
-        selected = max(pools, key=_pair_score)
+    try:
+        dex_pairs = dexscreener_pairs_for_token(ca)
+    except Exception as exc:
+        app.logger.info("DEX Screener pool metadata unavailable for %s: %s", ca, exc)
+        dex_pairs = []
+    selected = _select_paprika_pool(pools, dex_pairs)
     pair = str(selected.get("id") or "")
-    _cache["selected-pool:" + ca] = (time.time(), pair)
-    quote_pools = [selected]
     if not pair:
         return None
     quote_key = "paprika:display-pool:" + ca + ":" + pair
     quote = cached(quote_key, 4, lambda: _paprika_quote_from_pool(
-        ca, pair, pool_rows=quote_pools, require_fresh=False))
+        ca, pair, pool_rows=pools, require_fresh=False))
+    dex_pair = exact_dexscreener_pool(ca, pair, rows=dex_pairs)
+    if dex_pair:
+        ds_mcap = _number(dex_pair.get("marketCap"))
+        ds_fdv = _number(dex_pair.get("fdv"))
+        ds_liq = liq(dex_pair)
+        quote["mcap"] = ds_mcap if ds_mcap and ds_mcap > 0 else None
+        quote["mcap_source"] = "DexScreener" if quote["mcap"] is not None else None
+        quote["mcap_type"] = "MC" if quote["mcap"] is not None else "Unavailable"
+        quote["fdv"] = ds_fdv if ds_fdv and ds_fdv > 0 else quote.get("fdv")
+        quote["fdv_source"] = "DexScreener" if ds_fdv else quote.get("fdv_source")
+        if ds_liq and ds_liq > 0:
+            quote["liq"] = ds_liq
+            quote["liq_source"] = "DexScreener"
+        quote["vol"] = dex_pair.get("volume") or quote.get("vol") or {}
+        quote["chg"] = dex_pair.get("priceChange") or quote.get("chg") or {}
+        tx = dex_pair.get("txns") or {}
+        if tx:
+            quote["txns"] = {k: {"buys": int(_number((v or {}).get("buys")) or 0),
+                                 "sells": int(_number((v or {}).get("sells")) or 0)}
+                             for k, v in tx.items()}
+        info = dex_pair.get("info") or {}
+        quote["image"] = info.get("imageUrl") or quote.get("image")
+        quote["websites"] = [w.get("url") for w in (info.get("websites") or [])
+                             if isinstance(w, dict) and str(w.get("url") or "").startswith("https://")]
+        quote["socials"] = [{"type": s.get("type") or s.get("platform"), "url": s.get("url")}
+                             for s in (info.get("socials") or [])
+                             if isinstance(s, dict) and str(s.get("url") or "").startswith("https://")]
+        quote["market_source"] = "DexScreener"
+        quote["market_checked_at"] = time.time()
+    quote["mcap_type"] = quote.get("mcap_type") or ("MC" if quote.get("mcap") is not None else "Unavailable")
+    quote["all_pools"] = [{"address": str(row.get("id") or ""), "source": "dexpaprika",
+                           "liquidityUSD": liq(row)} for row in pools if row.get("id")]
+    quote["all_pools"].extend({"address": str(row.get("pairAddress") or ""), "source": "dexscreener",
+                               "liquidityUSD": liq(row), "volume24h": pair_volume(row)}
+                              for row in dex_pairs if row.get("pairAddress"))
+    persist_token_pool_index(ca, pools, dex_pairs, pair)
     # Metadata/socials are not required to render a valid market quote. Fetch
     # them in the shared background cache so a slow metadata endpoint cannot
     # hold the first price response hostage.
@@ -523,6 +674,12 @@ def get_token(ca):
     if info:
         quote["symbol"] = info.get("symbol") or quote.get("symbol")
         quote["name"] = info.get("name") or quote.get("name")
+        try:
+            decimals = int(info.get("decimals"))
+            if 0 <= decimals <= 18:
+                quote["decimals"] = decimals
+        except (TypeError, ValueError):
+            pass
         if quote.get("fdv") is None:
             quote["fdv"] = _number(info.get("fdv") or summary.get("fdv"))
             quote["fdv_source"] = "DexPaprika" if quote.get("fdv") else None
@@ -679,22 +836,35 @@ def api_traction_alerts():
 
 @app.get("/api/market-caps")
 def api_market_caps():
-    """Return explicit MC availability without making needless per-token API calls.
-
-    DexPaprika exposes FDV but does not provide circulating market cap in this
-    integration. Since cards display MC only, querying every pool here would
-    waste provider quota and slow other live quote requests without changing the
-    displayed result. Never label FDV as MC.
-    """
+    """Return reported market-cap snapshots from DEX Screener pools."""
     raw = request.args.get("ca", "")
     cas = list(dict.fromkeys(x.strip() for x in raw.split(",") if CA_RE.match(x.strip())))[:30]
-    quotes = {
-        address: {"mcap": None, "fdv": None, "price": None, "liq": None,
-                  "pair": None, "source": "DexPaprika",
-                  "status": "market_cap_not_provided"}
-        for address in cas
-    }
-    response = jsonify(quotes=quotes, checked_at=int(time.time()), source="DexPaprika")
+    quotes = {}
+    checked_at = int(time.time())
+    for address in cas:
+        try:
+            pairs = dexscreener_pairs_for_token(address)
+            pair = max(pairs, key=_pair_score) if pairs else None
+            mc = _number(pair.get("marketCap")) if pair else None
+            fdv = _number(pair.get("fdv")) if pair else None
+            quotes[address] = {
+                "mcap": mc if mc and mc > 0 else None,
+                "mcap_type": "MC" if mc and mc > 0 else "Unavailable",
+                "fdv": fdv if fdv and fdv > 0 else None,
+                "price": _number(pair.get("priceUsd")) if pair else None,
+                "liq": liq(pair) if pair else None,
+                "pair": pair.get("pairAddress") if pair else None,
+                "source": "DexScreener", "source_updated_at": None,
+                "checked_at": checked_at,
+                "status": "available" if mc and mc > 0 else "unavailable",
+            }
+        except Exception as exc:
+            app.logger.info("DEX Screener market-cap read unavailable for %s: %s", address, exc)
+            quotes[address] = {"mcap": None, "mcap_type": "Unavailable", "fdv": None,
+                               "price": None, "liq": None, "pair": None,
+                               "source": "DexScreener", "source_updated_at": None,
+                               "checked_at": checked_at, "status": "unavailable"}
+    response = jsonify(quotes=quotes, checked_at=checked_at, source="DexScreener")
     response.headers["Cache-Control"] = "no-store, no-cache, must-revalidate, max-age=0"
     response.headers["Pragma"] = "no-cache"
     response.headers["Expires"] = "0"
@@ -703,7 +873,7 @@ def api_market_caps():
 
 @app.get("/api/mcap/<ca>/refresh")
 def api_mcap_refresh(ca):
-    """Refresh price/liquidity from DexPaprika for the exact chart pool."""
+    """Refresh price and market metrics for the exact selected pool."""
     if not CA_RE.match(ca):
         return jsonify(error="Invalid contract address"), 400
     selected_pair = (request.args.get("pair") or "").strip() or None
@@ -716,6 +886,22 @@ def api_mcap_refresh(ca):
         _backoff.pop("tok:" + ca, None)
         app.logger.info("Manual DexPaprika quote refresh unavailable for %s: %s", ca, exc)
         return jsonify(error="DexPaprika could not confirm a fresh quote for the selected pool. Previous values are cleared and paper orders are paused."), 503
+    ds_pair = None
+    try:
+        ds_pair = exact_dexscreener_pool(ca, selected_pair, force=True)
+    except Exception as exc:
+        app.logger.info("DEX Screener selected-pool metrics unavailable for %s: %s", ca, exc)
+    ds_mcap = _number(ds_pair.get("marketCap")) if ds_pair else None
+    ds_liq = liq(ds_pair) if ds_pair else None
+    quote["mcap"] = ds_mcap if ds_mcap and ds_mcap > 0 else None
+    quote["mcap_source"] = "DexScreener" if quote["mcap"] is not None else None
+    quote["mcap_type"] = "MC" if quote["mcap"] is not None else "Unavailable"
+    quote["fdv"] = (_number(ds_pair.get("fdv")) or quote.get("fdv")) if ds_pair else quote.get("fdv")
+    if ds_liq and ds_liq > 0:
+        quote["liq"] = ds_liq
+        quote["liq_source"] = "DexScreener"
+    quote["market_source"] = "DexScreener" if ds_pair else None
+    quote["market_checked_at"] = time.time() if ds_pair else None
     stamp = quote["quote_ts"]
     _cache["tok:" + ca] = (stamp, quote)
     for key in tuple(_cache):
@@ -724,10 +910,12 @@ def api_mcap_refresh(ca):
         elif key.startswith("px:") and ca in key:
             _cache.pop(key, None)
     response = jsonify(
-        price=quote.get("price"), mcap=None, mcap_source="Not provided by DexPaprika",
-        liq=quote.get("liq"), liq_source="DexPaprika", fdv=quote.get("fdv"),
+        price=quote.get("price"), mcap=quote.get("mcap"), mcap_source=quote.get("mcap_source"),
+        mcap_type=quote.get("mcap_type", "Unavailable"),
+        liq=quote.get("liq"), liq_source=quote.get("liq_source"), fdv=quote.get("fdv"),
         fdv_source=quote.get("fdv_source"), pair=quote.get("pair"),
-        source="DexPaprika", quote_source="DexPaprika", chart_source="DexScreener",
+        source="DexPaprika", quote_source="DexPaprika", market_source=quote.get("market_source"),
+        market_checked_at=quote.get("market_checked_at"), chart_source="DexScreener",
         quote_stale=False, quote_executable=True, ts=stamp, price_ts=quote.get("price_ts"),
         provider_price_age_ms=quote.get("provider_price_age_ms"), vol=quote.get("vol"),
         chg=quote.get("chg"), txns=quote.get("txns"), symbol=quote.get("symbol"), name=quote.get("name"),
@@ -920,10 +1108,21 @@ def _load_secret():
     return key
 
 
-app.secret_key = os.environ.get("SECRET_KEY") or _load_secret()
+_configured_secret = os.environ.get("SECRET_KEY", "").strip()
+_is_production = os.environ.get("APP_ENV", "").lower() == "production" or bool(os.environ.get("RENDER"))
+if _is_production and not os.environ.get("DATABASE_URL", "").strip():
+    raise RuntimeError("DATABASE_URL must point to persistent PostgreSQL in production")
+if _is_production and not _configured_secret:
+    raise RuntimeError("SECRET_KEY must be configured for production")
+app.secret_key = _configured_secret or _load_secret()
 app.config.update(SESSION_COOKIE_HTTPONLY=True, SESSION_COOKIE_SAMESITE="Lax",
-                  SESSION_COOKIE_SECURE=os.environ.get("SESSION_COOKIE_SECURE", "0") == "1",
+                  SESSION_COOKIE_SECURE=os.environ.get("SESSION_COOKIE_SECURE", "1" if os.environ.get("RENDER") else "0") == "1",
                   PERMANENT_SESSION_LIFETIME=timedelta(days=30))
+_app_log_handler = logging.StreamHandler()
+_app_log_handler.setFormatter(StructuredLogFormatter())
+app.logger.handlers = [_app_log_handler]
+app.logger.propagate = False
+app.logger.setLevel(os.environ.get("LOG_LEVEL", "INFO").upper())
 
 
 class SafePostgresPool:
@@ -1114,19 +1313,6 @@ def init_db():
                 fee_sol DOUBLE PRECISION NOT NULL DEFAULT 0)""")
             con.execute("CREATE INDEX IF NOT EXISTS idx_trades_user ON trades(user_id, ts)")
             con.execute("CREATE INDEX IF NOT EXISTS idx_trades_user_ca_id ON trades(user_id, ca, id)")
-            # Persistent latest market observations let open demo positions be
-            # tracked by the backend even when no user's token page is mounted.
-            con.execute("""CREATE TABLE IF NOT EXISTS market_snapshots(
-                mint TEXT PRIMARY KEY, pool_address TEXT, price_usd DOUBLE PRECISION,
-                market_cap DOUBLE PRECISION, market_cap_type TEXT NOT NULL DEFAULT 'Unavailable',
-                fdv DOUBLE PRECISION, liquidity_usd DOUBLE PRECISION, volume_24h DOUBLE PRECISION,
-                source TEXT NOT NULL, source_updated_at DOUBLE PRECISION,
-                fetched_at DOUBLE PRECISION NOT NULL, status TEXT NOT NULL,
-                last_error TEXT)""")
-            con.execute("ALTER TABLE market_snapshots ADD COLUMN IF NOT EXISTS market_cap_source TEXT")
-            con.execute("ALTER TABLE market_snapshots ADD COLUMN IF NOT EXISTS liquidity_source TEXT")
-            con.execute("ALTER TABLE market_snapshots ADD COLUMN IF NOT EXISTS volume_source TEXT")
-            con.execute("CREATE INDEX IF NOT EXISTS idx_market_snapshots_fetched ON market_snapshots(fetched_at)")
             # Tip notes are stored on both ledger entries so sender and receiver
             # can see the same message in their own portfolio history.
             con.execute("ALTER TABLE trades ADD COLUMN IF NOT EXISTS note TEXT NOT NULL DEFAULT ''")
@@ -1166,6 +1352,15 @@ def init_db():
             con.execute("CREATE TABLE IF NOT EXISTS token_ath(ca TEXT PRIMARY KEY, price DOUBLE PRECISION NOT NULL, ts BIGINT NOT NULL)")
             # New verified-history cache: old token_ath values came from a single incomplete candle page.
             con.execute("CREATE TABLE IF NOT EXISTS token_ath_v2(ca TEXT PRIMARY KEY, price DOUBLE PRECISION NOT NULL, ts BIGINT NOT NULL, pair_address TEXT)")
+            con.execute("""CREATE TABLE IF NOT EXISTS market_marks(
+                ca TEXT NOT NULL, pair_address TEXT NOT NULL, price_usd DOUBLE PRECISION,
+                market_cap DOUBLE PRECISION, market_cap_type TEXT NOT NULL DEFAULT 'Unavailable',
+                liquidity_usd DOUBLE PRECISION, volume_24h DOUBLE PRECISION,
+                source TEXT NOT NULL, market_source TEXT, source_updated_at DOUBLE PRECISION,
+                received_at DOUBLE PRECISION NOT NULL, block TEXT, status TEXT NOT NULL,
+                PRIMARY KEY(ca,pair_address))""")
+            con.execute("CREATE INDEX IF NOT EXISTS idx_market_marks_received ON market_marks(received_at)")
+            con.execute("CREATE TABLE IF NOT EXISTS token_pool_index(ca TEXT PRIMARY KEY,pools_json TEXT NOT NULL,selected_pool TEXT,updated_at DOUBLE PRECISION NOT NULL)")
             con.execute("CREATE TABLE IF NOT EXISTS account_resets(id BIGSERIAL PRIMARY KEY, user_id BIGINT NOT NULL, ts BIGINT NOT NULL)")
             con.execute("CREATE INDEX IF NOT EXISTS idx_account_resets_user_ts ON account_resets(user_id, ts)")
             con.execute("ALTER TABLE positions ADD COLUMN IF NOT EXISTS cost_usd DOUBLE PRECISION NOT NULL DEFAULT 0")
@@ -1179,6 +1374,15 @@ def init_db():
             con.execute("ALTER TABLE rewards ADD COLUMN IF NOT EXISTS seen INTEGER NOT NULL DEFAULT 1")
             con.execute("ALTER TABLE positions ADD COLUMN IF NOT EXISTS sl_pct DOUBLE PRECISION")
             con.execute("ALTER TABLE positions ADD COLUMN IF NOT EXISTS tp_pct DOUBLE PRECISION")
+            con.execute("ALTER TABLE positions ADD COLUMN IF NOT EXISTS pair_address TEXT")
+            con.execute("ALTER TABLE positions ADD COLUMN IF NOT EXISTS tokens_exact TEXT")
+            con.execute("ALTER TABLE positions ADD COLUMN IF NOT EXISTS cost_sol_exact TEXT")
+            con.execute("ALTER TABLE positions ADD COLUMN IF NOT EXISTS cost_usd_exact TEXT")
+            con.execute("ALTER TABLE trades ADD COLUMN IF NOT EXISTS pair_address TEXT")
+            con.execute("ALTER TABLE trades ADD COLUMN IF NOT EXISTS idempotency_key TEXT")
+            con.execute("ALTER TABLE trades ADD COLUMN IF NOT EXISTS tokens_exact TEXT")
+            con.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS sol_exact TEXT")
+            con.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_trades_idempotency ON trades(user_id,idempotency_key) WHERE idempotency_key IS NOT NULL")
             con.execute("ALTER TABLE trades ADD COLUMN IF NOT EXISTS exit_reason TEXT")
             con.execute("ALTER TABLE trades ADD COLUMN IF NOT EXISTS entry_price_usd DOUBLE PRECISION")
             con.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS display_name TEXT")
@@ -1233,6 +1437,11 @@ def init_db():
             con.execute("CREATE INDEX IF NOT EXISTS idx_users_display_name_lower_pattern ON users(LOWER(display_name) text_pattern_ops)")
             con.execute("CREATE TABLE IF NOT EXISTS token_interests(user_id BIGINT NOT NULL, ca TEXT NOT NULL, created_at BIGINT NOT NULL, PRIMARY KEY(user_id,ca))")
             con.execute("CREATE INDEX IF NOT EXISTS idx_token_interests_ca ON token_interests(ca,created_at DESC)")
+            con.execute("UPDATE users SET sol_exact=CAST(sol AS TEXT) WHERE sol_exact IS NULL")
+            con.execute("UPDATE positions SET tokens_exact=CAST(tokens AS TEXT) WHERE tokens_exact IS NULL")
+            con.execute("UPDATE positions SET cost_sol_exact=CAST(cost_sol AS TEXT) WHERE cost_sol_exact IS NULL")
+            con.execute("UPDATE positions SET cost_usd_exact=CAST(cost_usd AS TEXT) WHERE cost_usd_exact IS NULL")
+            con.execute("UPDATE trades SET tokens_exact=CAST(tokens AS TEXT) WHERE tokens_exact IS NULL")
             display_migration = con.execute("INSERT INTO meta(key,value) VALUES('reward_celebration_display_ack_v1','1') ON CONFLICT(key) DO NOTHING")
             if getattr(display_migration, "rowcount", 0) > 0:
                 yesterday = time.strftime("%Y-%m-%d", time.gmtime(int(time.time() // 86400 * 86400) - 86400))
@@ -1256,14 +1465,6 @@ def init_db():
         symbol TEXT, name TEXT, image TEXT,
         tokens REAL NOT NULL, cost_sol REAL NOT NULL, sl_pct REAL, tp_pct REAL,
         PRIMARY KEY(user_id, ca));
-    CREATE TABLE IF NOT EXISTS market_snapshots(
-        mint TEXT PRIMARY KEY, pool_address TEXT, price_usd REAL,
-        market_cap REAL, market_cap_type TEXT NOT NULL DEFAULT 'Unavailable',
-        fdv REAL, liquidity_usd REAL, volume_24h REAL,
-        source TEXT NOT NULL, source_updated_at REAL,
-        market_cap_source TEXT, liquidity_source TEXT, volume_source TEXT,
-        fetched_at REAL NOT NULL, status TEXT NOT NULL, last_error TEXT);
-    CREATE INDEX IF NOT EXISTS idx_market_snapshots_fetched ON market_snapshots(fetched_at);
     CREATE TABLE IF NOT EXISTS trades(
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         user_id INTEGER NOT NULL, ca TEXT NOT NULL, symbol TEXT, image TEXT,
@@ -1301,6 +1502,15 @@ def init_db():
         id INTEGER PRIMARY KEY AUTOINCREMENT, ca TEXT NOT NULL, symbol TEXT, image TEXT,
         score INTEGER NOT NULL DEFAULT 0, reason TEXT NOT NULL, ts INTEGER NOT NULL);
     CREATE INDEX IF NOT EXISTS idx_traction_alerts_ts ON traction_alerts(ts);
+    CREATE TABLE IF NOT EXISTS market_marks(
+        ca TEXT NOT NULL, pair_address TEXT NOT NULL, price_usd REAL,
+        market_cap REAL, market_cap_type TEXT NOT NULL DEFAULT 'Unavailable',
+        liquidity_usd REAL, volume_24h REAL, source TEXT NOT NULL,
+        market_source TEXT, source_updated_at REAL, received_at REAL NOT NULL,
+        block TEXT, status TEXT NOT NULL, PRIMARY KEY(ca,pair_address));
+    CREATE INDEX IF NOT EXISTS idx_market_marks_received ON market_marks(received_at);
+    CREATE TABLE IF NOT EXISTS token_pool_index(
+        ca TEXT PRIMARY KEY, pools_json TEXT NOT NULL, selected_pool TEXT, updated_at REAL NOT NULL);
     """)
     # add new columns to databases created by older stages
     for table, col, decl in (("positions", "cost_usd", "REAL NOT NULL DEFAULT 0"),
@@ -1314,14 +1524,18 @@ def init_db():
                              ("rewards", "seen", "INTEGER NOT NULL DEFAULT 1"),
                              ("positions", "sl_pct", "REAL"),
                              ("positions", "tp_pct", "REAL"),
+                             ("positions", "pair_address", "TEXT"),
+                             ("positions", "tokens_exact", "TEXT"),
+                             ("positions", "cost_sol_exact", "TEXT"),
+                             ("positions", "cost_usd_exact", "TEXT"),
                              ("trades", "exit_reason", "TEXT"),
                              ("trades", "entry_price_usd", "REAL"),
+                             ("trades", "pair_address", "TEXT"),
+                             ("trades", "idempotency_key", "TEXT"),
+                             ("trades", "tokens_exact", "TEXT"),
                              ("trades", "note", "TEXT NOT NULL DEFAULT ''"),
                              ("trades", "fee_usd", "REAL NOT NULL DEFAULT 0"),
                              ("trades", "fee_sol", "REAL NOT NULL DEFAULT 0"),
-                             ("market_snapshots", "market_cap_source", "TEXT"),
-                             ("market_snapshots", "liquidity_source", "TEXT"),
-                             ("market_snapshots", "volume_source", "TEXT"),
                              ("tip_notifications", "note", "TEXT NOT NULL DEFAULT ''"),
                              ("tip_notifications", "sol_price", "REAL NOT NULL DEFAULT 0"),
                              ("users", "display_name", "TEXT"),
@@ -1335,6 +1549,14 @@ def init_db():
         have = [r["name"] for r in con.execute("PRAGMA table_info(%s)" % table)]
         if col not in have:
             con.execute("ALTER TABLE %s ADD COLUMN %s %s" % (table, col, decl))
+    if "sol_exact" not in [r["name"] for r in con.execute("PRAGMA table_info(users)")]:
+        con.execute("ALTER TABLE users ADD COLUMN sol_exact TEXT")
+    con.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_trades_idempotency ON trades(user_id,idempotency_key) WHERE idempotency_key IS NOT NULL")
+    con.execute("UPDATE users SET sol_exact=CAST(sol AS TEXT) WHERE sol_exact IS NULL")
+    con.execute("UPDATE positions SET tokens_exact=CAST(tokens AS TEXT) WHERE tokens_exact IS NULL")
+    con.execute("UPDATE positions SET cost_sol_exact=CAST(cost_sol AS TEXT) WHERE cost_sol_exact IS NULL")
+    con.execute("UPDATE positions SET cost_usd_exact=CAST(cost_usd AS TEXT) WHERE cost_usd_exact IS NULL")
+    con.execute("UPDATE trades SET tokens_exact=CAST(tokens AS TEXT) WHERE tokens_exact IS NULL")
     # Index the hot leaderboard, profile history, reward-claim and type-ahead paths.
     con.execute("CREATE INDEX IF NOT EXISTS idx_trades_side_ts_user ON trades(side,ts,user_id)")
     con.execute("CREATE INDEX IF NOT EXISTS idx_trades_user_side_ts ON trades(user_id,side,ts DESC)")
@@ -1403,281 +1625,20 @@ def init_db():
 init_db()
 
 
-# ---------- Persistent open-position market tracker ----------
-# A single backend worker refreshes shared mint/pool observations regardless
-# of whether any browser has the token page open. The persistent table is the
-# reconnect/restart source of truth; per-user requests only read its snapshots.
-POSITION_TRACK_INTERVAL = 15
-POSITION_TRACK_BATCH = 4  # 4 pool detail reads per 15s ~= 16/minute before first-time discovery
-_market_tracker_lock = threading.Lock()
-_market_tracker_started = False
-
-
-def _load_market_snapshots(con, mints):
-    addresses = list(dict.fromkeys(str(x) for x in mints if CA_RE.match(str(x))))
-    if not addresses:
-        return {}
-    marks = {}
-    # Keep a bounded placeholder count. Positions are normally much smaller;
-    # the chunking also avoids SQLite's older 999-parameter limit.
-    for start in range(0, len(addresses), 400):
-        chunk = addresses[start:start + 400]
-        placeholders = ",".join("?" for _ in chunk)
-        rows = con.execute(
-            "SELECT * FROM market_snapshots WHERE mint IN (%s)" % placeholders,
-            tuple(chunk)).fetchall()
-        for row in rows:
-            marks[str(row["mint"])] = dict(row)
-    return marks
-
-
-def market_snapshot(mint):
-    """Read one persisted observation without causing an upstream request."""
-    if not CA_RE.match(str(mint or "")):
-        return None
-    con = db()
+@app.get("/health")
+def health_check():
+    """Render health check: verify the app and configured database respond."""
+    con = None
     try:
-        row = con.execute("SELECT * FROM market_snapshots WHERE mint=?", (mint,)).fetchone()
-        return dict(row) if row else None
+        con = db()
+        con.execute("SELECT 1").fetchone()
+        return jsonify(status="ok", database="ok"), 200
+    except Exception:
+        app.logger.exception("Health check could not reach the configured database")
+        return jsonify(status="unavailable", database="unavailable"), 503
     finally:
-        con.close()
-
-
-def market_snapshot_view(record):
-    """Serialize a stored mark with freshness recalculated at read time."""
-    if not record:
-        return None
-    now = time.time()
-    fetched_at = _number(record.get("fetched_at"))
-    source_ts = _number(record.get("source_updated_at"))
-    fetch_age = max(0.0, now - fetched_at) if fetched_at else None
-    source_age = max(0.0, now - source_ts) if source_ts else None
-    price = _number(record.get("price_usd"))
-    if price is None or price <= 0:
-        status = "unavailable"
-    elif fetch_age is None or source_age is None or fetch_age > 60 or source_age > 60:
-        status = "stale"
-    elif fetch_age > 30 or source_age > PAPRIKA_MAX_PRICE_AGE:
-        status = "delayed"
-    else:
-        status = "live"
-    return {
-        "mint": record.get("mint"), "pool_address": record.get("pool_address"),
-        "price_usd": price, "market_cap": _number(record.get("market_cap")),
-        "market_cap_type": record.get("market_cap_type") or "Unavailable",
-        "market_cap_source": record.get("market_cap_source"),
-        "fdv": _number(record.get("fdv")),
-        "liquidity_usd": _number(record.get("liquidity_usd")),
-        "liquidity_source": record.get("liquidity_source"),
-        "volume_24h": _number(record.get("volume_24h")),
-        "volume_source": record.get("volume_source"),
-        "source": record.get("source"), "source_updated_at": source_ts,
-        "last_updated_at": fetched_at, "data_age_seconds": fetch_age,
-        "source_age_seconds": source_age, "status": status,
-    }
-
-
-def _upsert_market_snapshot(con, observation):
-    """Upsert one source-stamped observation on an existing DB connection."""
-    con.execute("""INSERT INTO market_snapshots
-        (mint,pool_address,price_usd,market_cap,market_cap_type,market_cap_source,
-         fdv,liquidity_usd,liquidity_source,volume_24h,volume_source,source,
-         source_updated_at,fetched_at,status,last_error)
-        VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
-        ON CONFLICT(mint) DO UPDATE SET
-         pool_address=excluded.pool_address,
-         price_usd=excluded.price_usd,
-         market_cap=excluded.market_cap,
-         market_cap_type=excluded.market_cap_type,
-         market_cap_source=excluded.market_cap_source,
-         fdv=excluded.fdv,
-         liquidity_usd=excluded.liquidity_usd,
-         liquidity_source=excluded.liquidity_source,
-         volume_24h=excluded.volume_24h,
-         volume_source=excluded.volume_source,
-         source=excluded.source,
-         source_updated_at=excluded.source_updated_at,
-         fetched_at=excluded.fetched_at,
-         status=excluded.status,
-         last_error=NULL
-        WHERE excluded.source_updated_at >= COALESCE(market_snapshots.source_updated_at,0)""",
-        (observation["mint"], observation.get("pool_address"), observation.get("price_usd"),
-         observation.get("market_cap"), observation.get("market_cap_type") or "Unavailable",
-         observation.get("market_cap_source"), observation.get("fdv"),
-         observation.get("liquidity_usd"), observation.get("liquidity_source"),
-         observation.get("volume_24h"), observation.get("volume_source"),
-         observation.get("source") or "dexpaprika", observation.get("source_updated_at"),
-         observation.get("fetched_at") or time.time(), observation.get("status") or "stale", None))
-
-
-def _persist_market_snapshot(observation):
-    con = db()
-    try:
-        _upsert_market_snapshot(con, observation)
-    finally:
-        con.close()
-
-
-def _dexscreener_exact_pool_metrics(mint, pair_address):
-    """Return DexScreener metrics only when its pool address exactly matches."""
-    if not pair_address:
-        return None
-
-    def fetch():
-        payload = dex_get("/token-pairs/v1/solana/" + mint)
-        rows = payload if isinstance(payload, list) else []
-        match = next((row for row in rows
-                      if str(row.get("chainId") or "").lower() == "solana"
-                      and str(row.get("pairAddress") or "") == pair_address
-                      and mint in (str((row.get("baseToken") or {}).get("address") or ""),
-                                   str((row.get("quoteToken") or {}).get("address") or ""))), None)
-        return match
-
-    try:
-        return cached("dexscreener:exact-pool:" + pair_address, 15, fetch)
-    except Exception as exc:
-        app.logger.debug("DexScreener exact-pool metrics unavailable for %s: %s", pair_address, exc)
-        return None
-
-
-def _fetch_position_observation(mint, existing=None):
-    """Fetch one exact pool observation. Never average or silently switch pools."""
-    existing = existing or {}
-    pair = str(existing.get("pool_address") or "").strip()
-    pool_summary = None
-    if not pair:
-        pools = _paprika_pools_for_token(mint)
-        if not pools:
-            raise RuntimeError("No indexed DexPaprika pool is available for this mint")
-        pool_summary = max(pools, key=_pair_score)
-        pair = str(pool_summary.get("id") or "")
-    if not pair or not CA_RE.match(pair):
-        raise RuntimeError("The tracked pool address is invalid")
-
-    detail = paprika_get("/networks/solana/pools/" + pair)
-    if str(detail.get("id") or "") != pair or str(detail.get("chain") or "").lower() != "solana":
-        raise RuntimeError("DexPaprika returned a different pool or network")
-    base_id = str(detail.get("base_token_id") or "")
-    quote_id = str(detail.get("quote_token_id") or "")
-    if mint not in (base_id, quote_id):
-        raise RuntimeError("The tracked pool no longer contains this mint")
-    token_meta = next((token for token in (detail.get("tokens") or [])
-                       if str(token.get("id") or "") == mint), None)
-    if not token_meta:
-        raise RuntimeError("The tracked pool response omitted token metadata")
-
-    base_usd = _number(detail.get("last_price_usd"))
-    base_to_quote = _number(detail.get("last_price"))
-    if base_id == mint:
-        price = base_usd
-    else:
-        price = (base_usd / base_to_quote) if base_usd and base_to_quote and base_to_quote > 0 else None
-    if not price or price <= 0:
-        raise RuntimeError("The tracked pool has no positive USD price")
-
-    price_ts = _parse_source_timestamp(detail.get("price_time"))
-    if price_ts is None:
-        raise RuntimeError("The tracked pool has no provider price timestamp")
-    now = time.time()
-    source_age = max(0.0, now - price_ts)
-    status = "live" if source_age <= PAPRIKA_MAX_PRICE_AGE else (
-        "delayed" if source_age <= 60 else "stale")
-
-    h24 = detail.get("24h") if isinstance(detail.get("24h"), dict) else {}
-    dex_pair = _dexscreener_exact_pool_metrics(mint, pair)
-    ds_mcap = _number((dex_pair or {}).get("marketCap"))
-    ds_liquidity = liq(dex_pair or {}) if dex_pair else None
-    ds_volume_raw = ((dex_pair or {}).get("volume") or {}).get("h24") if dex_pair else None
-    ds_volume = _number(ds_volume_raw) if ds_volume_raw is not None else None
-    paprika_liquidity = liq(detail)
-    if paprika_liquidity is None and pool_summary is not None:
-        paprika_liquidity = liq(pool_summary)
-    liquidity = ds_liquidity if ds_liquidity is not None else paprika_liquidity
-    fdv = _number((dex_pair or {}).get("fdv")) or _number(token_meta.get("fdv"))
-    volume_24h = ds_volume if ds_volume is not None else _number(h24.get("volume_usd"))
-    observation = {
-        "mint": mint,
-        "pool_address": pair,
-        "price_usd": price,
-        # A market cap is accepted only from the exact same DEX Screener pool.
-        # FDV remains separately labelled and is never substituted for MC.
-        "market_cap": ds_mcap if ds_mcap and ds_mcap > 0 else None,
-        "market_cap_type": ("MC" if ds_mcap and ds_mcap > 0 else
-                            ("FDV (est.)" if fdv and fdv > 0 else "Unavailable")),
-        "market_cap_source": "DexScreener" if ds_mcap and ds_mcap > 0 else None,
-        "fdv": fdv,
-        "liquidity_usd": liquidity,
-        "liquidity_source": "DexScreener" if ds_liquidity is not None else (
-            "DexPaprika" if paprika_liquidity is not None else None),
-        "volume_24h": volume_24h,
-        "volume_source": "DexScreener" if ds_volume is not None else (
-            "DexPaprika" if volume_24h is not None else None),
-        "source": "dexpaprika",
-        "source_updated_at": price_ts,
-        "fetched_at": now,
-        "status": status,
-    }
-    mark = {
-        "ca": mint, "pair": pair, "price": price, "mcap": None, "fdv": fdv,
-        "liq": liquidity, "vol": {"h24": observation["volume_24h"]},
-        "quote_ts": now, "price_ts": price_ts,
-        "quote_age_ms": 0, "provider_price_age_ms": int(source_age * 1000),
-        "quote_stale": status != "live", "quote_source": "DexPaprika",
-        "data_source": "DexPaprika", "source_updated_at": detail.get("price_time"),
-    }
-    return observation, mark
-
-
-def track_open_positions_once():
-    """Refresh a bounded batch of unique mints, shared across all demo accounts."""
-    con = db()
-    try:
-        rows = con.execute("SELECT DISTINCT ca FROM positions WHERE tokens>0 ORDER BY ca").fetchall()
-        mints = [str(row["ca"]) for row in rows if CA_RE.match(str(row["ca"] or ""))]
-        persisted = _load_market_snapshots(con, mints)
-    finally:
-        con.close()
-    if not mints:
-        return 0
-
-    # Oldest observations are refreshed first, so a larger set is serviced in
-    # a fair round-robin instead of repeatedly favouring the first token.
-    mints.sort(key=lambda mint: float((persisted.get(mint) or {}).get("fetched_at") or 0))
-    batch = mints[:POSITION_TRACK_BATCH]
-    updated = 0
-    for mint in batch:
-        try:
-            observation, mark = _fetch_position_observation(mint, persisted.get(mint))
-            _persist_market_snapshot(observation)
-            cache_key = "paprika:mark:" + mint
-            previous = _cache.get(cache_key)
-            previous_ts = _number((previous[1] or {}).get("price_ts")) if previous else None
-            # Do not let an older provider observation overwrite a newer tick.
-            if previous_ts is None or observation["source_updated_at"] >= previous_ts:
-                _cache[cache_key] = (time.time(), mark)
-            updated += 1
-        except Exception as exc:
-            app.logger.debug("Open-position market refresh skipped for %s: %s", mint, exc)
-    return updated
-
-
-def start_market_position_tracker():
-    """Start exactly one in-process tracker for this single-worker deployment."""
-    global _market_tracker_started
-    with _market_tracker_lock:
-        if _market_tracker_started:
-            return
-        _market_tracker_started = True
-
-    def run():
-        while True:
-            try:
-                track_open_positions_once()
-            except Exception:
-                app.logger.exception("Open-position market tracker cycle failed")
-            time.sleep(POSITION_TRACK_INTERVAL)
-
-    threading.Thread(target=run, name="open-position-market-tracker", daemon=True).start()
+        if con is not None:
+            con.close()
 
 
 class TradeError(Exception):
@@ -1765,6 +1726,40 @@ def _position_mark_is_valid(mark, sol_usd):
     )
 
 
+def stored_market_mark(ca, pair_address=None):
+    """Read a persisted selected-pool mark and derive freshness from receive time."""
+    con = db()
+    try:
+        if pair_address:
+            row = con.execute("SELECT * FROM market_marks WHERE ca=? AND pair_address=?",
+                              (ca, pair_address)).fetchone()
+        else:
+            row = con.execute("SELECT * FROM market_marks WHERE ca=? ORDER BY received_at DESC LIMIT 1",
+                              (ca,)).fetchone()
+    finally:
+        con.close()
+    if not row:
+        return None
+    age = max(0.0, time.time() - float(row["received_at"] or 0))
+    source_age = max(0.0, time.time() - float(row["source_updated_at"])) if row["source_updated_at"] else age
+    status = row["status"]
+    if age > 90 or source_age > 90:
+        status = "stale"
+    elif status == "live" and age > 30:
+        status = "delayed"
+    elif status == "fallback" and age > DEXSCREENER_MARKET_TTL:
+        status = "stale"
+    return {
+        "ca": ca, "pair": row["pair_address"], "price": row["price_usd"],
+        "mcap": row["market_cap"], "mcap_type": row["market_cap_type"],
+        "liq": row["liquidity_usd"], "vol": {"h24": row["volume_24h"]},
+        "source": row["source"], "market_source": row["market_source"],
+        "source_updated_at": row["source_updated_at"], "received_at": row["received_at"],
+        "quote_age_ms": int(age * 1000), "provider_price_age_ms": int(source_age * 1000),
+        "quote_stale": status in ("stale", "unavailable"), "status": status,
+    }
+
+
 def snapshot(con, uid):
     """Value only positions with a current positive price and reported liquidity."""
     user = con.execute("SELECT sol, start_sol FROM users WHERE id=?", (uid,)).fetchone()
@@ -1797,94 +1792,93 @@ def snapshot(con, uid):
 
 
 def public_profile_snapshot(con, uid):
-    """Return persistent backend-tracked marks, including explicit stale states."""
-    user = con.execute("SELECT sol,start_sol FROM users WHERE id=?", (uid,)).fetchone()
+    """Return each position against its persisted exact-pool mark when available."""
+    user = con.execute("SELECT sol,sol_exact,start_sol FROM users WHERE id=?", (uid,)).fetchone()
+    if not user:
+        return {"sol": 0, "total_sol": 0, "positions": [], "start_sol": 0,
+                "valuation_pending": False, "unpriced_positions": 0, "valuation_complete": True}
     rows = con.execute("SELECT * FROM positions WHERE user_id=? AND tokens>0", (uid,)).fetchall()
-    cas = sorted({r["ca"] for r in rows})
-    if not cas:
-        return {"sol": user["sol"], "total_sol": user["sol"], "positions": [],
+    cash = decimal_from_row(user, "sol_exact", "sol")
+    if not rows:
+        return {"sol": float(cash), "total_sol": float(cash), "positions": [],
                 "start_sol": user["start_sol"], "valuation_pending": False,
                 "unpriced_positions": 0, "valuation_complete": True}
 
-    persisted = _load_market_snapshots(con, cas)
-    sol_cache = _cache.get("sol")
-    sp = _sp_cached()
-    sol_cache_age = max(0.0, time.time() - float(sol_cache[0])) if sol_cache else 10**9
-    sol_source_ts = _number((sol_cache[1] or {}).get("price_ts")) if sol_cache else None
-    sol_source_age = max(0.0, time.time() - sol_source_ts) if sol_source_ts else 10**9
-    sol_is_current = bool(sp and sp > 0 and sol_cache_age <= 10 and sol_source_age <= PAPRIKA_MAX_PRICE_AGE)
+    cas_without_pair = sorted({r["ca"] for r in rows if not r["pair_address"]})
+    key = "profile-prices:" + ",".join(cas_without_pair)
 
-    positions, total, unpriced = [], float(user["sol"] or 0), 0
-    now = time.time()
+    def fetch_fallback_marks():
+        sp = sol_price()
+        return {"sol_price": sp, "prices": get_prices(cas_without_pair) if cas_without_pair and sp else {},
+                "fetched_at": time.time()}
+
+    if cas_without_pair:
+        fallback, pending, has_cache, mark_ts = cached_background(
+            key, 6, fetch_fallback_marks,
+            default={"sol_price": _sp_cached(), "prices": {}, "fetched_at": 0})
+    else:
+        fallback, pending, has_cache, mark_ts = ({"sol_price": _sp_cached(), "prices": {}}, False, True, time.time())
+    fallback = fallback or {}
+    sp = fallback.get("sol_price") or _sp_cached()
+    mark_age = max(0.0, time.time() - float(mark_ts or fallback.get("fetched_at") or 0))
+    positions, total, unpriced = [], cash, 0
     for row in rows:
-        raw = persisted.get(row["ca"])
-        fetched_at = _number(raw.get("fetched_at")) if raw else None
-        source_ts = _number(raw.get("source_updated_at")) if raw else None
-        fetch_age = max(0.0, now - fetched_at) if fetched_at else None
-        source_age = max(0.0, now - source_ts) if source_ts else None
-        price = _number(raw.get("price_usd")) if raw else None
-        liquidity = _number(raw.get("liquidity_usd")) if raw else None
-        if price is None or price <= 0:
-            status = "unavailable"
-        elif fetch_age is None or source_age is None or fetch_age > 60 or source_age > 60:
-            status = "stale"
-        elif fetch_age > 30 or source_age > PAPRIKA_MAX_PRICE_AGE:
-            status = "delayed"
-        else:
-            status = "live"
-
-        # Preserve the last observed value on the card, but only include it in
-        # the portfolio total while both token and SOL references are current.
-        value_usd = float(row["tokens"]) * price if price and price > 0 else None
-        pnl_usd = value_usd - float(row["cost_usd"] or 0) if value_usd is not None else None
-        value = (value_usd / sp) if value_usd is not None and sp and sp > 0 else None
-        pnl = value - float(row["cost_sol"] or 0) if value is not None else None
-        # Portfolio valuation needs a fresh token price and a fresh SOL/USD
-        # conversion reference. Liquidity is a trading constraint, not a
-        # prerequisite for marking an already-open position to market.
-        valuation_status = status
-        if status != "unavailable" and not sol_is_current:
-            valuation_status = "stale"
-        current_for_total = bool(status == "live" and price and price > 0 and sol_is_current and value is not None)
-        if current_for_total:
-            total += value
+        token = stored_market_mark(row["ca"], row["pair_address"])
+        if not token and not row["pair_address"]:
+            token = (fallback.get("prices") or {}).get(row["ca"])
+            if token:
+                token = dict(token)
+                token.setdefault("status", "fallback")
+        elif token:
+            token = dict(token)
+        fresh = bool(token and _position_mark_is_valid(token, sp)
+                     and (row["pair_address"] or mark_age <= 10))
+        price = _number(token.get("price")) if token else None
+        tokens = decimal_from_row(row, "tokens_exact", "tokens")
+        cost_sol = decimal_from_row(row, "cost_sol_exact", "cost_sol")
+        cost_usd = decimal_from_row(row, "cost_usd_exact", "cost_usd")
+        value_usd = (tokens * decimal_value(price, positive=True)) if price and price > 0 else None
+        value_sol = (value_usd / decimal_value(sp, positive=True)) if fresh and value_usd is not None and sp else None
+        pnl_usd = value_usd - cost_usd if value_usd is not None else None
+        pnl_sol = value_sol - cost_sol if value_sol is not None else None
+        if value_sol is not None:
+            total += value_sol
         else:
             unpriced += 1
-
+        entry_price = cost_usd / tokens if tokens > 0 else None
+        mcap = _number(token.get("mcap")) if token else None
+        entry_mcap = None
+        if (mcap and price and price > 0 and entry_price is not None
+                and token.get("mcap_type") == "MC"):
+            entry_mcap = entry_price * (decimal_value(mcap) / decimal_value(price))
+        age_ms = _number(token.get("quote_age_ms")) if token else None
         positions.append({
             "ca": row["ca"], "symbol": row["symbol"], "name": row["name"], "image": row["image"],
-            "tokens": row["tokens"], "cost_sol": row["cost_sol"], "cost_usd": row["cost_usd"],
-            "price": price, "price_usd": price,
-            "market_cap": _number(raw.get("market_cap")) if raw else None,
-            "market_cap_type": (raw.get("market_cap_type") if raw else None) or "Unavailable",
-            "fdv": _number(raw.get("fdv")) if raw else None,
-            "liquidity_usd": liquidity,
-            "liquidity_source": raw.get("liquidity_source") if raw else None,
-            "market_cap_source": raw.get("market_cap_source") if raw else None,
-            "pool_address": raw.get("pool_address") if raw else None,
-            "source": raw.get("source") if raw else None,
-            "source_updated_at": source_ts,
-            "last_updated_at": fetched_at,
-            "data_age_seconds": fetch_age,
-            "source_age_seconds": source_age,
-            "price_status": status,
-            "sol_reference_status": "live" if sol_is_current else "stale",
-            "sol_source_age_seconds": sol_source_age,
-            "value_usd": value_usd, "pnl_usd": pnl_usd,
-            "value_sol": value, "pnl_sol": pnl,
-            "pnl_pct": (pnl_usd / float(row["cost_usd"]) * 100)
-                if pnl_usd is not None and float(row["cost_usd"] or 0) > 0 else (
-                    (pnl / float(row["cost_sol"]) * 100)
-                    if pnl is not None and float(row["cost_sol"] or 0) > 0 else None),
-            "valuation_status": valuation_status,
+            "tokens": float(tokens), "tokens_exact": format(tokens, "f"),
+            "cost_sol": float(cost_sol), "cost_usd": float(cost_usd),
+            "entry_price_usd": float(entry_price) if entry_price is not None else None,
+            "entry_market_cap": float(entry_mcap) if entry_mcap is not None else None,
+            "price": price, "market_cap": mcap,
+            "market_cap_type": token.get("mcap_type", "Unavailable") if token else "Unavailable",
+            "market_cap_source": token.get("market_source") or token.get("mcap_source") if token else None,
+            "liquidity_usd": _number(token.get("liq")) if token else None,
+            "pool_address": token.get("pair") if token else row["pair_address"],
+            "value_sol": float(value_sol) if value_sol is not None else None,
+            "value_usd": float(value_usd) if value_usd is not None else None,
+            "pnl_sol": float(pnl_sol) if pnl_sol is not None else None,
+            "pnl_usd": float(pnl_usd) if pnl_usd is not None else None,
+            "pnl_pct": float((pnl_usd / cost_usd) * Decimal(100)) if pnl_usd is not None and cost_usd > 0 else None,
+            "sl_pct": row["sl_pct"], "tp_pct": row["tp_pct"],
+            "source": token.get("source") or token.get("quote_source") if token else None,
+            "source_updated_at": token.get("source_updated_at") or token.get("received_at") if token else None,
+            "data_age_seconds": age_ms / 1000 if age_ms is not None else None,
+            "status": token.get("status") if token else "unavailable",
+            "valuation_status": (token.get("status") if fresh else (token.get("status") if token else "unavailable")),
         })
-
-    positions.sort(key=lambda position: position["value_sol"] if position["value_sol"] is not None else -1,
-                   reverse=True)
-    return {"sol": user["sol"], "total_sol": total, "positions": positions,
-            "start_sol": user["start_sol"], "valuation_pending": any(p["valuation_status"] == "unavailable" for p in positions),
+    positions.sort(key=lambda p: p["value_sol"] if p["value_sol"] is not None else -1, reverse=True)
+    return {"sol": float(cash), "total_sol": float(total), "positions": positions,
+            "start_sol": user["start_sol"], "valuation_pending": bool(pending and not has_cache),
             "unpriced_positions": unpriced, "valuation_complete": unpriced == 0}
-
 
 def login_session(uid):
     session.clear()
@@ -1904,8 +1898,8 @@ def api_signup():
     con = db()
     try:
         cur = con.execute(
-            "INSERT INTO users(username, pw_hash, sol, created_at) VALUES(?,?,?,?) RETURNING id",
-            (name, generate_password_hash(pw), START_SOL, int(time.time())))
+            "INSERT INTO users(username, pw_hash, sol, created_at, sol_exact) VALUES(?,?,?,?,?) RETURNING id",
+            (name, generate_password_hash(pw), START_SOL, int(time.time()), format(Decimal(str(START_SOL)), "f")))
         uid = cur.fetchone()["id"]
     except Exception as exc:
         is_duplicate = isinstance(exc, sqlite3.IntegrityError) or (psycopg2 is not None and isinstance(exc, psycopg2.IntegrityError))
@@ -1968,10 +1962,8 @@ def api_holding(ca):
         con.close()
     if not r:
         return jsonify(tokens=0)
-    saved = market_snapshot(ca)
-    market = market_snapshot_view(saved) if saved else None
     return jsonify(tokens=r["tokens"], cost_sol=r["cost_sol"], cost_usd=r["cost_usd"],
-                   sl_pct=r["sl_pct"], tp_pct=r["tp_pct"], market_snapshot=market)
+                   sl_pct=r["sl_pct"], tp_pct=r["tp_pct"])
 
 
 @app.post("/api/risk")
@@ -2091,7 +2083,7 @@ def _auto_close_position(uid, ca, token, sp):
         entry_mc = entry_price * supply if supply and supply > 0 else None
         now = int(time.time())
         con.execute("DELETE FROM positions WHERE user_id=? AND ca=?", (uid, ca))
-        con.execute("UPDATE users SET sol=sol+? WHERE id=?", (net_sol, uid))
+        adjust_user_balance(con, uid, Decimal(str(net_sol)))
         con.execute("""INSERT INTO trades(user_id, ca, symbol, image, side, tokens, price_usd,
                        sol, sol_price, pnl_sol, pnl_pct, ts, mcap, entry_mcap, exit_reason, fee_usd, fee_sol)
                        VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
@@ -2263,7 +2255,7 @@ def claim_pending_rewards(con, uid):
     amount = sum(float(row["sol"] or 0) for row in pending)
     if amount > 0:
         con.execute("UPDATE rewards SET claimed=1 WHERE user_id=? AND claimed=0", (uid,))
-        con.execute("UPDATE users SET sol=sol+? WHERE id=?", (amount, uid))
+        adjust_user_balance(con, uid, Decimal(str(amount)))
         for row in pending:
             record_reward_receipt(con, uid, row["sol"], row["day"])
     balance = con.execute("SELECT sol FROM users WHERE id=?", (uid,)).fetchone()["sol"]
@@ -2342,7 +2334,7 @@ def _settle_rewards_impl(now=None):
                                 "VALUES(?,?,?,?,?,?,0)",
                                 (reward_day, w["user_id"], place, prize, w["p"], claimed))
                     if claimed and not already_credited:
-                        con.execute("UPDATE users SET sol=sol+? WHERE id=?", (prize, w["user_id"]))
+                        adjust_user_balance(con, w["user_id"], Decimal(str(prize)))
                         record_reward_receipt(con, w["user_id"], prize, reward_day, d + 86400)
                 winner_count = len(winners)
             con.execute("""INSERT INTO reward_settlements(day,settled_at,winner_count) VALUES(?,?,?)
@@ -2519,184 +2511,421 @@ def add_extras(t, ca):
 
 
 # ---------- Trading ----------
+def decimal_from_row(row, exact_column, legacy_column):
+    """Read a canonical decimal string first, with a legacy-column fallback."""
+    value = row[exact_column] if exact_column in row.keys() else None
+    if value in (None, ""):
+        value = row[legacy_column]
+    return decimal_value(value or "0")
+
+
+def update_user_balance(con, uid, balance):
+    value = decimal_value(balance)
+    if value < 0:
+        raise ValueError("Demo balance cannot be negative")
+    canonical = format(value, "f")
+    con.execute("UPDATE users SET sol=?,sol_exact=? WHERE id=?", (float(value), canonical, uid))
+
+
+def adjust_user_balance(con, uid, delta):
+    row = con.execute("SELECT sol,sol_exact FROM users WHERE id=?", (uid,)).fetchone()
+    if not row:
+        raise ValueError("Demo balance account was not found")
+    current = decimal_from_row(row, "sol_exact", "sol")
+    update_user_balance(con, uid, current + decimal_value(delta))
+    return current + decimal_value(delta)
+
+
+def jupiter_order_quote(input_mint, output_mint, input_raw):
+    """Fetch quote-only data from Swap API V2; never build, sign, or execute a swap."""
+    global _jupiter_last_request
+    params = {"inputMint": input_mint, "outputMint": output_mint, "amount": str(input_raw)}
+    headers = {"Accept": "application/json"}
+    api_key = os.environ.get("JUPITER_API_KEY", "").strip()
+    if api_key:
+        headers["x-api-key"] = api_key
+    with _jupiter_request_lock:
+        wait = 2.05 - (time.monotonic() - _jupiter_last_request)
+        if wait > 0:
+            time.sleep(wait)
+        _jupiter_last_request = time.monotonic()
+        response = http_session().get("https://api.jup.ag/swap/v2/order", params=params,
+                                      headers=headers, timeout=(2.5, 8))
+    if response.status_code == 429:
+        raise RuntimeError("Jupiter quote rate limit reached; wait briefly and retry")
+    response.raise_for_status()
+    payload = response.json()
+    if not isinstance(payload, dict):
+        raise RuntimeError("Jupiter returned a malformed quote")
+    # A quote-only request must not acquire a transaction payload. No signer or
+    # transaction execution endpoint is used anywhere in this application.
+    if payload.get("transaction") not in (None, ""):
+        raise RuntimeError("Jupiter returned a transaction where a quote was expected")
+    return payload
+
+
+def _demo_quote_expire():
+    now = time.time()
+    with _demo_quotes_lock:
+        for key in list(_demo_quotes):
+            if now - _demo_quotes[key]["created_at"] > 20 or _demo_quotes[key].get("used"):
+                _demo_quotes.pop(key, None)
+
+
+def token_decimals_for_quote(ca, token):
+    decimals = token.get("decimals") if isinstance(token, dict) else None
+    if decimals is None:
+        metadata = paprika_token_info(ca)
+        decimals = metadata.get("decimals") if isinstance(metadata, dict) else None
+    try:
+        decimals = int(decimals)
+    except (TypeError, ValueError):
+        raise RuntimeError("Token decimals are unavailable; a safe indicative quote cannot be calculated")
+    if decimals < 0 or decimals > 18:
+        raise RuntimeError("Token decimals are outside the supported range")
+    return decimals
+
+
+@app.post("/api/demo-quote")
+def api_demo_quote():
+    """Prepare a short-lived Jupiter indicative quote for a simulated order."""
+    uid = session.get("uid")
+    if not uid:
+        return jsonify(error="Log in first"), 401
+    data = request.get_json(silent=True) or {}
+    ca = str(data.get("ca") or "")
+    pair_hint = str(data.get("pair") or "").strip()
+    side = data.get("side")
+    unit = "USD" if data.get("unit") == "USD" else "SOL"
+    if not CA_RE.match(ca) or not CA_RE.match(pair_hint) or side not in ("buy", "sell"):
+        return jsonify(error="Invalid quote request"), 400
+    try:
+        amount = decimal_value(data.get("amount"), positive=True)
+        if amount > Decimal("100000"):
+            raise ValueError("Order amount is too large")
+        token = get_token(ca)
+        if not token or token.get("pair") != pair_hint:
+            raise ValueError("The selected pool changed. Reload the token before requesting a quote.")
+        decimals = token_decimals_for_quote(ca, token)
+        sol_usd = decimal_value(fresh_sol_usd_price(), positive=True)
+        fee_usd = Decimal("0.10")
+        fee_sol = fee_usd / sol_usd
+        if side == "buy":
+            principal_sol = amount if unit == "SOL" else amount / sol_usd
+            if principal_sol < Decimal(str(MIN_BUY_SOL)):
+                raise ValueError("Minimum buy is %.2f SOL" % MIN_BUY_SOL)
+            balance_con = db()
+            try:
+                user = balance_con.execute("SELECT sol,sol_exact FROM users WHERE id=?", (uid,)).fetchone()
+            finally:
+                balance_con.close()
+            balance = decimal_from_row(user, "sol_exact", "sol") if user else Decimal(0)
+            if principal_sol + fee_sol > balance:
+                raise ValueError("Not enough demo SOL for this buy plus the $0.10 simulated fee")
+            liquidity = decimal_value(token.get("liq"), positive=True)
+            max_usd = liquidity * Decimal(str(MAX_BUY_LIQ_PCT))
+            if principal_sol * sol_usd > max_usd:
+                raise ValueError("Order exceeds the selected pool liquidity limit")
+            in_raw = raw_amount(principal_sol, 9)
+            input_mint, output_mint = WSOL, ca
+            input_decimals, output_decimals = 9, decimals
+        else:
+            if amount > Decimal("100"):
+                raise ValueError("Sell percentage must be 100 or less")
+            con = db()
+            try:
+                position = con.execute("SELECT * FROM positions WHERE user_id=? AND ca=?", (uid, ca)).fetchone()
+            finally:
+                con.close()
+            if not position:
+                raise ValueError("You don't hold this token")
+            position_pair = str(position["pair_address"] or pair_hint)
+            if position_pair != pair_hint:
+                raise ValueError("This position uses a different pool. Reopen its selected pool before selling.")
+            held = decimal_from_row(position, "tokens_exact", "tokens")
+            sell_tokens = held * amount / Decimal(100)
+            in_raw = raw_amount(sell_tokens, decimals)
+            if in_raw <= 0:
+                raise ValueError("The selected sell amount is smaller than one token unit")
+            sell_tokens = human_amount(in_raw, decimals)
+            principal_sol = Decimal(0)
+            input_mint, output_mint = ca, WSOL
+            input_decimals, output_decimals = decimals, 9
+
+        requested_at = time.time()
+        raw_quote = jupiter_order_quote(input_mint, output_mint, in_raw)
+        validate_jupiter_quote(raw_quote, input_mint, output_mint, in_raw, requested_at, time.time())
+        out_raw = str(raw_quote["outAmount"])
+        out_amount = human_amount(out_raw, output_decimals)
+        if side == "buy":
+            output_tokens = out_amount
+            if output_tokens <= 0:
+                raise ValueError("Jupiter returned no token output")
+            fill_sol_per_token = simulated_fill_price(in_raw, out_raw, 9, decimals)
+        else:
+            output_sol = out_amount
+            if output_sol <= 0:
+                raise ValueError("Jupiter returned no SOL output")
+            fill_sol_per_token = output_sol / sell_tokens
+            output_tokens = sell_tokens
+            principal_sol = output_sol
+        fill_price_usd = fill_sol_per_token * sol_usd
+        quote_id = secrets.token_urlsafe(24)
+        quote_record = {
+            "uid": uid, "ca": ca, "pair": pair_hint, "side": side, "unit": unit,
+            "requested_amount": format(amount, "f"), "input_raw": str(in_raw),
+            "output_raw": out_raw, "input_decimals": input_decimals,
+            "output_decimals": output_decimals, "token_decimals": decimals,
+            "sol_usd": format(sol_usd, "f"), "principal_sol": format(principal_sol, "f"),
+            "tokens": format(output_tokens, "f"), "sell_tokens": format(output_tokens, "f"),
+            "fill_price_usd": format(fill_price_usd, "f"), "fee_usd": format(fee_usd, "f"),
+            "fee_sol": format(fee_sol, "f"), "market_cap": token.get("mcap"),
+            "liquidity": token.get("liq"), "symbol": token.get("symbol"),
+            "name": token.get("name"), "image": token.get("image"),
+            "price_impact_pct": raw_quote.get("priceImpactPct"),
+            "created_at": time.time(), "used": False,
+        }
+        _demo_quote_expire()
+        with _demo_quotes_lock:
+            _demo_quotes[quote_id] = quote_record
+        impact = _number(raw_quote.get("priceImpactPct"))
+        return jsonify(
+            ok=True, quote_id=quote_id, side=side, symbol=quote_record["symbol"],
+            input_amount=quote_record["requested_amount"], input_unit=unit,
+            output_tokens=quote_record["tokens"] if side == "buy" else None,
+            output_sol=quote_record["principal_sol"] if side == "sell" else None,
+            simulated_fill_price=float(fill_price_usd), price_impact_pct=impact * 100 if impact is not None else None,
+            fee_usd=float(fee_usd), expires_at=quote_record["created_at"] + 15,
+            source="Jupiter Swap API V2", quote_only=True, transaction=None,
+            market_cap=token.get("mcap"), market_cap_type=token.get("mcap_type", "Unavailable"),
+            market_cap_source=token.get("mcap_source"), pool_address=pair_hint,
+        )
+    except (ValueError, InvalidOperation) as exc:
+        return jsonify(error=str(exc)), 400
+    except Exception as exc:
+        app.logger.info("Indicative Jupiter quote unavailable for %s: %s", ca, exc)
+        return jsonify(error="No valid indicative Jupiter quote is available. Demo confirmation is disabled."), 503
+
+
 @app.post("/api/trade")
 def api_trade():
-    """Execute a paper trade from an uncached exact-pool quote; charge a $0.10 demo fee."""
-    d = request.get_json(silent=True) or {}
-    ca = str(d.get("ca", ""))
-    side = d.get("side")
-    unit = "USD" if d.get("unit") == "USD" else "SOL"
-    pair_hint = str(d.get("pair") or "").strip() or None
-    try:
-        amount = float(d.get("amount"))
-    except (TypeError, ValueError):
-        return jsonify(error="Enter a valid amount"), 400
-    if not CA_RE.match(ca) or side not in ("buy", "sell") or not math.isfinite(amount) or amount <= 0:
-        return jsonify(error="Invalid order"), 400
-    if not session.get("uid"):
+    """Commit a fresh quote-only demo order atomically and idempotently."""
+    data = request.get_json(silent=True) or {}
+    uid = session.get("uid")
+    quote_id = str(data.get("quote_id") or "")
+    idempotency_key = str(data.get("idempotency_key") or "")
+    if not uid:
         return jsonify(error="Log in first"), 401
-    if not pair_hint:
-        return jsonify(error="The selected chart pool is missing. Reload the token page before placing an order."), 409
+    if not re.fullmatch(r"[A-Za-z0-9_-]{12,96}", idempotency_key):
+        return jsonify(error="A valid idempotency key is required"), 400
 
-    # A simulated fill uses an uncached DexPaprika read for the exact selected pool.
-    # DexScreener supplies the embedded chart only; no token-wide price fallback.
-    try:
-        t = fresh_verified_dexpaprika_quote(ca, pair_hint)
-        sp = fresh_sol_usd_price()
-        if not sp or cache_age("sol") > 5:
-            raise RuntimeError("A fresh SOL/USD quote is unavailable")
-        quote_ts = t["quote_ts"]
-    except Exception as exc:
-        app.logger.info("Trade quote rejected for %s: %s", ca, exc)
-        return jsonify(error="No verifiable current quote is available for this pool. Trading is paused; refresh the quote and try again."), 503
-
-    price = t["price"]
-    mcap = t.get("mcap")
-    supply = (mcap / price) if mcap and price else None
-    fee_usd = 0.10
-    fee_sol = fee_usd / sp
     con = db()
-    _cache["tok:" + ca] = (quote_ts, t)
     try:
-        con.execute("BEGIN")
+        existing = con.execute("SELECT * FROM trades WHERE user_id=? AND idempotency_key=?",
+                               (uid, idempotency_key)).fetchone()
+        if existing:
+            user = con.execute("SELECT sol,sol_exact FROM users WHERE id=?", (uid,)).fetchone()
+            pos = con.execute("SELECT * FROM positions WHERE user_id=? AND ca=?",
+                              (uid, existing["ca"])).fetchone()
+            return jsonify(ok=True, already_processed=True, side=existing["side"],
+                           symbol=existing["symbol"], tokens=existing["tokens"],
+                           tokens_exact=existing["tokens_exact"], price=existing["price_usd"],
+                           sol=existing["sol"], usd=(float(existing["sol"] or 0) * float(existing["sol_price"] or 0)),
+                           pnl_sol=existing["pnl_sol"], pnl_pct=existing["pnl_pct"],
+                           mcap=existing["mcap"], balance_sol=user["sol"] if user else 0,
+                           balance_sol_exact=user["sol_exact"] if user else "0",
+                           holding=pos["tokens"] if pos else 0,
+                           holding_exact=pos["tokens_exact"] if pos else "0",
+                           cost_sol=pos["cost_sol"] if pos else 0,
+                           cost_usd=pos["cost_usd"] if pos else 0,
+                           sl_pct=pos["sl_pct"] if pos else None,
+                           tp_pct=pos["tp_pct"] if pos else None,
+                           pair=existing["pair_address"], trade_ts=existing["ts"])
+
+        with _demo_quotes_lock:
+            quote = _demo_quotes.get(quote_id)
+            if (not quote or quote.get("uid") != uid or quote.get("ca") != data.get("ca")
+                    or quote.get("pair") != data.get("pair") or quote.get("side") != data.get("side")):
+                return jsonify(error="This quote is missing or does not match the order. Request a new quote."), 409
+            if quote.get("used") or time.time() - quote["created_at"] > 15:
+                _demo_quotes.pop(quote_id, None)
+                return jsonify(error="This quote expired. Request a fresh indicative quote."), 409
+            quote["used"] = True
+            quote = dict(quote)
+
+        con.execute("BEGIN" if isinstance(con, PostgresConnection) else "BEGIN IMMEDIATE")
         user_sql = "SELECT * FROM users WHERE id=?"
         if isinstance(con, PostgresConnection):
             user_sql += " FOR UPDATE"
-        user = con.execute(user_sql, (session["uid"],)).fetchone()
+        user = con.execute(user_sql, (uid,)).fetchone()
         if not user:
             raise TradeError("Log in first", 401)
-        # The source API has no upstream update timestamp. We can at least make
-        # sure our own selected-pool response and SOL/USD reference did not age
-        # while waiting for a database lock.
-        price_ts = _number(t.get("price_ts"))
-        if (time.time() - quote_ts > 5 or cache_age("sol") > 5 or price_ts is None
-                or time.time() - price_ts > PAPRIKA_MAX_PRICE_AGE):
-            raise TradeError("The selected-pool quote expired before the order could be recorded. Refresh and try again.", 503)
-
-        if side == "buy":
-            principal_sol = amount if unit == "SOL" else amount / sp
-            if principal_sol < MIN_BUY_SOL:
-                raise TradeError("Minimum buy is %.2f SOL" % MIN_BUY_SOL)
-            total_debit = principal_sol + fee_sol
-            if total_debit > float(user["sol"] or 0) + 1e-9:
-                raise TradeError("Not enough demo SOL for this buy plus the $0.10 simulated fee")
-            usd_principal = principal_sol * sp
-            max_usd = t["liq"] * MAX_BUY_LIQ_PCT
-            if usd_principal > max_usd:
-                raise TradeError("Too big for this pool's liquidity. Max buy is about $%d" % int(max_usd))
-            tokens = usd_principal / price
-            cost_sol = principal_sol + fee_sol
-            cost_usd = usd_principal + fee_usd
-            pnl = pnl_pct = None
-            entry_mc = mcap
-            con.execute("UPDATE users SET sol=sol-? WHERE id=?", (total_debit, user["id"]))
-            trade_values = (user["id"], ca, t["symbol"], t["name"], t["image"], tokens, cost_sol, cost_usd)
-            if isinstance(con, PostgresConnection):
-                con.execute("""
-                    INSERT INTO positions AS p
-                    (user_id, ca, symbol, name, image, tokens, cost_sol, cost_usd)
-                    VALUES(?,?,?,?,?,?,?,?)
-                    ON CONFLICT(user_id, ca) DO UPDATE SET
-                        tokens=p.tokens+EXCLUDED.tokens, cost_sol=p.cost_sol+EXCLUDED.cost_sol,
-                        cost_usd=p.cost_usd+EXCLUDED.cost_usd, symbol=EXCLUDED.symbol,
-                        name=EXCLUDED.name, image=EXCLUDED.image
-                """, trade_values)
-            else:
-                con.execute("""
-                    INSERT INTO positions
-                    (user_id, ca, symbol, name, image, tokens, cost_sol, cost_usd)
-                    VALUES(?,?,?,?,?,?,?,?)
-                    ON CONFLICT(user_id, ca) DO UPDATE SET
-                        tokens=tokens+excluded.tokens, cost_sol=cost_sol+excluded.cost_sol,
-                        cost_usd=cost_usd+excluded.cost_usd, symbol=excluded.symbol,
-                        name=excluded.name, image=excluded.image
-                """, trade_values)
-            sol_amount = principal_sol
-            usd = usd_principal
-            net_sol = total_debit
-        else:
+        # Check again under the database transaction to close the repeat-click race.
+        existing = con.execute("SELECT * FROM trades WHERE user_id=? AND idempotency_key=?",
+                               (uid, idempotency_key)).fetchone()
+        if existing:
+            con.execute("ROLLBACK")
             pos = con.execute("SELECT * FROM positions WHERE user_id=? AND ca=?",
-                              (user["id"], ca)).fetchone()
-            if not pos or pos["tokens"] <= 0:
+                              (uid, existing["ca"])).fetchone()
+            return jsonify(ok=True, already_processed=True, side=existing["side"],
+                           symbol=existing["symbol"], tokens=existing["tokens"],
+                           tokens_exact=existing["tokens_exact"], price=existing["price_usd"],
+                           sol=existing["sol"], pnl_sol=existing["pnl_sol"], pnl_pct=existing["pnl_pct"],
+                           mcap=existing["mcap"], balance_sol=user["sol"],
+                           balance_sol_exact=user["sol_exact"], holding=pos["tokens"] if pos else 0,
+                           holding_exact=pos["tokens_exact"] if pos else "0",
+                           cost_sol=pos["cost_sol"] if pos else 0,
+                           cost_usd=pos["cost_usd"] if pos else 0,
+                           sl_pct=pos["sl_pct"] if pos else None,
+                           tp_pct=pos["tp_pct"] if pos else None,
+                           pair=existing["pair_address"], trade_ts=existing["ts"])
+
+        if time.time() - quote["created_at"] > 15:
+            raise TradeError("This quote expired before the order could be recorded. Request a fresh quote.", 409)
+        side = quote["side"]
+        ca = quote["ca"]
+        pair = quote["pair"]
+        sp = decimal_value(quote["sol_usd"], positive=True)
+        fee_usd = decimal_value(quote["fee_usd"], positive=True)
+        fee_sol = decimal_value(quote["fee_sol"], positive=True)
+        price = decimal_value(quote["fill_price_usd"], positive=True)
+        mcap = decimal_value(quote["market_cap"]) if quote.get("market_cap") is not None else None
+        balance = decimal_from_row(user, "sol_exact", "sol")
+        pnl = None
+        pnl_pct = None
+        entry_mc = mcap
+        avg_entry = None
+        gross_sol = None
+
+        pos_sql = "SELECT * FROM positions WHERE user_id=? AND ca=?"
+        if isinstance(con, PostgresConnection):
+            pos_sql += " FOR UPDATE"
+        position = con.execute(pos_sql, (uid, ca)).fetchone()
+        if side == "buy":
+            principal_sol = decimal_value(quote["principal_sol"], positive=True)
+            tokens = decimal_value(quote["tokens"], positive=True)
+            total_debit = principal_sol + fee_sol
+            if total_debit > balance:
+                raise TradeError("Not enough demo SOL for this buy plus the $0.10 simulated fee")
+            if position and position["pair_address"] and position["pair_address"] != pair:
+                raise TradeError("This open position belongs to another pool. Sell it before changing pools.", 409)
+            cost_sol = principal_sol + fee_sol
+            cost_usd = principal_sol * sp + fee_usd
+            if position:
+                old_tokens = decimal_from_row(position, "tokens_exact", "tokens")
+                old_cost_sol = decimal_from_row(position, "cost_sol_exact", "cost_sol")
+                old_cost_usd = decimal_from_row(position, "cost_usd_exact", "cost_usd")
+                new_tokens = old_tokens + tokens
+                new_cost_sol = old_cost_sol + cost_sol
+                new_cost_usd = old_cost_usd + cost_usd
+                con.execute("""UPDATE positions SET symbol=?,name=?,image=?,tokens=?,cost_sol=?,cost_usd=?,
+                              pair_address=?,tokens_exact=?,cost_sol_exact=?,cost_usd_exact=?
+                              WHERE user_id=? AND ca=?""",
+                            (quote["symbol"], quote["name"], quote["image"], float(new_tokens),
+                             float(new_cost_sol), float(new_cost_usd), pair, format(new_tokens, "f"),
+                             format(new_cost_sol, "f"), format(new_cost_usd, "f"), uid, ca))
+            else:
+                new_tokens, new_cost_sol, new_cost_usd = tokens, cost_sol, cost_usd
+                con.execute("""INSERT INTO positions(user_id,ca,symbol,name,image,tokens,cost_sol,cost_usd,
+                              pair_address,tokens_exact,cost_sol_exact,cost_usd_exact)
+                              VALUES(?,?,?,?,?,?,?,?,?,?,?,?)""",
+                            (uid, ca, quote["symbol"], quote["name"], quote["image"], float(tokens),
+                             float(cost_sol), float(cost_usd), pair, format(tokens, "f"),
+                             format(cost_sol, "f"), format(cost_usd, "f")))
+            update_user_balance(con, uid, balance - total_debit)
+            sol_amount = principal_sol
+            usd = principal_sol * sp
+            net_sol = total_debit
+            trade_tokens = tokens
+        else:
+            if not position or decimal_from_row(position, "tokens_exact", "tokens") <= 0:
                 raise TradeError("You don't hold this token")
-            pct = min(amount, 100.0)
-            tokens = pos["tokens"] if pct >= 100 else pos["tokens"] * pct / 100
-            frac = tokens / pos["tokens"]
-            gross_usd = tokens * price
-            gross_sol = gross_usd / sp
+            if position["pair_address"] and position["pair_address"] != pair:
+                raise TradeError("This quote uses a different pool from the open position.", 409)
+            held = decimal_from_row(position, "tokens_exact", "tokens")
+            held_cost_sol = decimal_from_row(position, "cost_sol_exact", "cost_sol")
+            held_cost_usd = decimal_from_row(position, "cost_usd_exact", "cost_usd")
+            trade_tokens = decimal_value(quote["sell_tokens"], positive=True)
+            if trade_tokens > held:
+                raise TradeError("The sell quote exceeds the open token amount. Request a new quote.", 409)
+            fraction = trade_tokens / held
+            cost_part = held_cost_sol * fraction
+            cost_usd_part = held_cost_usd * fraction
+            gross_sol = decimal_value(quote["principal_sol"], positive=True)
             net_sol = gross_sol - fee_sol
             if net_sol <= 0:
                 raise TradeError("This sale is too small to cover the $0.10 simulated fee")
+            pnl = net_sol - cost_part
+            pnl_pct = pnl / cost_part * Decimal(100) if cost_part > 0 else Decimal(0)
+            avg_entry = held_cost_usd / held if held > 0 else None
+            left_tokens = held - trade_tokens
+            left_cost_sol = held_cost_sol - cost_part
+            left_cost_usd = held_cost_usd - cost_usd_part
+            if left_tokens <= 0:
+                con.execute("DELETE FROM positions WHERE user_id=? AND ca=?", (uid, ca))
+                new_tokens = new_cost_sol = new_cost_usd = Decimal(0)
+            else:
+                new_tokens, new_cost_sol, new_cost_usd = left_tokens, left_cost_sol, left_cost_usd
+                con.execute("""UPDATE positions SET tokens=?,cost_sol=?,cost_usd=?,tokens_exact=?,
+                              cost_sol_exact=?,cost_usd_exact=? WHERE user_id=? AND ca=?""",
+                            (float(left_tokens), float(left_cost_sol), float(left_cost_usd),
+                             format(left_tokens, "f"), format(left_cost_sol, "f"),
+                             format(left_cost_usd, "f"), uid, ca))
+            update_user_balance(con, uid, balance + net_sol)
             sol_amount = net_sol
             usd = net_sol * sp
-            cost_part = pos["cost_sol"] * frac
-            pnl = net_sol - cost_part
-            pnl_pct = (pnl / cost_part * 100) if cost_part > 0 else 0.0
-            avg_entry = (pos["cost_usd"] / pos["tokens"]) if pos["cost_usd"] > 0 else None
-            entry_mc = avg_entry * supply if (avg_entry and supply) else None
-            if pct >= 100:
-                con.execute("DELETE FROM positions WHERE user_id=? AND ca=?", (user["id"], ca))
-            else:
-                con.execute("UPDATE positions SET tokens=tokens-?, cost_sol=cost_sol-?, cost_usd=cost_usd-? WHERE user_id=? AND ca=?",
-                            (tokens, cost_part, pos["cost_usd"] * frac, user["id"], ca))
-            con.execute("UPDATE users SET sol=sol+? WHERE id=?", (net_sol, user["id"]))
 
         trade_ts = int(time.time())
-        entry_price = (avg_entry if side == "sell" else price)
-        con.execute("""INSERT INTO trades(user_id,ca,symbol,image,side,tokens,price_usd,
-                       sol,sol_price,pnl_sol,pnl_pct,ts,mcap,entry_mcap,entry_price_usd,fee_usd,fee_sol)
-                       VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
-                    (user["id"], ca, t["symbol"], t["image"], side, tokens, price,
-                     sol_amount, sp, pnl, pnl_pct, trade_ts, mcap, entry_mc, entry_price, fee_usd, fee_sol))
-        # Pin the shared market tracker to the exact pool used for this simulated
-        # fill, in the same transaction as the balance/position/trade ledger.
-        # The tracker enriches this seed with DEX Screener metrics on its next cycle.
-        provider_age_ms = _number(t.get("provider_price_age_ms"))
-        snapshot_status = "live" if provider_age_ms is not None and provider_age_ms <= 30000 else (
-            "delayed" if provider_age_ms is not None and provider_age_ms <= 60000 else "stale")
-        seed_volume = _number(((t.get("vol") or {}).get("h24")))
-        _upsert_market_snapshot(con, {
-            "mint": ca, "pool_address": pair_hint, "price_usd": price,
-            "market_cap": None, "market_cap_type": "FDV (est.)" if t.get("fdv") else "Unavailable",
-            "market_cap_source": None, "fdv": _number(t.get("fdv")),
-            "liquidity_usd": _number(t.get("liq")), "liquidity_source": "DexPaprika" if t.get("liq") else None,
-            "volume_24h": seed_volume, "volume_source": "DexPaprika" if seed_volume is not None else None,
-            "source": "dexpaprika", "source_updated_at": price_ts,
-            "fetched_at": quote_ts, "status": snapshot_status,
-        })
-        refresh_achievements(con, user["id"])
-        new_achievements = take_achievement_notices(con, user["id"])
-        bal = con.execute("SELECT sol FROM users WHERE id=?", (user["id"],)).fetchone()["sol"]
-        left = con.execute("SELECT tokens,cost_sol,cost_usd,sl_pct,tp_pct FROM positions WHERE user_id=? AND ca=?",
-                           (user["id"], ca)).fetchone()
+        con.execute("""INSERT INTO trades(user_id,ca,symbol,image,side,tokens,price_usd,sol,sol_price,
+                      pnl_sol,pnl_pct,ts,mcap,entry_mcap,entry_price_usd,fee_usd,fee_sol,
+                      pair_address,idempotency_key,tokens_exact)
+                      VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                    (uid, ca, quote["symbol"], quote["image"], side, float(trade_tokens), float(price),
+                     float(sol_amount), float(sp), float(pnl) if pnl is not None else None,
+                     float(pnl_pct) if pnl_pct is not None else None, trade_ts,
+                     float(mcap) if mcap is not None else None,
+                     float(entry_mc) if entry_mc is not None else None,
+                     float(avg_entry) if avg_entry is not None else float(price),
+                     float(fee_usd), float(fee_sol), pair, idempotency_key, format(trade_tokens, "f")))
+        refresh_achievements(con, uid)
+        new_achievements = take_achievement_notices(con, uid)
+        updated_user = con.execute("SELECT sol,sol_exact FROM users WHERE id=?", (uid,)).fetchone()
+        left = con.execute("SELECT * FROM positions WHERE user_id=? AND ca=?", (uid, ca)).fetchone()
         con.execute("COMMIT")
         invalidate_public_cache()
-        return jsonify(ok=True, side=side, symbol=t["symbol"], tokens=tokens, price=price,
-                       sol=sol_amount, usd=usd, gross_sol=(gross_sol if side == "sell" else None),
-                       pnl_sol=pnl, pnl_pct=pnl_pct, mcap=mcap, balance_sol=bal,
+        return jsonify(ok=True, side=side, symbol=quote["symbol"],
+                       tokens=float(trade_tokens), tokens_exact=format(trade_tokens, "f"),
+                       price=float(price), simulated_fill_price=float(price),
+                       sol=float(sol_amount), usd=float(usd),
+                       gross_sol=float(gross_sol) if gross_sol is not None else None,
+                       pnl_sol=float(pnl) if pnl is not None else None,
+                       pnl_pct=float(pnl_pct) if pnl_pct is not None else None,
+                       mcap=float(mcap) if mcap is not None else None,
+                       balance_sol=updated_user["sol"], balance_sol_exact=updated_user["sol_exact"],
                        holding=left["tokens"] if left else 0,
+                       holding_exact=left["tokens_exact"] if left else "0",
                        cost_sol=left["cost_sol"] if left else 0,
                        cost_usd=left["cost_usd"] if left else 0,
-                       sl_pct=left["sl_pct"] if left else None, tp_pct=left["tp_pct"] if left else None,
-                       liq=t.get("liq"), fdv=t.get("fdv"), pair=t.get("pair"), quote_ts=quote_ts,
-                       price_ts=t.get("price_ts"), provider_price_age_ms=t.get("provider_price_age_ms"),
-                       source_updated_at=t.get("source_updated_at"),
-                       quote_source="DexPaprika", quote_executable=True,
-                       fee_usd=fee_usd, fee_sol=fee_sol, net_sol=net_sol,
-                       entry_mcap=entry_mc, sol_price=sp, trade_ts=trade_ts,
-                       new_achievements=new_achievements)
-    except TradeError as e:
+                       sl_pct=left["sl_pct"] if left else None,
+                       tp_pct=left["tp_pct"] if left else None,
+                       liq=float(quote["liquidity"]) if quote.get("liquidity") is not None else None,
+                       pair=pair, quote_ts=quote["created_at"], price_ts=None,
+                       source_updated_at=None, quote_source="Jupiter Swap API V2",
+                       quote_executable=True, quote_status="indicative", fee_usd=float(fee_usd),
+                       fee_sol=float(fee_sol), net_sol=float(net_sol),
+                       entry_mcap=float(entry_mc) if entry_mc is not None else None,
+                       sol_price=float(sp), trade_ts=trade_ts, new_achievements=new_achievements)
+    except TradeError as exc:
         try: con.execute("ROLLBACK")
         except Exception: pass
-        return jsonify(error=e.msg), e.code
+        return jsonify(error=exc.msg), exc.code
     except Exception:
         try: con.execute("ROLLBACK")
         except Exception: pass
-        app.logger.exception("Trade execution failed")
-        return jsonify(error="Trade could not be completed. Check the server log and try again."), 500
+        app.logger.exception("Demo trade could not be committed")
+        return jsonify(error="The demo trade could not be recorded. Your balance and position were not confirmed."), 500
     finally:
         con.close()
-
 
 # ---------- Leaderboard ----------
 def win_rate(w, l):
@@ -3598,8 +3827,8 @@ def api_tip():
             con.execute("ROLLBACK")
             return jsonify(error="Not enough demo SOL for this tip plus the $0.10 simulated fee", balance_sol=balance), 400
         now = int(time.time())
-        con.execute("UPDATE users SET sol=sol-? WHERE id=?", (total_debit, sender_id))
-        con.execute("UPDATE users SET sol=sol+? WHERE id=?", (amount, recipient["id"]))
+        adjust_user_balance(con, sender_id, -Decimal(str(total_debit)))
+        adjust_user_balance(con, recipient["id"], Decimal(str(amount)))
         con.execute("""INSERT INTO trades(user_id,ca,symbol,image,side,tokens,price_usd,sol,sol_price,
                        pnl_sol,pnl_pct,ts,note,fee_usd,fee_sol) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
                     (sender_id, reference, "@" + receiver["username"], None, "tip_sent",
@@ -3683,10 +3912,12 @@ def api_px(ca):
         return jsonify(error="Price feed unavailable"), 503
     if not t:
         return jsonify(error="Token not found"), 404
-    payload = {"price": t["price"], "mcap": t.get("mcap"), "fdv": t.get("fdv"),
+    payload = {"price": t["price"], "mcap": t.get("mcap"),
+               "mcap_type": t.get("mcap_type", "Unavailable"), "fdv": t.get("fdv"),
                "liq": t["liq"], "pair": t["pair"], "ts": t.get("quote_ts") or _cache["tok:" + ca][0],
                "source": "DexPaprika", "quote_source": "DexPaprika",
-               "market_cap_source": t.get("mcap_source") or "Not provided by DexPaprika",
+               "market_cap_source": t.get("mcap_source") or "Unavailable",
+               "market_source": t.get("market_source"), "market_checked_at": t.get("market_checked_at"),
                "liquidity_source": t.get("liq_source") or "Unavailable"}
     response = jsonify(payload)
     response.headers["Cache-Control"] = "no-store, max-age=0"
@@ -3694,43 +3925,19 @@ def api_px(ca):
 
 
 # ---------- Pro chart data ----------
-GT_TF = {"1": ("minute", 1), "5": ("minute", 5), "15": ("minute", 15),
-         "60": ("hour", 1), "240": ("hour", 4), "D": ("day", 1)}
+GT_TF = {"1": ("minute", 1), "5": ("minute", 5), "15": ("minute", 15), "60": ("hour", 1), "240": ("hour", 4)}
 
 
 def fetch_candles(pair, tf):
-    """Fetch and validate historical candles for one exact pool.
-
-    GeckoTerminal is the currently integrated historical source. Malformed
-    rows, impossible OHLC ranges and duplicate timestamps are rejected rather
-    than passed into Lightweight Charts.
-    """
     unit, agg = GT_TF[tf]
-    response = http_session().get(
+    r = http_session().get(
         f"https://api.geckoterminal.com/api/v2/networks/solana/pools/{pair}/ohlcv/{unit}",
         params={"aggregate": agg, "limit": 300, "currency": "usd"},
-        headers={"Accept": "application/json;version=20230203", "User-Agent": "sol-demo/1.0"}, timeout=(2.5, 7))
-    response.raise_for_status()
-    payload = response.json()
-    rows = (((payload or {}).get("data") or {}).get("attributes") or {}).get("ohlcv_list")
-    if not isinstance(rows, list):
-        raise ValueError("GeckoTerminal returned an invalid OHLCV payload")
-    by_time = {}
-    for row in rows:
-        if not isinstance(row, (list, tuple)) or len(row) < 5:
-            continue
-        try:
-            ts = int(row[0])
-            o, h, low, c = (float(row[i]) for i in range(1, 5))
-        except (TypeError, ValueError, OverflowError):
-            continue
-        values = (o, h, low, c)
-        if ts <= 0 or not all(math.isfinite(v) and v > 0 for v in values):
-            continue
-        if h < max(o, low, c) or low > min(o, h, c):
-            continue
-        by_time[ts] = {"t": ts, "o": o, "h": h, "l": low, "c": c}
-    return [by_time[ts] for ts in sorted(by_time)]
+        headers={"Accept": "application/json", "User-Agent": "sol-demo/1.0"}, timeout=6)
+    r.raise_for_status()
+    rows = r.json()["data"]["attributes"]["ohlcv_list"]
+    return sorted(({"t": int(x[0]), "o": float(x[1]), "h": float(x[2]), "l": float(x[3]), "c": float(x[4])}
+                   for x in rows), key=lambda b: b["t"])
 
 
 @app.get("/api/candles/<ca>")
@@ -3746,14 +3953,9 @@ def api_candles(ca):
         return jsonify(bars=[])
     try:
         bars = cached("ohlc:%s:%s" % (t["pair"], tf), 15, lambda: fetch_candles(t["pair"], tf))
-        source = "GeckoTerminal"
     except Exception:
-        bars = []          # new / unindexed coin: the page builds clearly-labelled estimates instead
-        source = "unavailable"
-    response = jsonify(bars=bars, source=source, pool_address=t["pair"],
-                       candle_type="historical", status="available" if bars else "unavailable")
-    response.headers["Cache-Control"] = "no-store, max-age=0"
-    return response
+        bars = []          # new / unindexed coin: the page builds candles live instead
+    return jsonify(bars=bars)
 
 
 @app.get("/api/mytrades/<ca>")
@@ -4013,8 +4215,8 @@ def api_account_reset():
         con.execute("DELETE FROM trades WHERE user_id=?", (uid,))
         con.execute("DELETE FROM tip_notifications WHERE user_id=?", (uid,))
         con.execute("DELETE FROM rewards WHERE user_id=?", (uid,))
-        con.execute("UPDATE users SET sol=?, start_sol=?, last_reset=? WHERE id=?",
-                    (START_SOL, START_SOL, now, uid))
+        con.execute("UPDATE users SET sol=?, sol_exact=?, start_sol=?, last_reset=? WHERE id=?",
+                    (START_SOL, format(Decimal(str(START_SOL)), "f"), START_SOL, now, uid))
         con.execute("INSERT INTO account_resets(user_id, ts) VALUES(?,?)", (uid, now))
         con.execute("COMMIT")
         invalidate_public_cache()
@@ -4128,6 +4330,288 @@ def api_stats(_refresh=False):
     return response
 
 
+def _tracked_position_pools():
+    """Load distinct open-position pools; resolve pre-migration positions once."""
+    con = db()
+    try:
+        rows = con.execute("SELECT DISTINCT ca,pair_address FROM positions WHERE tokens>0").fetchall()
+    finally:
+        con.close()
+    owners = {}
+    for row in rows:
+        ca, pair = str(row["ca"]), str(row["pair_address"] or "")
+        if not pair:
+            try:
+                token = get_token(ca)
+                pair = str((token or {}).get("pair") or "")
+                if pair and CA_RE.match(pair):
+                    con = db()
+                    try:
+                        con.execute("UPDATE positions SET pair_address=? WHERE ca=? AND pair_address IS NULL", (pair, ca))
+                    finally:
+                        con.close()
+            except Exception:
+                app.logger.info("Could not resolve legacy position pool for %s", ca)
+        if pair and CA_RE.match(pair):
+            owners.setdefault(pair, set()).add(ca)
+    return owners
+
+
+def _persist_position_mark(ca, pair, price, source, status, block=None,
+                           source_updated_at=None, liquidity=None, market=None):
+    """Persist a validated exact-pool mark and fan it out to users holding it."""
+    price = _number(price)
+    if not CA_RE.match(str(ca or "")) or not CA_RE.match(str(pair or "")) or not price or price <= 0:
+        return False
+    now = time.time()
+    liquidity = _number(liquidity)
+    mcap = _number((market or {}).get("marketCap"))
+    fdv = _number((market or {}).get("fdv"))
+    mcap_type = "MC" if mcap and mcap > 0 else ("FDV (est.)" if fdv and fdv > 0 else "Unavailable")
+    shown_cap = mcap if mcap and mcap > 0 else (fdv if fdv and fdv > 0 else None)
+    vol = _number((((market or {}).get("volume") or {}).get("h24")))
+    old = None
+    con = db()
+    try:
+        con.execute("BEGIN IMMEDIATE" if not isinstance(con, PostgresConnection) else "BEGIN")
+        old = con.execute("SELECT block,price_usd FROM market_marks WHERE ca=? AND pair_address=?", (ca, pair)).fetchone()
+        if block is not None and old and old["block"] is not None:
+            try:
+                if int(str(block)) <= int(str(old["block"])):
+                    return False
+            except (TypeError, ValueError, OverflowError):
+                if str(block) == str(old["block"]):
+                    return False
+        con.execute("""INSERT INTO market_marks(ca,pair_address,price_usd,market_cap,market_cap_type,
+                      liquidity_usd,volume_24h,source,market_source,source_updated_at,received_at,block,status)
+                      VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(ca,pair_address) DO UPDATE SET
+                      price_usd=excluded.price_usd,
+                      market_cap=COALESCE(excluded.market_cap,market_marks.market_cap),
+                      market_cap_type=CASE WHEN excluded.market_cap IS NOT NULL THEN 'MC'
+                        WHEN excluded.market_cap_type='FDV (est.)' THEN 'FDV (est.)' ELSE market_marks.market_cap_type END,
+                      liquidity_usd=COALESCE(excluded.liquidity_usd,market_marks.liquidity_usd),
+                      volume_24h=COALESCE(excluded.volume_24h,market_marks.volume_24h),
+                      source=excluded.source,market_source=COALESCE(excluded.market_source,market_marks.market_source),
+                      source_updated_at=excluded.source_updated_at,received_at=excluded.received_at,
+                      block=COALESCE(excluded.block,market_marks.block),status=excluded.status""",
+                    (ca, pair, price, shown_cap, mcap_type, liquidity, vol, source,
+                     "DexScreener" if market else None, source_updated_at, now,
+                     str(block) if block is not None else None, status))
+        con.execute("COMMIT")
+    except Exception:
+        try: con.execute("ROLLBACK")
+        except Exception: pass
+        app.logger.debug("Position market mark persistence failed for %s", ca, exc_info=True)
+        return False
+    finally:
+        con.close()
+    try:
+        _ath_save(ca, price, pair)
+    except Exception:
+        app.logger.debug("Position ATH update failed for %s", ca, exc_info=True)
+    mark = {"ca": ca, "pair": pair, "price": price, "mcap": mcap,
+            "mcap_type": mcap_type, "liq": liquidity, "vol": {"h24": vol},
+            "source": source, "market_source": "DexScreener" if market else None,
+            "source_updated_at": source_updated_at, "received_at": now,
+            "status": status, "block": str(block) if block is not None else None}
+    if socketio:
+        con = db()
+        try:
+            users = con.execute("SELECT DISTINCT user_id FROM positions WHERE ca=? AND pair_address=? AND tokens>0",
+                                (ca, pair)).fetchall()
+        finally:
+            con.close()
+        for owner in users:
+            socketio.emit("position_tick", mark, to="user:%s" % owner["user_id"])
+    return True
+
+
+def _handle_reserve_event(event, owners):
+    """Accept only the selected pool and mint in a DexPaprika reserve frame."""
+    if not isinstance(event, dict) or str(event.get("chain") or "").lower() != "solana":
+        return
+    pair = str(event.get("pool_id") or "")
+    cas = owners.get(pair, ())
+    if not cas:
+        return
+    block = event.get("block")
+    for ca in cas:
+        item = next((row for row in event.get("tokens", [])
+                     if isinstance(row, dict) and str(row.get("token_id") or "") == ca), None)
+        if not item:
+            continue
+        price = _number(item.get("price_usd"))
+        if not price or price <= 0:
+            continue
+        market = None
+        try:
+            market = exact_dexscreener_pool(ca, pair)
+        except Exception:
+            app.logger.debug("Exact-pool DEX Screener metrics unavailable for %s", ca)
+        total_liquidity = _number(event.get("total_reserve_usd"))
+        _persist_position_mark(ca, pair, price, "dexpaprika", "live", block=block,
+                               liquidity=liq(market) if market else total_liquidity,
+                               market=market)
+
+
+def _position_stream_worker(generation, subscriptions, owners):
+    headers = {"Accept": "text/event-stream", "Content-Type": "application/json",
+               "User-Agent": "sol-demo-terminal/2.0"}
+    api_key = os.environ.get("DEXPAPRIKA_API_KEY", "").strip()
+    if api_key:
+        headers["Authorization"] = api_key
+    delay = 1
+    while generation == _position_stream_generation:
+        response = None
+        try:
+            response = http_session().post(DEXPAPRIKA_STREAM, json=subscriptions,
+                                           headers=headers, stream=True, timeout=(8, 40))
+            response.raise_for_status()
+            with _position_stream_responses_lock:
+                _position_stream_responses[id(threading.current_thread())] = response
+            delay = 1
+            lines = []
+            for raw in response.iter_lines(decode_unicode=True):
+                if generation != _position_stream_generation:
+                    break
+                if raw:
+                    lines.append(raw)
+                    continue
+                event_type, payload = parse_sse_block("\n".join(lines))
+                lines = []
+                if event_type == "pool_reserves" and payload:
+                    try:
+                        _handle_reserve_event(payload, owners)
+                    except Exception:
+                        app.logger.debug("Ignoring malformed reserve event", exc_info=True)
+        except Exception as exc:
+            if generation == _position_stream_generation:
+                app.logger.info("DexPaprika position stream disconnected; retrying: %s", exc)
+        finally:
+            if response is not None:
+                try: response.close()
+                except Exception: pass
+            with _position_stream_responses_lock:
+                _position_stream_responses.pop(id(threading.current_thread()), None)
+        if generation == _position_stream_generation:
+            time.sleep(delay)
+            delay = min(delay * 2, 30)
+
+
+def _refresh_position_fallback(ca, pair):
+    """Seed/refresh a selected-pool fallback mark without calling it live."""
+    key = ca + ":" + pair
+    if time.time() - _position_metrics_last.get(key, 0) < 12:
+        return
+    _position_metrics_last[key] = time.time()
+    try:
+        market = exact_dexscreener_pool(ca, pair)
+        if market:
+            price = _number(market.get("priceUsd"))
+            if price and price > 0:
+                _persist_position_mark(ca, pair, price, "dexscreener", "fallback",
+                                       liquidity=liq(market), market=market)
+                return
+        quote = fresh_dexpaprika_quote(ca, pair, require_fresh=False)
+        market = exact_dexscreener_pool(ca, pair)
+        _persist_position_mark(ca, pair, quote.get("price"), "dexpaprika", "delayed",
+                               source_updated_at=quote.get("price_ts"),
+                               liquidity=quote.get("liq"), market=market)
+    except Exception as exc:
+        app.logger.debug("Fallback position mark unavailable for %s: %s", ca, exc)
+
+
+def start_position_tracker():
+    """Track open positions in the backend, regardless of the user's page state."""
+    global _position_tracker_started, _position_stream_generation, _position_stream_signature
+    with _position_tracker_start_lock:
+        if _position_tracker_started:
+            return
+        _position_tracker_started = True
+
+    def loop():
+        global _position_stream_generation, _position_stream_signature
+        while True:
+            try:
+                owners = _tracked_position_pools()
+                keys = sorted(owners)
+                signature = tuple((pair, tuple(sorted(owners[pair]))) for pair in keys)
+                if signature != _position_stream_signature:
+                    _position_stream_generation += 1
+                    _position_stream_signature = signature
+                    with _position_stream_responses_lock:
+                        responses = list(_position_stream_responses.values())
+                        _position_stream_responses.clear()
+                    for response in responses:
+                        try: response.close()
+                        except Exception: pass
+                    api_key = os.environ.get("DEXPAPRIKA_API_KEY", "").strip()
+                    if api_key:
+                        # Free keys support at most ten concurrent streams and 25
+                        # subscriptions per stream. Unsubscribed pools still get fallback marks.
+                        chunks = [keys[i:i + 25] for i in range(0, min(len(keys), 250), 25)]
+                        for index, chunk in enumerate(chunks):
+                            sub = [{"chain": "solana", "address": pair, "method": "pool_reserves"}
+                                   for pair in chunk]
+                            thread = threading.Thread(target=_position_stream_worker,
+                                args=(_position_stream_generation, sub,
+                                      {pair: owners[pair] for pair in chunk}),
+                                name="position-sse-%d" % index, daemon=True)
+                            thread.start()
+                # Seed positions after restarts, refresh fallback metrics and
+                # cover pools above the free stream cap.
+                subscribed = set(keys[:250]) if os.environ.get("DEXPAPRIKA_API_KEY", "").strip() else set()
+                for pair, cas in owners.items():
+                    for ca in cas:
+                        mark = stored_market_mark(ca, pair)
+                        if pair not in subscribed or not mark or mark.get("quote_age_ms", 0) > 12000:
+                            _refresh_position_fallback(ca, pair)
+                # Background risk thresholds are evaluated from accepted marks.
+                _background_position_risk_check(owners)
+            except Exception:
+                app.logger.exception("Position tracker cycle failed; it will retry")
+            time.sleep(8)
+
+    threading.Thread(target=loop, name="position-tracker", daemon=True).start()
+
+
+def _background_position_risk_check(owners):
+    if not owners:
+        return
+    con = db()
+    try:
+        positions = con.execute("SELECT user_id,ca,pair_address,tokens,tokens_exact,cost_usd,cost_usd_exact,sl_pct,tp_pct FROM positions WHERE tokens>0 AND (sl_pct IS NOT NULL OR tp_pct IS NOT NULL)").fetchall()
+    finally:
+        con.close()
+    for row in positions:
+        pair = str(row["pair_address"] or "")
+        ca = str(row["ca"])
+        if pair not in owners or ca not in owners[pair]:
+            continue
+        mark = stored_market_mark(ca, pair)
+        price = _number(mark.get("price")) if mark else None
+        if not price:
+            continue
+        tokens = decimal_from_row(row, "tokens_exact", "tokens")
+        cost = decimal_from_row(row, "cost_usd_exact", "cost_usd")
+        if tokens <= 0 or cost <= 0:
+            continue
+        entry = cost / tokens
+        sl = float(entry) * (1 - row["sl_pct"] / 100) if row["sl_pct"] is not None else None
+        tp = float(entry) * (1 + row["tp_pct"] / 100) if row["tp_pct"] is not None else None
+        candidate = (sl is not None and price <= sl) or (tp is not None and price >= tp)
+        key = "%s:%s" % (row["user_id"], ca)
+        if not candidate or time.time() - _position_risk_last.get(key, 0) < 20:
+            continue
+        _position_risk_last[key] = time.time()
+        try:
+            token = fresh_dexpaprika_quote(ca, pair, require_fresh=True)
+            sol = fresh_sol_usd_price()
+            _auto_close_position(row["user_id"], ca, token, sol)
+        except Exception as exc:
+            app.logger.info("Automatic demo risk exit paused for %s: %s", ca, exc)
+
+
 def start_render_cache_warmer():
     """Warm public caches and settle daily rewards outside the request path."""
     def warm_loop():
@@ -4152,12 +4636,14 @@ def start_render_cache_warmer():
     threading.Thread(target=warm_loop, name="render-cache-warmer", daemon=True).start()
 
 
-# Allow deterministic test/import workflows to disable daemon workers. Production
-# keeps the existing cache warmer and the shared open-position tracker enabled.
-if os.environ.get("SOL_DEMO_DISABLE_BACKGROUND", "").strip().lower() not in ("1", "true", "yes"):
-    start_render_cache_warmer()
-    start_market_position_tracker()
+start_position_tracker()
+start_render_cache_warmer()
 
 
 if __name__ == "__main__":
-    app.run(host="0.0.0.0", port=5000, debug=False, use_reloader=False)
+    port = int(os.environ.get("PORT", "5000"))
+    if socketio:
+        socketio.run(app, host="0.0.0.0", port=port, debug=False,
+                     use_reloader=False, allow_unsafe_werkzeug=True)
+    else:
+        app.run(host="0.0.0.0", port=port, debug=False, use_reloader=False)

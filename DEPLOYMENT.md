@@ -1,0 +1,130 @@
+# GitHub and Render deployment
+
+This repository remains the existing Flask/Jinja/vanilla JavaScript application. Render serves the frontend and API from the same origin. PostgreSQL stores account and demo-trading records; the local SQLite file is for development only.
+
+## 1. Upload to a new GitHub repository
+
+1. Extract the delivered project ZIP into a new folder and review the files.
+2. Create an empty GitHub repository. Do not add a generated README if you want to push this project's files as-is.
+3. In a terminal at the project root, run:
+
+   ```sh
+   git init
+   git add .
+   git status --short
+   git commit -m "Prepare SOL demo terminal for Render"
+   git branch -M main
+   git remote add origin https://github.com/YOUR_ACCOUNT/YOUR_REPOSITORY.git
+   git push -u origin main
+   ```
+
+Before `git add`, confirm `.env`, `secret.key`, database files, backups, and local build output are ignored. `.gitignore` excludes them, but check `git status` before committing. If a secret was ever committed, remove it from the repository history and rotate it; deleting the file in a later commit does not revoke it.
+
+## 2. Files that must never be uploaded
+
+Never commit `.env`, `.env.*` except `.env.example`, `secret.key`, API keys, passwords, provider tokens, database URLs, local `*.db`/`*.sqlite*` files, database backups, logs, `.venv`, `venv`, `node_modules`, `dist`, `build`, `work`, or generated `outputs`. Do not put production credentials in JavaScript, HTML, `render.yaml`, or this documentation. Keep only placeholder values in `.env.example`.
+
+## 3. Create the Render Web Service
+
+The repository root is the service root; leave **Root Directory** blank (or use `.`). The included `render.yaml` can be used as a Blueprint, or enter the same values manually:
+
+| Render setting | Value |
+|---|---|
+| Runtime | Python 3 (`.python-version` pins `3.13.18`) |
+| Build command | `pip install -r requirements.txt` |
+| Start command | `gunicorn --worker-class gthread --workers 1 --threads 100 --timeout 120 --graceful-timeout 30 --bind 0.0.0.0:$PORT app:app` |
+| Health check path | `/health` |
+| Instance | Starter or higher for an always-on production service |
+| Auto deploy | On, for the selected GitHub branch |
+
+Render supplies `PORT`; do not hardcode it in the dashboard. The app binds to `0.0.0.0`. Flask-SocketIO is configured for its threaded mode and the Gunicorn command uses one worker plus `simple-websocket` support. Keep one worker: in-process tracker subscriptions and Socket.IO rooms are shared within that process. Multi-worker/multi-instance deployment needs sticky sessions and a shared message queue, which this single-instance version intentionally does not add.
+
+## 4. Create and connect PostgreSQL
+
+1. In Render, select **New → PostgreSQL** and create a database in the same region as the web service.
+2. Choose a production-capable plan with backups appropriate for your use. Do not rely on a free database tier's expiry or backup policy for user records.
+3. Copy the database's **Internal Database URL** into the web service's `DATABASE_URL` secret. Use the internal URL when service and database share a Render region.
+4. The app checks the database during `/health`. If `APP_ENV=production` or Render's `RENDER` environment flag is present and `DATABASE_URL` is missing, startup fails instead of silently using ephemeral SQLite.
+5. `init_db()` runs additive, idempotent schema creation/migrations as the process imports, before Gunicorn accepts requests. Existing rows are not dropped. Review [migrations/README.md](migrations/README.md) and take a database snapshot before deploying schema changes. The corresponding PostgreSQL SQL is in [migrations/0001_position_market_tracking.sql](migrations/0001_position_market_tracking.sql).
+
+## 5. Environment variables
+
+Set these in **Render → Web Service → Environment**. Render's `DATABASE_URL` and `SECRET_KEY` entries should be private secrets.
+
+| Variable | Required? | Purpose / value |
+|---|---|---|
+| `APP_ENV` | Yes on Render | Set to `production`; requires PostgreSQL and `SECRET_KEY`. |
+| `SECRET_KEY` | Yes | Long random cookie-signing secret. Generate with `openssl rand -hex 32` or a password manager. Never reuse a source-control value. |
+| `DATABASE_URL` | Yes | Internal PostgreSQL connection URL from Render's database dashboard. |
+| `SESSION_COOKIE_SECURE` | Yes on HTTPS | Set to `1` for Render HTTPS. |
+| `SOCKETIO_ALLOWED_ORIGINS` | Recommended | Comma-separated exact origins, such as `https://your-service.onrender.com,https://your-domain.example`; no trailing paths. Same-origin is enforced when blank. |
+| `DEXPAPRIKA_API_KEY` | Recommended for live position tracking | Free developer key from the [DexPaprika console](https://console.dexpaprika.com/). Backend uses the key for shared reserve SSE. Without it, the tracker uses exact-pool snapshot fallback and marks it as fallback/delayed. |
+| `JUPITER_API_KEY` | Optional, recommended | Free developer key from [Jupiter Developers](https://developers.jup.ag/). Used only for Swap API V2 indicative quote requests. A missing/invalid quote prevents confirmation; no transaction is signed or sent. |
+| `PORT` | Render supplies it | Local fallback is `5000`; do not set a fixed production port. |
+| `LOG_LEVEL` | Optional | Defaults to `INFO`; application logs are emitted as JSON to standard output. |
+| `FLASK_DEBUG` | Optional | Leave unset/false in production. |
+
+DEX Screener is used without a key. This version does not require a RugCheck account. PumpPortal discovery and Jupiter Price V3 fallback are not currently implemented. No provider key belongs in the browser bundle.
+
+For local development, copy `.env.example` to `.env`, replace the placeholder `SECRET_KEY`, leave `DATABASE_URL` empty to use the ignored local SQLite file, and use `SESSION_COOKIE_SECURE=0`. `python-dotenv` loads `.env`; never copy production credentials into the local example file.
+
+## 6. Exact commands
+
+At the repository root:
+
+```sh
+# Render build command
+pip install -r requirements.txt
+
+# Render start command
+gunicorn --worker-class gthread --workers 1 --threads 100 --timeout 120 --graceful-timeout 30 --bind 0.0.0.0:$PORT app:app
+```
+
+Local Windows development:
+
+```powershell
+py -3.13 -m venv .venv
+.venv\Scripts\Activate.ps1
+pip install -r requirements.txt
+Copy-Item .env.example .env
+python app.py
+```
+
+Then open `http://127.0.0.1:5000`. The local development runner reads `PORT` too. Render production uses Gunicorn and its injected port.
+
+## 7. Deploy and inspect logs
+
+Push the selected branch to GitHub. Render automatically builds and deploys it when auto deploy is enabled. Open the service's **Events** page to follow build/deploy progress and **Logs** to inspect startup, database migrations, Socket.IO, and provider errors. `/health` returns `200` only when the configured database can answer `SELECT 1`.
+
+## 8. Test the live application
+
+After deploy:
+
+1. Open `https://YOUR_SERVICE.onrender.com/health`; expect `{"status":"ok","database":"ok"}`.
+2. Create a demo account, note its starting demo SOL, and confirm that a token page loads or gracefully shows unavailable market data.
+3. Request an indicative demo quote. Check that the UI says **Simulated Fill Price**, displays quote source/impact/expiry, and requires a second confirmation. No wallet prompt or chain transaction should appear.
+4. Confirm a demo buy, then check demo balance, position, and trade history. Sell a portion and confirm only demo records/balance change.
+5. Open browser developer tools → Network. Confirm a same-origin `/socket.io/` connection reaches `connected`, upgrades to WebSocket when available, and reconnects after a brief network interruption. Check that a position tick causes a portfolio refresh.
+6. While holding a position, leave the site open in another tab or close it for several minutes, then return. Check the latest stored price, market cap, simulated position value and P&L alongside the actual source/status/age. This verifies the available provider feed for that token; it is not a guarantee that an upstream provider emitted a new tick during the interval.
+7. Restart the Render service or deploy a no-op change; log back in and confirm the balance, positions and trade history remain. Render PostgreSQL stores this data; local SQLite is not used in production.
+
+## 9. Updating the live service
+
+Commit and push changes to the connected branch. Render builds the new commit and swaps it in only after a successful build/deploy. Review **Events** and **Logs** after each deploy; if a database migration or health check fails, fix the cause and push a new commit. Take a PostgreSQL backup before a release that changes schema or trade accounting.
+
+## 10. Common errors
+
+| Symptom | Fix |
+|---|---|
+| Startup says `DATABASE_URL must point to persistent PostgreSQL` | Set the web service's `DATABASE_URL` to the Render PostgreSQL Internal Database URL; confirm service and database use the same region. |
+| Startup says `SECRET_KEY must be configured` | Set a long random `SECRET_KEY` in Render's private environment settings, then redeploy. |
+| `/health` returns `503` | Check DB status, URL/credentials, network region and logs. A bad DB is a failed readiness check, not a reason to switch to local SQLite. |
+| `ModuleNotFoundError` during build/start | Check that `requirements.txt` is at the repository root and the build command completed successfully. |
+| Render reports port/bind failure | Keep the supplied start command; it binds `0.0.0.0:$PORT`. Do not set a constant port in production. |
+| Socket.IO returns a CORS/400 error | Set `SOCKETIO_ALLOWED_ORIGINS` to the exact HTTPS origin(s), with comma separators and no paths, then redeploy. Do not use `*` for authenticated sessions. |
+| Socket connects but no live position ticks arrive | Confirm `DEXPAPRIKA_API_KEY` is set, the token's selected pool is indexed, and the browser and service are connected. Provider reserve events arrive only when that pool has activity; fallback snapshots are labeled separately. |
+| A demo quote is unavailable or rate-limited | Wait and retry, check Jupiter status/key, and confirm the token has decimals and an available route. Confirmation stays disabled when there is no valid quote. |
+| New deploy signs users out | Confirm `SECRET_KEY` is persistent and unchanged between deploys. |
+| Old local user data is missing in Render | Local SQLite is ignored and never uploaded. Render uses a separate PostgreSQL database; import data only through a deliberately reviewed migration. |
+
+This project remains a real-token market-data simulator. Demo trades update simulated records only; it does not sign, submit, or execute Solana transactions.

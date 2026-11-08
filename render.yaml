@@ -1,0 +1,24 @@
+services:
+  - type: web
+    name: sol-demo-terminal
+    runtime: python
+    plan: starter
+    buildCommand: pip install -r requirements.txt
+    startCommand: gunicorn --worker-class gthread --workers 1 --threads 100 --timeout 120 --graceful-timeout 30 --bind 0.0.0.0:$PORT app:app
+    healthCheckPath: /health
+    autoDeploy: true
+    envVars:
+      - key: APP_ENV
+        value: production
+      - key: SESSION_COOKIE_SECURE
+        value: "1"
+      - key: SECRET_KEY
+        sync: false
+      - key: DATABASE_URL
+        sync: false
+      - key: SOCKETIO_ALLOWED_ORIGINS
+        sync: false
+      - key: DEXPAPRIKA_API_KEY
+        sync: false
+      - key: JUPITER_API_KEY
+        sync: false

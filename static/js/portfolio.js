@@ -1,10 +1,9 @@
 const $ = id => document.getElementById(id);
+let socketReloadTimer = 0;
 let last = null, timer = null, tradeOffset = 30, loadingOlder = false, historyRows = [], historyInitialized = false;
 
-const s2 = sol => window.SOL_PRICE ? money(sol * window.SOL_PRICE)
-  : (Number.isFinite(Number(sol)) ? `${Number(sol).toFixed(4)} SOL` : "–");
-const s2p = sol => window.SOL_PRICE ? money(sol * window.SOL_PRICE, true)
-  : (Number.isFinite(Number(sol)) ? `${Number(sol) >= 0 ? "+" : ""}${Number(sol).toFixed(4)} SOL` : "–");
+const s2 = sol => window.SOL_PRICE ? money(sol * window.SOL_PRICE) : "–";
+const s2p = sol => window.SOL_PRICE ? money(sol * window.SOL_PRICE, true) : "–";
 
 function ago(ts) {
   const s = Math.max(0, Math.floor(Date.now() / 1000 - ts));
@@ -25,7 +24,7 @@ function render() {
   $("pfUser").textContent = window.ME.username;
   $("pfTotal").textContent = s2(last.total_sol) + (last.valuation_complete === false ? " · partial" : "");
   const valuationNote=$("pfValuationNote");
-  if(valuationNote){valuationNote.hidden=last.valuation_complete!==false;valuationNote.textContent=`${Number(last.unpriced_positions||0)} position${Number(last.unpriced_positions||0)===1?' is':'s are'} not included because the token quote is delayed, stale or unavailable, or the SOL/USD conversion reference is not current.`;}
+  if(valuationNote){valuationNote.hidden=last.valuation_complete!==false;valuationNote.textContent=`${Number(last.unpriced_positions||0)} position${Number(last.unpriced_positions||0)===1?' is':'s are'} not included in this total because a current quote is unavailable.`;}
   $("pfCash").textContent = s2(last.sol);
   const pnl = last.total_sol - last.start_sol;
   $("pfPnl").textContent = s2p(pnl);
@@ -33,39 +32,21 @@ function render() {
 
   $("pfGrid").innerHTML = last.positions.length ? last.positions.map(p => {
     const priced = p.value_usd != null && p.pnl_usd != null;
-    const pnlUsd = Number(p.pnl_usd);
-    const cls = !priced ? "mut" : (pnlUsd >= 0 ? "up" : "dn");
+    const cls = !priced ? "mut" : (p.pnl_usd >= 0 ? "up" : "dn");
     const pct = priced && p.pnl_pct != null ? ` (${p.pnl_pct >= 0 ? "+" : ""}${Number(p.pnl_pct).toFixed(1)}%)` : "";
-    const positionValue = priced ? money(p.value_usd) : (p.value_sol != null ? s2(p.value_sol) : "Value unavailable");
-    const positionPnl = priced ? money(p.pnl_usd, true) : "Current mark unavailable";
-    const state = String(p.valuation_status || "unavailable").toUpperCase();
-    const source = [String(p.source || "unknown").toUpperCase(),
-      p.sol_reference_status === "stale" ? "SOL/USD STALE" : ""].filter(Boolean).join(" · ");
-    const tokenAge = p.source_age_seconds != null && Number.isFinite(Number(p.source_age_seconds))
-      ? `${Math.floor(Number(p.source_age_seconds))}s token-source age` : "token age unknown";
-    const solAge = p.sol_source_age_seconds != null && Number.isFinite(Number(p.sol_source_age_seconds))
-      ? `${Math.floor(Number(p.sol_source_age_seconds))}s SOL-source age` : "SOL age unknown";
-    const age = tokenAge + " · " + solAge;
-    const price = Number(p.price_usd) > 0 ? `$${Number(p.price_usd).toPrecision(5)}` : "N/A";
-    const entryPrice = Number(p.tokens) > 0 && Number(p.cost_usd) > 0
-      ? `$${(Number(p.cost_usd) / Number(p.tokens)).toPrecision(5)}` : "N/A";
-    const mcProvider = p.market_cap_source || "DexScreener";
-    const currentMcValue = Number(p.market_cap) > 0 ? `$${compact(p.market_cap)} · ${mcProvider}`
-      : (Number(p.fdv) > 0 ? `FDV (est.) $${compact(p.fdv)}` : "MC unavailable");
-    const marketAge = p.data_age_seconds != null && Number.isFinite(Number(p.data_age_seconds))
-      ? ` · observed ${Math.floor(Number(p.data_age_seconds))}s ago` : "";
-    const currentMc = currentMcValue + marketAge;
-    const sourceTime = Number(p.source_updated_at) > 0
-      ? new Date(Number(p.source_updated_at) * 1000).toLocaleTimeString() : "time unavailable";
+    const capLabel = p.market_cap_type === "MC" ? "Market cap" : p.market_cap_type === "FDV (est.)" ? "FDV (est.)" : "Market cap unavailable";
+    const age = p.data_age_seconds == null ? "age unavailable" : `${Math.max(0, Math.floor(p.data_age_seconds))}s since received`;
+    const updated = p.source_updated_at ? `${ago(p.source_updated_at)} · ${age}` : `${age} · provider time unavailable`;
     return `<div class="card portfolio-position-card" data-ca="${esc(p.ca)}">
       <div class="top">${imgHTML(p)}
-        <div><div class="sym">${esc(p.symbol)}</div><div class="nm">${esc(p.name || "")}</div><div class="nm">${esc(compact(p.tokens))} tokens</div></div></div>
-      <div class="mc">${positionValue}</div>
-      <div class="row"><span>Entry price</span><b>${entryPrice}</b></div>
-      <div class="row"><span>Token price</span><b>${price}</b></div>
-      <div class="row"><span>Market cap / FDV</span><b class="card-live-mcap">${currentMc}</b></div>
-      <div class="row"><span>P&amp;L · ${state}</span><span class="${cls}">${positionPnl}${priced ? pct : ""}</span></div>
-      <div class="row"><span>Data source</span><b title="${esc(source)} · ${esc(age)} · ${esc(sourceTime)}">${esc(source)} · ${esc(age)} · ${esc(sourceTime)}</b></div>
+        <div><div class="sym">${esc(p.symbol)}</div><div class="nm">${esc(compact(p.tokens))} tokens</div></div></div>
+      <div class="mc">${p.value_usd != null ? money(p.value_usd) : "Value unavailable"}</div>
+      <div class="row"><span>Current price</span><b>${p.price != null ? money(p.price) : "Unavailable"}</b></div>
+      <div class="row"><span>Entry price</span><b>${p.entry_price_usd != null ? money(p.entry_price_usd) : "Unavailable"}</b></div>
+      <div class="row"><span>${capLabel}</span><b>${p.market_cap != null ? "$" + compact(p.market_cap) : "Unavailable"}</b></div>
+      <div class="row"><span>Entry market cap</span><b>${p.entry_market_cap != null ? "$" + compact(p.entry_market_cap) : "Unavailable"}</b></div>
+      <div class="row"><span>Unrealized P&amp;L</span><span class="${cls}">${priced ? money(p.pnl_usd, true)+pct : "Unavailable"}</span></div>
+      <small class="position-freshness">${esc(String(p.status || "unavailable").toUpperCase())} · ${esc(p.source || "source unavailable")} · ${esc(updated)}</small>
     </div>`;
   }).join("") : '<div class="empty">No open positions yet. Find a coin on Discover and buy it!</div>';
   $("pfGrid").querySelectorAll("img").forEach(im => im.addEventListener("error", () => im.remove()));
@@ -147,6 +128,15 @@ function start() {
   $("pfLogin").hidden = true; $("pfMain").hidden = false;
   load();
   if (!timer) timer = setInterval(load, 8000);
+  if (window.io && !window.__portfolioSocket) {
+    const socket = window.io({ transports: ["websocket", "polling"], reconnection: true, reconnectionDelayMax: 5000 });
+    window.__portfolioSocket = socket;
+    socket.on("connect", load);
+    socket.on("position_tick", () => {
+      clearTimeout(socketReloadTimer);
+      socketReloadTimer = setTimeout(load, 350);
+    });
+  }
 }
 
 $("pfTrades").addEventListener("click", e => {

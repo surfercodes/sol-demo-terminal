@@ -58,7 +58,7 @@
       <div class="ctf" id="ctf">
         <span class="cmode" id="cmode"><button data-m="live" class="on">Live MC</button><button data-m="pro">Pro price candles</button></span>
         <button data-i="1" class="on">1m</button><button data-i="5">5m</button>
-        <button data-i="15">15m</button><button data-i="60">1h</button><button data-i="240">4h</button><button data-i="D">1d</button>
+        <button data-i="15">15m</button><button data-i="60">1h</button><button data-i="240">4h</button>
       </div>
 
       <!-- Position insight lives under the chart, away from the BUY/SELL controls. -->
@@ -69,13 +69,10 @@
           <div class="pos-r"><div id="posPnl">–</div><b class="pct" id="posPct">–</b></div>
         </div>
         <div class="pos-hold"><span id="posTok">–</span><span class="mult" id="posMult">–</span></div>
-        <div class="pos-freshness" id="posFreshness">Waiting for a persisted market snapshot</div>
         <div class="pos-track"><div id="posTrack"></div><i></i></div>
         <div class="pos-grid">
-          <div><span>Avg. entry price</span><b id="posEntryPrice">–</b></div>
           <div><span>Entry MC</span><b id="posEntry">–</b></div>
           <div><span>Current MC</span><b id="posNow">–</b></div>
-          <div><span>Current price</span><b id="posPrice">–</b></div>
           <div><span>Invested</span><b id="posInv">–</b></div>
         </div>
         <div class="risk-panel" id="riskPanel">
@@ -152,15 +149,16 @@
         </div>
         <div class="quick" id="quick"></div>
         <div class="maxhint" id="maxHint"></div>
-        <div class="tk-quote-note" id="tkQuoteDisclosure" role="note">Price and liquidity come from DexPaprika's selected-pool snapshot; the embedded chart is supplied by DexScreener. Free data can lag on-chain swaps, so simulated orders pause when the pool observation is missing or too old. Market cap is shown as unavailable when the provider does not report circulating supply.</div>
+        <div class="tk-quote-note" id="tkQuoteDisclosure" role="note">Market information is matched to the selected pool using DexPaprika and DEX Screener. The indicative Jupiter quote expires after 15 seconds and is not a transaction. Data can be delayed; market cap remains unavailable unless a provider reports it.</div>
 
         <div class="recv"><span id="recvLbl">You receive ≈</span><b id="recvTxt">–</b></div>
+        <div class="demo-quote-review" id="demoQuoteReview" hidden role="status" aria-live="polite"></div>
         <button class="act buy" id="act">
           <span class="lbl" id="actTxt">Buy</span>
           <span class="fx l"><span class="spin"></span></span>
           <span class="fx t"><svg class="tick" viewBox="0 0 24 24"><path d="M5 13l4 4L19 7"/></svg></span>
         </button>
-        <div class="hint">Paper fills use a fresh DexPaprika exact-pool snapshot, not the chart feed. Provider indexing can lag on-chain activity; this is not an instantaneous execution price. $0.10 demo fee per order.</div>
+        <div class="hint">Orders use a fresh Jupiter Swap API V2 indicative quote for display, then update demo balances only. No wallet, signing, or real transaction is involved. $0.10 demo fee per order.</div>
         <div class="tbond"><div class="press-top"><span>Bonding curve</span><b id="tgPct">–</b></div>
           <div class="grad"><div id="tgBar" style="width:0"></div></div></div>
       </div>
@@ -188,4 +186,4 @@
 </div>
 <div class="sheet-bg" id="sheetBg"></div>
 {% endblock %}
-{% block scripts %}<script src="{{ url_for('static', filename='js/token.js', v=41) }}"></script>{% endblock %}
+{% block scripts %}<script src="{{ url_for('static', filename='js/token.js', v=40) }}"></script>{% endblock %}

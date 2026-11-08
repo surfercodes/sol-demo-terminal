@@ -91,6 +91,11 @@
 .card-live-mcap{color:#b6d8c5;font-size:12px;font-variant-numeric:tabular-nums}
 .portfolio-position-card .row{display:flex;justify-content:space-between;align-items:center;gap:12px}
 .portfolio-position-card .row b{font-weight:750}
+.position-freshness{display:block;margin-top:10px;color:#90a1ac;font-size:10px;line-height:1.45;font-variant-numeric:tabular-nums}
+.demo-quote-review{display:grid;gap:5px;margin:10px 0;padding:12px;border:1px solid #3a6653;border-radius:10px;background:#0d1b16;color:#cde8d8;font-size:12px;line-height:1.45}
+.demo-quote-review[hidden]{display:none}
+.demo-quote-review b{color:#e7fff0;font-size:13px}
+.demo-quote-review small{color:#9db5a8}
 
 .tk-mc-refresh-row{display:flex;align-items:center;justify-content:flex-end;gap:10px;margin-top:7px}
 .tk-mc-refresh{display:inline-flex;align-items:center;gap:5px;min-height:36px;padding:4px 9px;border:1px solid rgba(120,220,165,.22);border-radius:999px;background:rgba(100,205,145,.075);color:#a8edc4;font:inherit;cursor:pointer}
@@ -461,6 +466,3 @@
 
 /* Keep paper-order controls visibly unavailable until a verified quote is ready. */
 #act:disabled, #bolt:disabled { opacity: .48; cursor: not-allowed; filter: saturate(.55); transform: none !important; box-shadow: none !important; }
-
-/* Persistent market mark provenance on token position cards. */
-.tokpage .pos-freshness{margin:7px 0 2px;color:var(--mute);font-size:10px;line-height:1.4;letter-spacing:.04em;text-transform:uppercase}
