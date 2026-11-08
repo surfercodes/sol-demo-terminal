@@ -1,0 +1,33 @@
+SOL DEMO TERMINAL - TOKEN LOOKUP FIX
+
+SYMPTOM
+Token page never loads ("no pools found" / endless loading). Render log shows
+/api/token returning 202 forever and /community crashing with
+AttributeError: 'NoneType' object has no attribute 'get'.
+
+CAUSES
+1. Too many DexPaprika calls. The Discover page calls /api/market-caps with up to
+   20 tokens; each token = 2 DexPaprika calls (pool search + pool detail), so one
+   poll = ~40 calls. The keyless limit is ~30/min, so token lookups got rate-limited.
+2. The real error was hidden. Failed background refreshes were swallowed, so the
+   page just kept getting 202 and nothing reached the log.
+3. /api/token/<ca>/community crashed when no price was available.
+
+CHANGES (app.py only)
+- Real DexPaprika errors (429 / 402 / 403 / 410 / network) are now logged and shown on
+  the token page instead of looping on "loading".
+- After a 429 or 402 the server pauses DexPaprika calls (honours Retry-After) instead
+  of hammering it.
+- Discover/portfolio marks: max 3 new lookups per request, and they stop when the
+  server has used half its per-minute budget, keeping room for the token page + trades.
+- Longer caches: pool list 20s->45s, SOL reference 4s->15s, token quote 2.2s->6s.
+- If DexPaprika pool search returns nothing, pool addresses are looked up on
+  DexScreener and DexPaprika is still used for the exact-pool price.
+- Community endpoint no longer crashes when there is no price.
+
+RECOMMENDED
+Register a free key at https://console.dexpaprika.com and add it in Render ->
+Environment as DEXPAPRIKA_API_KEY (leave DEXPAPRIKA_API_BASE_URL unset).
+Optional: DEXPAPRIKA_RPM (default 30) sets the per-minute budget the app respects.
+
+NOT LIVE-TESTED against DexPaprika/Render (tested with a simulated provider only).

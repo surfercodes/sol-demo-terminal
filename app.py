@@ -8,6 +8,7 @@ import secrets
 import sqlite3
 import threading
 import time
+from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 
@@ -40,6 +41,7 @@ _cache = {}  # key -> (timestamp, data)
 
 
 _backoff = {}
+_refresh_errors = {}  # cache key -> (timestamp, message) for the last failed background refresh
 _background_refreshes = set()
 _background_refresh_lock = threading.Lock()
 _leaderboard_refresh_lock = threading.Lock()
@@ -97,11 +99,15 @@ def cached_background(key, ttl, fn, default=None, empty_ttl=None):
                 def refresh():
                     try:
                         value = fn()
-                    except Exception:
+                    except Exception as exc:
                         _backoff[key] = time.time() + 3
+                        _refresh_errors[key] = (time.time(), str(exc) or exc.__class__.__name__)
+                        app.logger.warning("Background refresh failed for %s: %s: %s",
+                                           key, exc.__class__.__name__, exc)
                     else:
                         _cache[key] = (time.time(), value)
                         _backoff.pop(key, None)
+                        _refresh_errors.pop(key, None)
                     finally:
                         with _background_refresh_lock:
                             _background_refreshes.discard(key)
@@ -134,19 +140,60 @@ def dex_get(path):
     return r.json()
 
 
+PAPRIKA_RPM = max(5, int(os.environ.get("DEXPAPRIKA_RPM", "30") or 30))  # requests/minute we allow ourselves
+_paprika_calls = deque()
+_paprika_calls_lock = threading.Lock()
+_paprika_cooldown_until = 0.0
+
+
+def paprika_calls_last_minute():
+    """How many DexPaprika requests this server made in the last 60 seconds."""
+    cutoff = time.time() - 60
+    with _paprika_calls_lock:
+        while _paprika_calls and _paprika_calls[0] < cutoff:
+            _paprika_calls.popleft()
+        return len(_paprika_calls)
+
+
 def paprika_get(path, params=None):
     """Request market data from DexPaprika. API keys stay server-side."""
+    global _paprika_cooldown_until
+    now = time.time()
+    if now < _paprika_cooldown_until:
+        # Do not keep hammering a provider that just told us to slow down.
+        raise RuntimeError("DexPaprika is limiting this server's requests; retrying in about %d seconds"
+                           % max(1, int(_paprika_cooldown_until - now)))
     headers = {"Accept": "application/json", "User-Agent": "sol-demo-terminal/2.0"}
     api_key = os.environ.get("DEXPAPRIKA_API_KEY", "").strip()
     if api_key:
         # DexPaprika expects the complete key value, without a Bearer prefix.
         headers["Authorization"] = api_key
-    response = requests.get(PAPRIKA_API + path, params=params or {}, headers=headers, timeout=7)
-    if response.status_code == 402:
-        raise RuntimeError("DexPaprika monthly request allowance is exhausted")
-    if response.status_code == 429:
-        raise RuntimeError("DexPaprika request rate limit reached; retry after its rate-limit window")
-    response.raise_for_status()
+    with _paprika_calls_lock:
+        _paprika_calls.append(now)
+    try:
+        response = requests.get(PAPRIKA_API + path, params=params or {}, headers=headers, timeout=7)
+    except requests.RequestException as exc:
+        raise RuntimeError("Could not reach DexPaprika (%s)" % exc.__class__.__name__)
+    status = response.status_code
+    if status == 402:
+        _paprika_cooldown_until = time.time() + 300
+        raise RuntimeError("DexPaprika credit allowance is used up (HTTP 402). Add a free "
+                           "DEXPAPRIKA_API_KEY in Render or wait for the allowance to reset")
+    if status == 429:
+        try:
+            wait = int(float(response.headers.get("Retry-After", "15")))
+        except ValueError:
+            wait = 15
+        wait = min(max(wait, 5), 60)
+        _paprika_cooldown_until = time.time() + wait
+        raise RuntimeError("DexPaprika request rate limit reached (HTTP 429); retrying in about %d seconds" % wait)
+    if status == 410:
+        raise RuntimeError("DexPaprika has removed this endpoint (HTTP 410): " + path)
+    if status == 403:
+        raise RuntimeError("DexPaprika refused the request (HTTP 403). Check DEXPAPRIKA_API_KEY and "
+                           "DEXPAPRIKA_API_BASE_URL (a free key must use the standard API host)")
+    if status >= 400:
+        raise RuntimeError("DexPaprika returned HTTP %d for %s: %s" % (status, path, (response.text or "")[:120]))
     return response.json()
 
 
@@ -222,13 +269,41 @@ def _paprika_pools_for_token(ca, force=False):
             "limit": 50, "detailed": "true",
         })
         rows = payload.get("results") or [] if isinstance(payload, dict) else []
-        return [row for row in rows if row.get("id") and
+        rows = [row for row in rows if row.get("id") and
                 str(row.get("chain") or "solana").lower() == "solana"]
+        return rows or _dexscreener_pool_rows(ca)
     if force:
         rows = fetch()
         _cache[key] = (time.time(), rows)
         return rows
-    return cached(key, 20, fetch)
+    return cached(key, 45, fetch)
+
+
+def _dexscreener_pool_rows(ca):
+    """Fallback when DexPaprika search is empty: find pool ADDRESSES on DexScreener.
+
+    Prices still come from DexPaprika's exact-pool endpoint; this only supplies the
+    pool address (plus liquidity for ranking) so a search gap does not hide the token.
+    """
+    try:
+        pairs = dex_get("/token-pairs/v1/solana/" + ca)
+    except Exception:
+        return []
+    rows = []
+    for pair in pairs if isinstance(pairs, list) else []:
+        if not isinstance(pair, dict) or not pair.get("pairAddress"):
+            continue
+        base = str((pair.get("baseToken") or {}).get("address") or "")
+        quote = str((pair.get("quoteToken") or {}).get("address") or "")
+        if ca not in (base, quote):
+            continue
+        rows.append({
+            "id": pair["pairAddress"], "chain": "solana", "dex_id": pair.get("dexId"),
+            "liquidity_usd": _number((pair.get("liquidity") or {}).get("usd")),
+            "volume_usd_24h": _number((pair.get("volume") or {}).get("h24")),
+            "pairCreatedAt": _number(pair.get("pairCreatedAt")),
+        })
+    return rows
 
 
 def paprika_token_info(ca, force=False):
@@ -446,7 +521,7 @@ def get_token(ca):
     if not pair:
         return None
     quote_key = "paprika:display-pool:" + ca + ":" + pair
-    quote = cached(quote_key, 8, lambda: _paprika_quote_from_pool(
+    quote = cached(quote_key, 10, lambda: _paprika_quote_from_pool(
         ca, pair, pool_rows=pools, require_fresh=False))
     # Add token profile links and a provider-reported FDV. Never overwrite the
     # exact-pool price/liquidity with token-wide aggregate fields.
@@ -711,10 +786,10 @@ def api_token_community(ca):
     # Use one shared current quote for every holder. If the quote/liquidity is
     # unavailable, disclose that rather than comparing against cost basis as if it
     # were today's market value.
-    current = get_prices([ca]).get(ca)
+    current = get_prices([ca]).get(ca) or {}
     current_price = current.get("price") if _number(current.get("price")) else None
     current_liq = current.get("liq") if _number(current.get("liq")) else None
-    current_age = _number(current.get("quote_age_ms")) if isinstance(current, dict) else None
+    current_age = _number(current.get("quote_age_ms"))
     current_fresh = bool(current and not current.get("quote_stale")
                          and current_age is not None and current_age <= 10000)
     def public_member(row, holder=False):
@@ -772,8 +847,14 @@ def api_token(ca):
     if not CA_RE.match(ca):
         return jsonify({"error": "Invalid contract address"}), 400
     key = "tok:" + ca
-    t, warming, has_cache, quote_ts = cached_background(key, 2.2, lambda: get_token(ca))
+    t, warming, has_cache, quote_ts = cached_background(key, 6, lambda: get_token(ca))
     if not has_cache:
+        failure = _refresh_errors.get(key)
+        if failure and time.time() - failure[0] < 60:
+            response = jsonify({"error": failure[1], "retry_after_ms": 4000})
+            response.status_code = 503
+            response.headers["Cache-Control"] = "no-store, max-age=0"
+            return response
         response = jsonify({"loading": True, "retry_after_ms": 1500})
         response.status_code = 202
         response.headers["Cache-Control"] = "no-store, max-age=0"
@@ -1304,7 +1385,7 @@ def cache_age(key):
 def sol_price():
     """Cached SOL/USD reference from an indexed Solana pool; reject old observations."""
     try:
-        snapshot = cached("sol", 4, lambda: _sol_usd_pool_quote(force_pools=False))
+        snapshot = cached("sol", 15, lambda: _sol_usd_pool_quote(force_pools=False))
         if not snapshot or not _number(snapshot.get("price")):
             return None
         price_ts = _number(snapshot.get("price_ts"))
@@ -1318,10 +1399,29 @@ def sol_price():
 def get_prices(cas):
     """Cached portfolio marks use the deepest exact pool, never token-wide averages."""
     out = {}
+    new_lookups = 0
     for ca in list(dict.fromkeys(cas)):
         if not CA_RE.match(str(ca)):
             continue
         key = "paprika:mark:" + ca
+        hit = _cache.get(key)
+        if not (hit and time.time() - hit[0] < 6):
+            # Each uncached mark costs two DexPaprika calls. Spread the work over several
+            # polls instead of bursting 40+ calls (which trips the 30/min limit and
+            # starves the token page and paper trades).
+            if new_lookups >= 3 or paprika_calls_last_minute() >= PAPRIKA_RPM // 2:
+                if hit and isinstance(hit[1], dict):
+                    mark = dict(hit[1])
+                    age = max(0.0, time.time() - hit[0])
+                    source_ts = _number(mark.get("price_ts"))
+                    source_age = max(0.0, time.time() - source_ts) if source_ts else 10**9
+                    mark["quote_age_ms"] = int(age * 1000)
+                    mark["provider_price_age_ms"] = int(source_age * 1000)
+                    mark["quote_ts"] = time.time() - age
+                    mark["quote_stale"] = True
+                    out[ca] = mark
+                continue
+            new_lookups += 1
         try:
             def fetch_mark():
                 pools = _paprika_pools_for_token(ca)
@@ -1345,9 +1445,9 @@ def get_prices(cas):
             mark["quote_ts"] = time.time() - age
             mark["quote_stale"] = age > 10 or source_age > PAPRIKA_MAX_PRICE_AGE
             out[ca] = mark
-        except Exception:
+        except Exception as exc:
+            app.logger.warning("Portfolio mark failed for %s: %s", ca, exc)
             _cache.pop(key, None)
-            _cache.pop("paprika:pools:" + ca, None)
     return out
 
 
