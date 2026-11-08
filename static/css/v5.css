@@ -1,5 +1,6 @@
 /* Stage 21: global touch feedback, live price identity, public avatars and collectible profile themes. */
 :where(button,input[type="button"],input[type="submit"],[role="button"],[role="link"],.cta2,.btn,.ab,.act,.mini,.mini-cta,.ibtn,.gear,.bal-chip,.bnav a,.nav nav a){-webkit-tap-highlight-color:transparent;touch-action:manipulation;transition:transform .24s cubic-bezier(.2,.8,.2,1),filter .22s ease,box-shadow .28s ease}
+.mcap-stale{opacity:.66;text-decoration:underline dotted;text-underline-offset:2px}
 :where(button,input[type="button"],input[type="submit"],[role="button"],[role="link"],.cta2,.btn,.ab,.act,.mini,.mini-cta,.ibtn,.gear,.bal-chip,.bnav a,.nav nav a).tap-pressed{transform:scale(.955)!important;filter:brightness(1.12);}
 :where(button,input[type="button"],input[type="submit"],[role="button"],[role="link"],.cta2,.btn,.ab,.act,.mini,.mini-cta,.ibtn,.gear,.bal-chip,.bnav a,.nav nav a).tap-click{animation:tap-feedback .34s cubic-bezier(.2,.8,.2,1)}
 @keyframes tap-feedback{0%{transform:scale(1)}28%{transform:scale(.945)}68%{transform:scale(1.025)}100%{transform:scale(1)}}

@@ -630,6 +630,7 @@ function tokenCard(t, i, animate) {
     : `<div class="ph">${sym1}</div>`;
   const tot = (t.buys6 || 0) + (t.sells6 || 0);
   const bp = tot ? Math.round(t.buys6 / tot * 100) : 50;
+  const volumeWindow = t.volume_window || "6h";
   const g = t.grad;
   let grad = "";
   if (g && g.state === "curve" && g.pct != null) {
@@ -641,10 +642,10 @@ function tokenCard(t, i, animate) {
   return `<div class="card v2 ${animate ? "enter" : ""}" ${delay} data-ca="${esc(t.ca)}" data-go="/token/${esc(t.ca)}">
     <div class="top">${img}<div class="ti"><div class="sym">${esc(t.symbol)}</div><div class="nm">${esc(t.name)}</div></div>
       <span class="chgp ${cls}">${chgTxt}</span></div>
-    <div class="mc"><span data-mcap-value>${t.mcap != null ? "$" + compact(t.mcap) : "—"}</span> <small>MC</small></div>
-    <div class="row"><span>Vol 6h</span><span>$${compact(t.vol6)}</span></div>
+    <div class="mc"><span data-mcap-value data-checked-at="${Number(t.market_checked_at || t.source_checked_at || 0)}" data-market-source="${esc(t.market_data_source || t.feed_source || "market-data provider")}">${t.mcap != null ? "$" + compact(t.mcap) : "—"}</span> <small>MC</small></div>
+    <div class="row"><span>Vol ${esc(volumeWindow)}</span><span>$${compact(t.vol6)}</span></div>
     <div class="pr"><i class="b" style="width:${bp}%"></i><i class="s" style="width:${100 - bp}%"></i></div>
-    <div class="row sm"><span class="up">${bp}% buys</span><span class="dn">${100 - bp}% sells</span></div>
+    <div class="row sm"><span class="up">${bp}% buys · ${esc(volumeWindow)}</span><span class="dn">${100 - bp}% sells</span></div>
     ${grad}
   </div>`;
 }
@@ -673,13 +674,14 @@ function tokenCard(t, i, animate) {
   const g = t.grad && t.grad.state === "curve" && t.grad.pct != null ? t.grad.pct
           : t.grad && t.grad.state === "graduated" ? 100 : null;
   const bar = g == null ? "" : `<div class="gbar"><div style="width:${g}%"></div></div>`;
+  const volumeWindow = t.volume_window || "6h";
   return `<div class="card coin${animate ? " enter" : ""}" ${animate ? `style="animation-delay:${i * 50}ms"` : ""} data-ca="${esc(t.ca)}">
     <div class="top">${img}
       <div class="who"><div class="sym">${esc(t.symbol)}</div><div class="nm">${esc(t.name)}</div></div>
       <span class="pill ${cls}">${txt}</span></div>
-    <div class="mc"><small>MC</small> <span data-mcap-value>${t.mcap != null ? "$" + compact(t.mcap) : "—"}</span></div>
+    <div class="mc"><small>MC</small> <span data-mcap-value data-checked-at="${Number(t.market_checked_at || t.source_checked_at || 0)}" data-market-source="${esc(t.market_data_source || t.feed_source || "market-data provider")}">${t.mcap != null ? "$" + compact(t.mcap) : "—"}</span></div>
     ${bar}
-    <div class="mini"><span>Vol 6h $${compact(t.vol6)}</span><span>Liq ${t.liq != null ? "$" + compact(t.liq) : "N/A"}</span></div>
+    <div class="mini"><span>Vol ${esc(volumeWindow)} $${compact(t.vol6)}</span><span>Liq ${t.liq != null ? "$" + compact(t.liq) : "N/A"}</span></div>
   </div>`;
 }
 
@@ -694,7 +696,7 @@ function fixImgs(root) {
 }
 
 // paste a contract address -> open the token page
-async function searchCA(raw, errEl) {
+function searchCA(raw, errEl) {
   const ca = (raw || "").trim();
   if (errEl) errEl.textContent = "";
   if (!ca) return;
@@ -702,13 +704,9 @@ async function searchCA(raw, errEl) {
     if (errEl) errEl.textContent = "That doesn't look like a Solana contract address.";
     return;
   }
-  try {
-    const r = await fetch("/api/token/" + encodeURIComponent(ca));
-    const d = await r.json();
-    if (d.loading) { location.href = "/token/" + ca; return; }
-    if (!r.ok) { if (errEl) errEl.textContent = d.error || "Not found"; return; }
-    location.href = "/token/" + d.ca;
-  } catch (e) { if (errEl) errEl.textContent = "Network error, try again."; }
+  // The token page resolves providers asynchronously and renders its shell
+  // immediately. Do not make navigation wait on third-party market APIs.
+  location.assign("/token/" + encodeURIComponent(ca));
 }
 
 async function logoutAndRedirect(button) {
@@ -740,6 +738,23 @@ window.logoutAndRedirect = logoutAndRedirect;
 // keeps cards aligned to the same deepest-pool selection used by the token page.
 let cardMcapBusy = false;
 const cardMcapUnavailable = new Set();
+function keepCardMarketCap(node, message) {
+  const value = (node.textContent || "").trim();
+  const cleanValue = value.replace(/\s*[·•]\s*STALE$/i, "").trim();
+  const hasKnownValue = cleanValue && cleanValue !== "—" && cleanValue !== "N/A" && cleanValue !== "MC unavailable";
+  if (hasKnownValue) node.textContent = cleanValue + " · stale";
+  else node.textContent = "MC unavailable";
+  node.classList.toggle("mcap-stale", !!hasKnownValue);
+  const checkedAt = Number(node.dataset.checkedAt || 0);
+  const age = checkedAt > 0 ? Math.max(0, Math.floor(Date.now() / 1000 - checkedAt)) + "s old" : "age unknown";
+  const source = node.dataset.marketSource || "market-data provider";
+  const lastKnown = hasKnownValue
+    ? `Showing the last reported market cap from ${source} · ${age}.`
+    : "No market cap is currently available.";
+  node.title = message ? message + " " + lastKnown : hasKnownValue
+    ? `Last reported market cap from ${source} · ${age}; the latest refresh did not confirm a newer value.`
+    : lastKnown;
+}
 async function refreshCardMarketCaps() {
   if (cardMcapBusy || document.visibilityState === "hidden") return;
   const cards = [...document.querySelectorAll("[data-ca] [data-mcap-value]")];
@@ -755,10 +770,7 @@ async function refreshCardMarketCaps() {
       if (!r.ok) {
         cards.forEach(node => {
           const ca = node.closest("[data-ca]")?.dataset.ca;
-          if (batch.includes(ca)) {
-            node.textContent = "MC unavailable";
-            node.title = "The market-data provider did not confirm a current market cap; previous value cleared.";
-          }
+          if (batch.includes(ca)) keepCardMarketCap(node, "Market-cap refresh failed. Showing the last reported value as stale.");
         });
         continue;
       }
@@ -769,22 +781,24 @@ async function refreshCardMarketCaps() {
         if (!batch.includes(ca) || !Object.prototype.hasOwnProperty.call(quotes, ca)) return;
         const quote = quotes[ca] || { status:"unavailable", mcap:null };
         if (quote.mcap == null || !Number.isFinite(Number(quote.mcap)) || Number(quote.mcap) <= 0) {
-          node.textContent = quote.status === "no_pair" ? "Pool unavailable" : "MC unavailable";
-          node.title = quote.status === "stale" ? "Saved DEX Screener data is too old; market cap is hidden."
-            : quote.status === "provider_unavailable" ? "DEX Screener is unavailable or rate-limited; market cap will retry later."
+          keepCardMarketCap(node, quote.status === "stale" ? "DEX Screener data is stale. Showing the last reported market cap, if available."
+            : quote.status === "provider_unavailable" ? "DEX Screener is unavailable or rate-limited. Showing the last reported market cap, if available."
             : quote.status === "market_cap_unavailable" ? "DEX Screener did not report market cap for this token side; FDV is not substituted."
             : quote.status === "no_pair" ? "No matching Solana pool was returned by DEX Screener."
-            : "DEX Screener did not confirm a current market cap; FDV is not substituted.";
+            : "DEX Screener did not confirm a current market cap; FDV is not substituted.");
           if (quote.status === "market_cap_not_provided") cardMcapUnavailable.add(ca);
           return;
         }
         node.textContent = "$" + compact(Number(quote.mcap));
+        node.dataset.checkedAt = String(Number(d.checked_at || Date.now() / 1000));
+        node.dataset.marketSource = quote.source || "DexScreener";
+        node.classList.remove("mcap-stale");
         node.title = "Market cap reported by " + (quote.source || "DexScreener") +
           (d.checked_at ? " · fetched " + new Date(d.checked_at * 1000).toLocaleTimeString() : "");
       });
     }
   } catch (_) {
-    cards.forEach(node => { node.textContent = "MC unavailable"; node.title = "Market-cap refresh failed; previous value cleared."; });
+    cards.forEach(node => keepCardMarketCap(node, "Market-cap refresh failed. Showing the last reported value as stale."));
   } finally { cardMcapBusy = false; }
 }
 setTimeout(refreshCardMarketCaps, 1200);

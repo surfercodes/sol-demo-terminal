@@ -21,6 +21,43 @@ let chartMode = "live", pro = null, myTrades = [];
 let activeDemoQuote = null;
 let HOLD = 0, POS = null;   // POS = {tokens, cost_sol, cost_usd} of the logged-in user
 let chartLoadTimer = 0;
+let lastKnownMcap = null;
+
+function rememberMarketCap(snapshot) {
+  const value = Number(snapshot && snapshot.mcap);
+  if (!(Number.isFinite(value) && value > 0)) return;
+  const pair = String(snapshot.pair || "");
+  const checkedAt = Number(snapshot.market_checked_at || snapshot.quote_ts || snapshot.ts || 0);
+  if (!lastKnownMcap || lastKnownMcap.pair !== pair || checkedAt >= lastKnownMcap.checkedAt) {
+    lastKnownMcap = { value, pair, checkedAt, source: snapshot.mcap_source || snapshot.market_source || snapshot.source || "Market-data provider" };
+  }
+}
+
+function marketCapView() {
+  if (T) rememberMarketCap(T);
+  const marketTs = T ? Number(T.market_checked_at || T.quote_ts || T.ts || 0) : 0;
+  const marketAge = marketTs > 0 ? Math.max(0, Date.now() / 1000 - marketTs) : null;
+  if (T && !T.quote_stale && Number(T.mcap) > 0 && marketAge != null && marketAge <= 60) {
+    return { value: Number(T.mcap), stale: false, source: T.mcap_source || T.market_source || "Market-data provider", age: marketAge };
+  }
+  if (lastKnownMcap && (!T || !T.pair || lastKnownMcap.pair === String(T.pair))) {
+    return { value: lastKnownMcap.value, stale: true, source: lastKnownMcap.source,
+      age: lastKnownMcap.checkedAt > 0 ? Math.max(0, Date.now() / 1000 - lastKnownMcap.checkedAt) : null };
+  }
+  return null;
+}
+
+function marketCapText() {
+  const view = marketCapView();
+  return view ? "$" + compact(view.value) + (view.stale ? " · STALE" : "") : "N/A";
+}
+
+function marketCapTitle() {
+  const view = marketCapView();
+  return view ? (view.stale ? "Last reported market cap · stale · " : "Market cap · ") +
+    view.source + (view.age == null ? " · age unknown" : " · checked " + Math.floor(view.age) + "s ago")
+    : "Market cap unavailable";
+}
 
 function showChartLoading(title, note) {
   $("tkLoadTitle").textContent = title;
@@ -44,12 +81,13 @@ let mcRefreshBusy = false;
 function markQuoteUnavailable(message) {
   quoteFailureAt = Date.now() / 1000;
   if (T) {
-    // Once a fresh provider response cannot be confirmed, remove all quote-dependent
-    // fields. Retaining an old price/MC here made a rugged token look tradable.
+    rememberMarketCap(T);
+    // Stop treating the last quote as current or tradable. The UI can keep a
+    // separately timestamped market cap, clearly marked stale.
     T = { ...T, quote_stale:true, quote_executable:false, quote_error:message || "Quote unavailable",
       price:null, mcap:null, liq:null, fdv:null, vol:{}, chg:{}, txns:{} };
   }
-  $("tkErr").textContent = message || "Market-data quote unavailable. Displayed values are cleared and orders are paused.";
+  $("tkErr").textContent = message || "Market data is stale. The last reported market cap is labeled below; new demo orders are paused.";
   if (T) render();
   renderPosition();
   updateTrade();
@@ -59,9 +97,11 @@ function paintFreshQuote(d) {
       || !(Number(d.liq) > 0)) return false;
   quoteFailureAt = 0;
   const oldPair = T.pair;
+  if (d.pair && d.pair !== oldPair) lastKnownMcap = null;
   T = { ...T, ...d, quote_stale:!!d.quote_stale, quote_executable:d.quote_executable === true,
         _ts:Number(d.ts || Date.now()/1000), ts:Number(d.ts || Date.now()/1000),
         quote_age_ms:Number(d.quote_age_ms || 0) };
+  rememberMarketCap(T);
   if (T.pair && T.pair !== oldPair) lastPair = null;
   lastPrice = T.price;
   lastMcap = T.mcap;
@@ -169,19 +209,23 @@ async function poll() {
       $("tkErr").textContent = "";
     } else if (!r.ok) {
       nextDelay = Math.max(1500, Math.min(8000, Number(d.retry_after_ms) || 4000));
-      if (T) markQuoteUnavailable(d.error || "The selected pool quote could not be confirmed. Displayed values are cleared and orders are paused.");
+      if (T) markQuoteUnavailable(d.error || "The selected pool quote could not be confirmed. Last reported market cap remains labeled stale and orders are paused.");
       else if (r.status === 404) showChartError("Token pool not found", d.error || "No indexed Solana pool was found for this address.");
       else showChartLoading("Market data is temporarily unavailable", d.error || "We will retry automatically as the live feed reconnects.");
     } else {
       const incomingTs = Number(d.ts || 0);
       const newerThanFailure = !quoteFailureAt || incomingTs > quoteFailureAt;
-      const newerThanView = !T || incomingTs > Number(T._ts || 0) || !!d.quote_stale !== !!T.quote_stale;
+      const samePool = !T || !T.pair || !d.pair || T.pair === d.pair;
+      const newerThanView = !T || !samePool || incomingTs > Number(T._ts || 0)
+        || (!!d.quote_stale !== !!T.quote_stale && incomingTs >= Number(T._ts || 0));
       // Do not let a stale server cache repaint an old quote immediately after a failed refresh.
       if ((d.quote_stale || newerThanFailure) && newerThanView) {
+        if (T && T.pair && d.pair && T.pair !== d.pair) lastKnownMcap = null;
         T = { ...d, _ts: incomingTs || Date.now() / 1000 };
+        rememberMarketCap(T);
         if (!d.quote_stale) quoteFailureAt = 0;
         $("tkErr").textContent = d.quote_stale
-          ? "Waiting for a usable update from the selected pool. Market values are hidden and new orders are paused until its quote can be confirmed."
+          ? "The selected pool update is stale. The last reported market cap is labeled below; demo orders remain paused until a fresh quote arrives."
           : !d.quote_executable
             ? "The selected pool is not reporting a usable current price and liquidity quote. Orders are paused rather than using an older or different-pool value."
             : "";
@@ -190,7 +234,7 @@ async function poll() {
     }
   } catch (e) {
     // Fail closed: a network failure must not leave a stale number looking current.
-    if (T) markQuoteUnavailable("The selected pool quote could not be confirmed. Displayed values are cleared and orders are paused.");
+    if (T) markQuoteUnavailable("The selected pool quote could not be confirmed. Last reported market cap remains labeled stale and orders are paused.");
     else if ((performance.now() - quoteStartedAt) / 1000 > 12) {
       showChartLoading("Waiting for the market feed", "The app will keep retrying. You can also return to Discover while the connection recovers.");
     }
@@ -205,7 +249,8 @@ function pct(v) {
 
 function renderSnapshot() {
   if (!T) return;
-  $("snapMc").textContent = !T.quote_stale && T.mcap != null ? "$" + compact(T.mcap) : "N/A";
+  $("snapMc").textContent = marketCapText();
+  $("snapMc").title = marketCapTitle();
   $("snapLiq").textContent = !T.quote_stale && T.liq != null ? "$" + compact(T.liq) : "N/A";
   const liqSource = $("snapLiqSource");
   if (liqSource) liqSource.textContent = T.liq_source ? T.liq_source.toUpperCase() : "NOT REPORTED";
@@ -235,7 +280,8 @@ function render() {
   // Header values move only when the server supplies a new exact-pool DexPaprika snapshot.
   $("tkPrice").textContent = !T.quote_stale ? fmtPrice(T.price) : "—";
   const pe = $("tkMc");
-  pe.textContent = !T.quote_stale && T.mcap != null ? "$" + compact(T.mcap) + " MC" : "— MC";
+  pe.textContent = marketCapText() === "N/A" ? "— MC" : marketCapText() + " MC";
+  pe.title = marketCapTitle();
   if (lastPrice != null && T.price != null && T.price !== lastPrice) {
     const direction = T.price > lastPrice ? "quote-up" : "quote-down";
     const priceEl = $("tkPrice");
@@ -248,16 +294,19 @@ function render() {
   lastPrice = T.price;
   lastMcap = T.mcap;
   const source = String(T.data_source || T.quote_source || "DexPaprika").toUpperCase();
-  const observedAge = Number(T.provider_price_age_ms);
+  const observedAge = T.provider_price_age_ms == null ? NaN : Number(T.provider_price_age_ms);
   const ageLabel = Number.isFinite(observedAge) ? " · POOL UPDATE " + Math.max(0, Math.floor(observedAge / 1000)) + "s AGO" : "";
   const snapshotAge = Number(T.quote_age_ms);
   const fallbackLabel = T.status === "fallback"
     ? "DEXSCREENER FALLBACK" + (Number.isFinite(snapshotAge) ? " · FETCHED " + Math.max(0, Math.floor(snapshotAge / 1000)) + "s AGO" : "")
     : source + " EXACT-POOL SNAPSHOT" + ageLabel;
-  $("quoteSource").textContent = T.quote_stale ? "FEED UNAVAILABLE" : fallbackLabel;
+  $("quoteSource").textContent = T.quote_stale
+    ? "FEED STALE · LAST SOURCE UPDATE " + (Number.isFinite(observedAge) ? Math.max(0, Math.floor(observedAge / 1000)) + "s AGO" : "UNKNOWN")
+    : T.data_status === "delayed" ? "DELAYED · " + fallbackLabel : fallbackLabel;
   $("quoteSource").classList.toggle("delayed", !!T.quote_stale || T.status === "fallback");
   $("quoteSource").title = T.status === "fallback"
-    ? "DEX Screener does not provide a source price timestamp here. This fetched snapshot is display-only; demo orders stay disabled."
+    ? source + " does not provide a source price timestamp here. This fetched snapshot is display-only; demo orders stay disabled."
+    : T.quote_stale ? "The last selected-pool update is stale. Last reported market cap is shown separately and labeled stale; demo orders are disabled."
     : "Exact selected-pool market snapshot from " + source + ageLabel;
   const c24 = T.quote_stale ? {txt:"–",cls:""} : pct((T.chg || {}).h24);
   $("tkChg").className = "chg " + c24.cls;
@@ -271,7 +320,8 @@ function render() {
   }
 
   // stats for the chosen timeframe
-  $("sMc").textContent = !T.quote_stale && T.mcap != null ? "$" + compact(T.mcap) : "N/A";
+  $("sMc").textContent = marketCapText();
+  $("sMc").title = marketCapTitle();
   $("sLiq").textContent = !T.quote_stale && T.liq != null ? "$" + compact(T.liq) : "N/A";
   $("sVol").textContent = !T.quote_stale && T.vol && T.vol[tf] != null ? "$" + compact(T.vol[tf]) : "–";
   const c = T.quote_stale ? {txt:"–",cls:""} : pct((T.chg || {})[tf]);

@@ -6,10 +6,12 @@ What changed
 - The endpoint validates that the requested pool exists on Solana and that its base token matches the token page contract address.
 - The endpoint sends no-store/no-cache response headers.
 - The browser sends the currently selected pool address and a cache-busting nonce.
-- Manual refresh updates the headline, snapshot, and stats MC values together, while leaving price, chart, volume, and trade controls alone.
-- If DexScreener no longer reports market cap, the old number is cleared instead of being left on screen as stale data.
-- The manual quote timestamp prevents an older in-flight polling response from immediately overwriting the fresh result.
-- Bumped the token page JavaScript version to 30 so clients request the updated script.
+- Manual refresh updates the headline, snapshot, and stats MC values together, while leaving chart history tied to the selected pool.
+- If a refresh cannot confirm a newer market cap, the last reported value remains visible with a stale label, source and age. It is never presented as current.
+- The backend compares provider source timestamps, rather than the short local cache age, before changing a quote from live/delayed to stale.
+- The token page keeps the last reported cap separate from the executable quote. Stale values cannot enable demo orders.
+- Search navigates to the token page immediately; provider lookups run asynchronously after the page shell loads.
+- Bumped the token page and shared browser asset versions so clients request the updated scripts.
 
 Validation performed
 - Python compilation passed.

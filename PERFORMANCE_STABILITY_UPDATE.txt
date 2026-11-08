@@ -7,9 +7,15 @@ Changes in this update:
 - Increase versioned static-asset cache lifetime to one day and bump the service-worker cache version.
 - Stop repeatedly querying token pools only to rediscover that DexPaprika does not provide circulating market cap. FDV is not relabelled as MC.
 - Reduce market-cap card polling cadence and remember tokens for which the provider explicitly reports MC unavailable.
+- Navigate to token pages immediately after address validation instead of waiting on a provider request in the search handler.
+- Resolve DexPaprika pool rows and DEX Screener token metadata in parallel for first-time token loads.
+- Add a cached GeckoTerminal new-pool discovery fallback when DEX Screener feeds fail or are rate-limited. The cards retain their real volume window and reported-only market cap.
+- Stop treating a recently fetched local cache entry as stale solely because it is 10 seconds old; quote freshness follows the provider source timestamp and existing 30-second order-safety limit.
+- Keep the last reported market cap visible with a clear stale label, source, and age after an unsuccessful refresh. Failed refreshes no longer erase the prior card value or make it look live.
+- Propagate provider retry timing to Discover and Home so browsers do not hit the backend every few seconds during a cooldown; keep the last usable discovery list on screen.
 
 Provider note:
-This is a modest performance/stability improvement to the existing DexPaprika + DexScreener-chart setup. It does NOT integrate Dexploit, does NOT make the provider real-time, and does NOT weaken exact-pool paper-trade quote validation. Manual Refresh remains available for a fresh exact-pool price/liquidity check; circulating MC remains unavailable when the provider does not supply it.
+This update keeps the existing Flask architecture and adds GeckoTerminal as a cached, display-only new-pool/token fallback. It does NOT make provider data real-time or weaken exact-pool paper-trade quote validation. Fallback quotes cannot enable demo orders, and unavailable market cap is never derived from unverified supply.
 
 Validation to run after deployment:
 - Open a token page and verify token details/quote load.

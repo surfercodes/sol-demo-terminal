@@ -14,6 +14,8 @@ function sorted() {
 
 function kingHTML(t) {
   const chg = t.chg6;
+  const volumeWindow = t.volume_window || "6h";
+  const gainTag = sort === "gain" && t.change_window ? ` (${esc(t.change_window)})` : "";
   const cls = chg == null ? "" : chg >= 0 ? "up" : "dn";
   const txt = chg == null ? "–" : (chg >= 0 ? "+" : "") + chg.toFixed(1) + "%";
   const img = t.image && t.image.startsWith("https://")
@@ -23,13 +25,13 @@ function kingHTML(t) {
           : t.grad && t.grad.state === "graduated" ? 100 : null;
   const bar = g == null ? "" : `<div class="gbar"><div style="width:${g}%"></div></div>`;
   return `<div class="king" data-ca="${esc(t.ca)}">
-    <div class="k-tag">${KING_TAG[sort]}</div>
+    <div class="k-tag">${KING_TAG[sort]}${gainTag}</div>
     <div class="k-main">${img}
       <div class="k-info"><div class="k-sym">${esc(t.symbol)}</div><div class="k-name">${esc(t.name)}</div></div>
       <span class="pill ${cls}">${txt}</span></div>
     <div class="k-mc">$${compact(t.mcap)}<small>market cap</small></div>
     ${bar}
-    <div class="mini"><span>Vol 6h $${compact(t.vol6)}</span><span>Liq ${t.liq != null ? "$" + compact(t.liq) : "N/A"}</span></div>
+    <div class="mini"><span>Vol ${esc(volumeWindow)} $${compact(t.vol6)}</span><span>Liq ${t.liq != null ? "$" + compact(t.liq) : "N/A"}</span></div>
     <div class="k-go"><span class="cta2 main sm">Trade now →</span></div>
   </div>`;
 }
@@ -55,22 +57,41 @@ async function loadTrending() {
     const r = await fetch("/api/trending", { cache: "no-store" });
     const data = await r.json();
     const warming = r.headers.get("X-Feed-Warming") === "1";
-    LIST = Array.isArray(data) ? data : [];
+    const hasNewList = Array.isArray(data) && data.length > 0;
+    if (hasNewList) LIST = data;
     if (LIST.length) {
       render();
       first = false;
-      $("feedState").hidden = true;
+      const source = r.headers.get("X-Feed-Source");
+      const retry = Math.max(0, Number(r.headers.get("Retry-After") || 0)) * 1000;
+      const showStatus = warming || source === "geckoterminal";
+      $("feedState").hidden = !showStatus;
+      if (showStatus) {
+        const feedAgeHeader = r.headers.get("X-Feed-Data-Age");
+        const feedAge = feedAgeHeader == null ? NaN : Number(feedAgeHeader);
+        const ageText = Number.isFinite(feedAge) ? ` · source data ${feedAge}s old` : "";
+        const cachedAgeHeader = r.headers.get("X-Feed-Age");
+        const cachedAge = cachedAgeHeader == null ? NaN : Number(cachedAgeHeader);
+        const cachedAgeText = Number.isFinite(cachedAge) ? ` · cached ${cachedAge}s` : "";
+        const feedStale = r.headers.get("X-Feed-Status") === "stale";
+        $("feedState").textContent = source === "geckoterminal"
+          ? "DEX Screener is rate-limited · showing " + (feedStale ? "stale " : "") + "GeckoTerminal new pools" + ageText
+          : "Refreshing the market feed · keeping the last usable token list visible" + cachedAgeText;
+        nextDelay = retry ? Math.max(5000, Math.min(60000, retry)) : 10000;
+      }
     } else {
       $("feedState").hidden = false;
+      const retry = Math.max(0, Number(r.headers.get("Retry-After") || 0)) * 1000;
       $("feedState").textContent = warming
-        ? "Connecting to live Solana markets · your screen is ready while the feed warms"
+        ? retry ? `Market feed is rate-limited · retrying in about ${Math.ceil(retry / 1000)} seconds`
+          : "Connecting to live Solana markets · your screen is ready while the feed warms"
         : "No recent market activity · checking again shortly";
-      nextDelay = warming ? 2500 : 8000;
+      nextDelay = retry ? Math.max(5000, Math.min(60000, retry)) : warming ? 5000 : 15000;
     }
   } catch (e) {
     $("feedState").hidden = false;
     $("feedState").textContent = "Market feed is reconnecting · try another filter or paste a contract address";
-    nextDelay = 5000;
+    nextDelay = 15000;
   } finally {
     loadingFeed = false;
     clearTimeout(retryTimer);

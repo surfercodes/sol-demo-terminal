@@ -104,6 +104,7 @@ _cache_executor = ThreadPoolExecutor(max_workers=4, thread_name_prefix="cache-re
 # that resolve a token page or the SOL reference price. These are shared per
 # process, just like the response cache; they do not create one feed per user.
 _market_executor = ThreadPoolExecutor(max_workers=2, thread_name_prefix="token-market")
+_token_provider_executor = ThreadPoolExecutor(max_workers=4, thread_name_prefix="token-providers")
 _discovery_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="discovery-refresh")
 _pool_index_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="pool-index-write")
 
@@ -194,7 +195,8 @@ def cached(key, ttl, fn):
         data = fn()
     except Exception as exc:
         message = str(exc or "").lower()
-        rate_limited = "rate limit" in message or "rate-limit" in message or "429" in message
+        rate_limited = ("rate limit" in message or "rate-limit" in message or "429" in message
+                        or ("monthly" in message and "allowance" in message))
         _backoff[key] = now + (60 if rate_limited else 3)
         if rate_limited:
             _backoff_rate_limited.add(key)
@@ -232,7 +234,8 @@ def cached_background(key, ttl, fn, default=None, empty_ttl=None):
                     except Exception as exc:
                         failed_at = time.time()
                         message = str(exc or "").lower()
-                        rate_limited = "rate limit" in message or "rate-limit" in message or "429" in message
+                        rate_limited = ("rate limit" in message or "rate-limit" in message or "429" in message
+                                        or ("monthly" in message and "allowance" in message))
                         _backoff[key] = failed_at + (60 if rate_limited else 3)
                         if rate_limited:
                             _backoff_rate_limited.add(key)
@@ -770,19 +773,24 @@ def slim(p):
 
 
 
-def _get_token_from_paprika(ca):
+def _get_token_from_paprika(ca, pool_rows=None, dex_pairs=None, dex_pairs_error=None):
     """Use one selected pool for price, chart and market information."""
-    pools = _paprika_pools_for_token(ca)
+    pools = pool_rows if pool_rows is not None else _paprika_pools_for_token(ca)
     if not pools:
         # Free-tier pool discovery may lag new pools; record this as a useful
         # diagnostic instead of silently leaving the token endpoint in loading state.
         app.logger.info("DexPaprika has no indexed Solana pools for mint %s", ca)
         return None
-    try:
-        dex_pairs = dexscreener_pairs_for_token(ca)
-    except Exception as exc:
+    if dex_pairs_error:
+        exc = dex_pairs_error
         app.logger.info("DEX Screener pool metadata unavailable for %s: %s", ca, exc)
         dex_pairs = []
+    elif dex_pairs is None:
+        try:
+            dex_pairs = dexscreener_pairs_for_token(ca)
+        except Exception as exc:
+            app.logger.info("DEX Screener pool metadata unavailable for %s: %s", ca, exc)
+            dex_pairs = []
     selected = _select_paprika_pool(pools, dex_pairs)
     pair = str(selected.get("id") or "")
     if not pair:
@@ -818,7 +826,8 @@ def _get_token_from_paprika(ca):
                              for s in (info.get("socials") or [])
                              if isinstance(s, dict) and str(s.get("url") or "").startswith("https://")]
         quote["market_source"] = "DexScreener"
-        quote["market_checked_at"] = time.time()
+        market_cache = _cache.get("dexscreener:pools:" + ca)
+        quote["market_checked_at"] = market_cache[0] if market_cache else time.time()
     quote["mcap_type"] = quote.get("mcap_type") or ("MC" if quote.get("mcap") is not None else "Unavailable")
     quote["all_pools"] = [{"address": str(row.get("id") or ""), "source": "dexpaprika",
                            "liquidityUSD": liq(row)} for row in pools if row.get("id")]
@@ -908,9 +917,9 @@ def _dexscreener_token_snapshot(ca, pair, provider_ts=None):
     return token
 
 
-def _get_token_from_dexscreener(ca):
+def _get_token_from_dexscreener(ca, rows=None):
     """Select the deepest DEX Screener pool for a read-only fallback."""
-    rows = dexscreener_pairs_for_token(ca)
+    rows = rows if rows is not None else dexscreener_pairs_for_token(ca)
     eligible = [row for row in rows
                 if ca in (str((row.get("baseToken") or {}).get("address") or ""),
                           str((row.get("quoteToken") or {}).get("address") or ""))
@@ -933,29 +942,57 @@ def _get_token_from_dexscreener(ca):
 
 
 def get_token(ca):
-    """Use the primary exact-pool feed, then a clearly marked display fallback."""
-    primary_error = None
+    """Resolve a token using parallel pool discovery, then one exact-pool source."""
+    # DexPaprika pool discovery and DEX Screener metadata are independent. Fetch
+    # them together so a slow metadata response cannot add another full provider
+    # timeout to the first token-page load.
+    paprika_future = _token_provider_executor.submit(_paprika_pools_for_token, ca)
+    dex_future = _token_provider_executor.submit(dexscreener_pairs_for_token, ca)
+    primary_error = dex_error = None
     try:
-        token = _get_token_from_paprika(ca)
-        if token:
-            return token
+        paprika_pools = paprika_future.result()
     except Exception as exc:
-        primary_error = exc
+        paprika_pools, primary_error = [], exc
     try:
-        token = _get_token_from_dexscreener(ca)
-    except Exception as fallback_error:
-        if primary_error:
-            raise RuntimeError("Primary and fallback market data are temporarily unavailable") from primary_error
-        raise fallback_error
+        dex_pairs = dex_future.result()
+    except Exception as exc:
+        dex_pairs, dex_error = [], exc
+
+    token = None
+    if paprika_pools:
+        try:
+            token = _get_token_from_paprika(
+                ca, pool_rows=paprika_pools, dex_pairs=dex_pairs,
+                dex_pairs_error=dex_error)
+        except Exception as exc:
+            primary_error = primary_error or exc
+    if not token and dex_pairs:
+        token = _get_token_from_dexscreener(ca, rows=dex_pairs)
+    gecko_error = None
+    if not token:
+        try:
+            token = _get_token_from_gecko(ca)
+        except Exception as exc:
+            gecko_error = exc
+            app.logger.info("GeckoTerminal token fallback unavailable for %s: %s", ca, gecko_error)
     if token:
         if primary_error:
             now = time.time()
             if now - _paprika_fallback_notice_at.get(ca, 0) >= 300:
                 _paprika_fallback_notice_at[ca] = now
-                app.logger.warning("Using DEX Screener display fallback for %s after DexPaprika %s",
-                                   ca, type(primary_error).__name__)
+                app.logger.warning("Using %s display fallback for %s after DexPaprika %s",
+                                   token.get("data_source") or "DEX Screener", ca, type(primary_error).__name__)
         return token
+    if dex_error and not primary_error:
+        primary_error = dex_error
+    if gecko_error and not primary_error:
+        primary_error = gecko_error
     if primary_error:
+        errors = [str(error).lower() for error in (primary_error, dex_error, gecko_error) if error]
+        if any("rate limit" in error or "rate-limit" in error or "429" in error for error in errors):
+            raise RuntimeError("Market-data provider rate limit is active; fallback data is unavailable") from primary_error
+        if any("monthly" in error and "allowance" in error for error in errors):
+            raise RuntimeError("DexPaprika monthly allowance is exhausted and market-data fallbacks are unavailable") from primary_error
         raise RuntimeError("No usable exact-pool market snapshot is available") from primary_error
     return None
 
@@ -965,14 +1002,24 @@ def collect_candidates():
     paths = ("/token-boosts/top/v1", "/token-boosts/latest/v1", "/token-profiles/latest/v1")
     def fetch(path):
         try:
-            return dex_get(path)
-        except Exception:
-            return []
+            payload = dex_get(path)
+            if not isinstance(payload, list):
+                raise RuntimeError("DEX Screener returned an invalid discovery feed")
+            return True, payload, None
+        except Exception as exc:
+            return False, [], exc
     # These independent discovery feeds used to run one after another, multiplying
     # their network timeout on a cold start. Fetch them together instead.
     with ThreadPoolExecutor(max_workers=3) as pool:
         feeds = list(pool.map(fetch, paths))
-    for feed in feeds:
+    successful = [feed for ok, feed, _ in feeds if ok]
+    failures = [error for ok, _, error in feeds if not ok]
+    if not successful and failures:
+        if any("rate limit" in str(error).lower() or "429" in str(error).lower()
+               for error in failures):
+            raise RuntimeError("DEX Screener discovery rate limit reached; using GeckoTerminal fallback") from failures[0]
+        raise RuntimeError("DEX Screener discovery feeds are temporarily unavailable") from failures[0]
+    for feed in successful:
         if not isinstance(feed, list):
             continue
         for item in feed:
@@ -982,6 +1029,167 @@ def collect_candidates():
             if item.get("chainId") == "solana" and address and address not in addrs:
                 addrs.append(address)
     return addrs[:30]  # DexScreener allows up to 30 addresses per request
+
+
+def gecko_get(path, params=None):
+    """Read a cached GeckoTerminal public API response with bounded timeouts."""
+    query = "&".join("%s=%s" % (key, value) for key, value in sorted((params or {}).items()))
+    key = "gecko:" + path + ("?" + query if query else "")
+
+    def fetch():
+        url = "https://api.geckoterminal.com/api/v2" + path
+        response = http_session().get(url, params=params or {},
+                                      headers={"Accept": "application/json", "User-Agent": "sol-demo-terminal/2.0"},
+                                      timeout=(2.5, 8))
+        if response.status_code == 429:
+            raise RuntimeError("GeckoTerminal rate limit reached")
+        response.raise_for_status()
+        payload = response.json()
+        if not isinstance(payload, dict):
+            raise RuntimeError("GeckoTerminal returned an invalid response")
+        return payload
+
+    return cached(key, 60, fetch)
+
+
+def _signed_number(value):
+    try:
+        number = float(value)
+        return number if math.isfinite(number) else None
+    except (TypeError, ValueError):
+        return None
+
+
+def build_gecko_new_pools():
+    """Normalize GeckoTerminal's new-pool feed for discovery-only display."""
+    path = "/networks/solana/new_pools"
+    params = {"page": 1, "include": "base_token"}
+    payload = gecko_get(path, params)
+    cache_key = "gecko:" + path + "?include=base_token&page=1"
+    provider_ts = (_cache.get(cache_key) or (time.time(),))[0]
+    provider_age = max(0, int(time.time() - provider_ts))
+    rows = payload.get("data") if isinstance(payload.get("data"), list) else []
+    included = {item.get("id"): item.get("attributes") or {}
+                for item in payload.get("included", [])
+                if isinstance(item, dict) and item.get("id")}
+    tokens_by_mint = {}
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        attrs = row.get("attributes") or {}
+        relations = row.get("relationships") or {}
+        base_ref = ((relations.get("base_token") or {}).get("data") or {})
+        token_attrs = included.get(base_ref.get("id"), {})
+        mint = str(token_attrs.get("address") or attrs.get("base_token_address") or "")
+        if not mint and str(base_ref.get("id") or "").startswith("solana_"):
+            mint = str(base_ref["id"]).split("_", 1)[1]
+        pair = str(attrs.get("address") or row.get("id") or "")
+        if not CA_RE.match(mint) or not CA_RE.match(pair):
+            continue
+        volumes = attrs.get("volume_usd") or {}
+        txns = attrs.get("transactions") or {}
+        changes = attrs.get("price_change_percentage") or {}
+        volume_window = "6h" if _number(volumes.get("h6")) is not None else "24h"
+        volume = _number(volumes.get("h6")) if volume_window == "6h" else _number(volumes.get("h24"))
+        tx_window = "h6" if txns.get("h6") else "h24"
+        tx = txns.get(tx_window) or {}
+        change_window = "h6" if _signed_number(changes.get("h6")) is not None else "h24"
+        change = _signed_number(changes.get(change_window))
+        created = _parse_source_timestamp(attrs.get("pool_created_at"))
+        token = {
+            "ca": mint, "pair": pair,
+            "pair_url": "https://www.geckoterminal.com/solana/pools/" + pair,
+            "symbol": token_attrs.get("symbol") or "?",
+            "name": token_attrs.get("name") or token_attrs.get("symbol") or "",
+            "image": token_attrs.get("image_url") if str(token_attrs.get("image_url") or "").startswith("https://") else None,
+            "price": _number(attrs.get("base_token_price_usd")),
+            "mcap": _number(attrs.get("market_cap_usd")),
+            "fdv": _number(attrs.get("fdv_usd")),
+            "liq": _number(attrs.get("reserve_in_usd")),
+            "liq_source": "GeckoTerminal", "liq_est": False,
+            "vol6": volume or 0.0, "volume_window": volume_window,
+            "chg6": change, "change_window": change_window,
+            "buys6": int(_number(tx.get("buys")) or 0),
+            "sells6": int(_number(tx.get("sells")) or 0),
+            "chg": {}, "vol": {"h24": _number(volumes.get("h24"))},
+            "txns": {}, "created": created, "dex": "GeckoTerminal",
+            "websites": [], "socials": [], "feed_source": "geckoterminal",
+            "market_data_source": "GeckoTerminal", "source_checked_at": provider_ts,
+            "source_age_seconds": provider_age, "feed_stale": provider_age > 60,
+        }
+        previous = tokens_by_mint.get(mint)
+        score = (token["liq"] or 0, token["vol6"] or 0)
+        old_score = ((previous or {}).get("liq") or 0, (previous or {}).get("vol6") or 0)
+        if previous is None or score > old_score:
+            tokens_by_mint[mint] = token
+    result = list(tokens_by_mint.values())
+    result.sort(key=lambda token: (token.get("vol6") or 0, token.get("liq") or 0), reverse=True)
+    return result[:24]
+
+
+def _get_token_from_gecko(ca):
+    """Return a display-only exact-pool GeckoTerminal snapshot when other feeds fail."""
+    path = "/networks/solana/tokens/" + ca + "/pools"
+    params = {"page": 1, "include": "base_token,quote_token"}
+    payload = gecko_get(path, params)
+    rows = payload.get("data") if isinstance(payload.get("data"), list) else []
+    included = {item.get("id"): item.get("attributes") or {}
+                for item in payload.get("included", [])
+                if isinstance(item, dict) and item.get("id")}
+    eligible = []
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        attrs = row.get("attributes") or {}
+        relations = row.get("relationships") or {}
+        base_id = ((relations.get("base_token") or {}).get("data") or {}).get("id")
+        quote_id = ((relations.get("quote_token") or {}).get("data") or {}).get("id")
+        base = included.get(base_id, {})
+        quote = included.get(quote_id, {})
+        base_mint = str(base.get("address") or (str(base_id).split("_", 1)[1] if str(base_id or "").startswith("solana_") else ""))
+        quote_mint = str(quote.get("address") or (str(quote_id).split("_", 1)[1] if str(quote_id or "").startswith("solana_") else ""))
+        is_base, is_quote = ca == base_mint, ca == quote_mint
+        pair = str(attrs.get("address") or row.get("id") or "")
+        if not (is_base or is_quote) or not CA_RE.match(pair):
+            continue
+        eligible.append((row, attrs, base if is_base else quote, is_base, pair))
+    if not eligible:
+        return None
+    row, attrs, token_attrs, is_base, pair = max(
+        eligible, key=lambda item: (_number(item[1].get("reserve_in_usd")) or 0,
+                                   _number((item[1].get("volume_usd") or {}).get("h24")) or 0))
+    volumes = attrs.get("volume_usd") or {}
+    cache_key = "gecko:" + path + "?include=base_token,quote_token&page=1"
+    provider_ts = (_cache.get(cache_key) or (time.time(),))[0]
+    now = time.time()
+    price_field = "base_token_price_usd" if is_base else "quote_token_price_usd"
+    market_cap = _number(attrs.get("market_cap_usd")) if is_base else None
+    fdv = _number(attrs.get("fdv_usd")) if is_base else None
+    pool_rows = [{"address": item[4], "source": "geckoterminal",
+                  "liquidityUSD": _number(item[1].get("reserve_in_usd")),
+                  "selected": item[4] == pair}
+                 for item in eligible]
+    return {
+        "ca": ca, "pair": pair,
+        "pair_url": "https://www.geckoterminal.com/solana/pools/" + pair,
+        "symbol": token_attrs.get("symbol") or "?",
+        "name": token_attrs.get("name") or token_attrs.get("symbol") or "",
+        "image": token_attrs.get("image_url") if str(token_attrs.get("image_url") or "").startswith("https://") else None,
+        "price": _number(attrs.get(price_field)), "mcap": market_cap,
+        "mcap_source": "GeckoTerminal" if market_cap else None,
+        "mcap_type": "MC" if market_cap else "Unavailable",
+        "fdv": fdv, "fdv_source": "GeckoTerminal" if fdv else None,
+        "liq": _number(attrs.get("reserve_in_usd")), "liq_source": "GeckoTerminal",
+        "vol": {"h24": _number(volumes.get("h24"))},
+        "vol6": _number(volumes.get("h6")) or 0.0,
+        "quote_source": "GeckoTerminal", "data_source": "GeckoTerminal",
+        "market_source": "GeckoTerminal", "chart_source": "DexScreener",
+        "quote_ts": provider_ts, "market_checked_at": provider_ts,
+        "source_updated_at": None, "provider_price_age_ms": None,
+        "status": "fallback", "quote_executable": False,
+        "quote_stale": max(0.0, now - provider_ts) > 30,
+        "all_pools": pool_rows, "decimals": None, "price_sol": None,
+    }
 
 
 def scan_traction(tokens):
@@ -1033,11 +1241,17 @@ def scan_traction(tokens):
 
 def build_trending():
     """Build discovery cards; actual token pages and paper fills re-resolve via DexPaprika."""
-    addrs = collect_candidates()
-    if not addrs:
-        return []
-    data = dex_get("/tokens/v1/solana/" + ",".join(addrs))
-    pairs = data.get("pairs") or [] if isinstance(data, dict) else (data or [])
+    primary_error = None
+    try:
+        addrs = collect_candidates()
+        pairs = []
+        if addrs:
+            data = dex_get("/tokens/v1/solana/" + ",".join(addrs))
+            pairs = data.get("pairs") or [] if isinstance(data, dict) else (data or [])
+            if not isinstance(pairs, list):
+                raise RuntimeError("DEX Screener returned an invalid token pool list")
+    except Exception as exc:
+        pairs, primary_error = [], exc
     # The discovery response already contains exact DEX Screener pool rows.
     # Seed the shared per-mint pool cache so opening a token card does not make
     # another request to /token-pairs/v1 (which is commonly rate limited).
@@ -1067,12 +1281,35 @@ def build_trending():
     tokens = [t for t in tokens if t["vol6"] > 0]
     tokens.sort(key=lambda t: t["vol6"], reverse=True)
     tokens = tokens[:24]
-    sp = _sp_cached()
-    if sp is None:
-        cached_background("sol", 3, lambda: get_token(WSOL))
-    for t in tokens:
-        t["grad"] = graduation(t["ca"], t, sp)   # pump.fun curve progress for the coin tiles
-    return tokens
+    if tokens:
+        for token in tokens:
+            token["market_checked_at"] = time.time()
+            token["market_data_source"] = "DexScreener"
+        sp = _sp_cached()
+        if sp is None:
+            cached_background("sol", 3, lambda: get_token(WSOL))
+        for t in tokens:
+            t["grad"] = graduation(t["ca"], t, sp)   # pump.fun curve progress for the coin tiles
+        return tokens
+    try:
+        gecko_tokens = build_gecko_new_pools()
+        if gecko_tokens:
+            app.logger.warning("Discovery is using GeckoTerminal new-pool fallback after DexScreener returned no usable feed")
+            return gecko_tokens
+    except Exception as gecko_error:
+        app.logger.info("GeckoTerminal discovery fallback unavailable: %s", gecko_error)
+        if primary_error:
+            combined = (str(primary_error) + " " + str(gecko_error)).lower()
+            if "rate limit" in combined or "rate-limit" in combined or "429" in combined or "cooldown" in combined:
+                raise RuntimeError("Discovery providers are rate-limited or in cooldown; fallback is unavailable") from primary_error
+            raise RuntimeError("DEX Screener and GeckoTerminal discovery feeds are temporarily unavailable") from primary_error
+        raise
+    if primary_error:
+        primary_text = str(primary_error).lower()
+        if "rate limit" in primary_text or "rate-limit" in primary_text or "429" in primary_text or "cooldown" in primary_text:
+            raise RuntimeError("DEX Screener discovery rate limit is active and GeckoTerminal returned no pools") from primary_error
+        raise RuntimeError("DEX Screener discovery returned no usable pools; GeckoTerminal fallback was empty") from primary_error
+    return []
 
 
 # ---------- API ----------
@@ -1093,10 +1330,20 @@ def api_sol():
 
 @app.route("/api/trending")
 def api_trending():
-    tokens, warming, _, _ = cached_background("trending", 45, build_trending, default=[], empty_ttl=5)
+    tokens, warming, has_cache, cached_at = cached_background(
+        "trending", 45, build_trending, default=[], empty_ttl=30)
     scan_traction_background(tokens)
     response = jsonify(tokens)
     response.headers["X-Feed-Warming"] = "1" if warming else "0"
+    response.headers["X-Feed-Source"] = (tokens[0].get("feed_source") or "dexscreener") if tokens else "unavailable"
+    if cached_at:
+        response.headers["X-Feed-Age"] = str(max(0, int(time.time() - cached_at)))
+    if tokens and tokens[0].get("source_age_seconds") is not None:
+        response.headers["X-Feed-Data-Age"] = str(int(tokens[0]["source_age_seconds"]))
+    retry_after = max(0, int(math.ceil(_backoff.get("trending", 0) - time.time())))
+    if retry_after:
+        response.headers["Retry-After"] = str(retry_after)
+    response.headers["X-Feed-Status"] = "stale" if tokens and tokens[0].get("feed_stale") else "refreshing" if warming else "ready" if has_cache else "unavailable"
     response.headers["Cache-Control"] = "no-store, max-age=0"
     return response
 
@@ -1104,7 +1351,7 @@ def api_trending():
 @app.get("/api/traction-alerts")
 def api_traction_alerts():
     # The same cached discovery scan powers cards and alerts; this avoids an API call per user.
-    tokens, warming, _, _ = cached_background("trending", 45, build_trending, default=[], empty_ttl=5)
+    tokens, warming, _, _ = cached_background("trending", 45, build_trending, default=[], empty_ttl=30)
     scan_traction_background(tokens)
     con = db()
     try:
@@ -1232,7 +1479,14 @@ def api_mcap_refresh(ca):
         quote_source="DexScreener" if using_fallback else "DexPaprika",
         market_source=quote.get("market_source"), status="fallback" if using_fallback else "live",
         market_checked_at=quote.get("market_checked_at"), chart_source="DexScreener",
-        quote_stale=bool(using_fallback and time.time() - stamp > 30),
+        quote_stale=bool((using_fallback and time.time() - stamp > 30)
+                         or (not using_fallback and (_number(quote.get("provider_price_age_ms")) is None
+                             or quote.get("provider_price_age_ms") > PAPRIKA_MAX_PRICE_AGE * 1000))),
+        data_status=("stale" if ((using_fallback and time.time() - stamp > 30)
+                                 or (not using_fallback and (_number(quote.get("provider_price_age_ms")) is None
+                                     or quote.get("provider_price_age_ms") > PAPRIKA_MAX_PRICE_AGE * 1000)))
+                     else "fallback" if using_fallback
+                     else "delayed" if (_number(quote.get("provider_price_age_ms")) or 0) > 10000 else "live"),
         quote_age_ms=max(0, int((time.time() - stamp) * 1000)),
         quote_executable=not using_fallback, ts=stamp, price_ts=quote.get("price_ts"),
         provider_price_age_ms=quote.get("provider_price_age_ms"), vol=quote.get("vol"),
@@ -1394,13 +1648,17 @@ def api_token(ca):
         t["quote_age_ms"] = int(fetch_age * 1000)
         t["quote_stale"] = bool(fetch_age > 30 or not _number(t.get("price")))
         t["provider_price_age_ms"] = None
+        t["data_status"] = "stale" if t["quote_stale"] else "fallback"
     else:
         t["ts"] = quote_ts if quote_ts is not None else time.time()
         fetch_age = max(0.0, time.time() - t["ts"])
         source_age = max(0.0, time.time() - float(t.get("price_ts") or 0)) if t.get("price_ts") else 10**9
         t["quote_age_ms"] = int(fetch_age * 1000)
         t["provider_price_age_ms"] = int(source_age * 1000)
-        t["quote_stale"] = bool(fetch_age > 10 or source_age > PAPRIKA_MAX_PRICE_AGE)
+        # Local response-cache age does not make the provider observation old.
+        # Use the source timestamp for market freshness consistently.
+        t["quote_stale"] = bool(source_age > PAPRIKA_MAX_PRICE_AGE or not _number(t.get("price")))
+        t["data_status"] = "stale" if t["quote_stale"] else "delayed" if source_age > 10000 else "live"
     t["refreshing"] = warming
     t["data_source"] = t.get("quote_source") or "DexPaprika"
     t["quote_executable"] = bool(
@@ -2063,7 +2321,7 @@ def get_prices(cas):
             mark["quote_age_ms"] = int(age * 1000)
             mark["provider_price_age_ms"] = int(source_age * 1000)
             mark["quote_ts"] = time.time() - age
-            mark["quote_stale"] = age > 10 or source_age > PAPRIKA_MAX_PRICE_AGE
+            mark["quote_stale"] = source_age > PAPRIKA_MAX_PRICE_AGE or not _number(mark.get("price"))
             return ca, mark
         except Exception as exc:
             app.logger.debug("Portfolio mark unavailable for %s: %s", ca, exc)
@@ -5137,7 +5395,7 @@ def start_render_cache_warmer():
                     settle_rewards()
                     last_reward_settle = time.time()
                 cached_background("sol", 3, lambda: get_token(WSOL))
-                cached_background("trending", 45, build_trending, default=[], empty_ttl=5)
+                cached_background("trending", 45, build_trending, default=[], empty_ttl=30)
                 cached_background("board:all", 15, alltime_board, default=[])
                 board = _cache.get("leaderboard:api")
                 if not board or time.time() - board[0] >= 8:

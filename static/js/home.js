@@ -106,21 +106,33 @@ async function loadTrend() {
     const r = await fetch("/api/trending", { cache: "no-store" });
     const list = await r.json();
     const warming = r.headers.get("X-Feed-Warming") === "1";
-    $("homeTrend").innerHTML = Array.isArray(list) && list.length
-      ? list.slice(0, 8).map((t, i) => tokenCard(t, i, true)).join("")
-      : '<div class="empty">Live market activity will appear here.</div>';
+    const hasList = Array.isArray(list) && list.length > 0;
+    if (hasList) $("homeTrend").innerHTML = list.slice(0, 8).map((t, i) => tokenCard(t, i, true)).join("");
     const state = $("homeFeedState");
-    state.hidden = Array.isArray(list) && list.length > 0;
+    state.hidden = hasList && !warming && r.headers.get("X-Feed-Source") !== "geckoterminal";
     if (!state.hidden) {
-      state.textContent = warming ? "Connecting to live markets · refreshing in the background" : "No recent market activity · checking again shortly";
-      nextDelay = warming ? 2500 : 8000;
+      const retry = Math.max(0, Number(r.headers.get("Retry-After") || 0)) * 1000;
+      const feedAgeHeader = r.headers.get("X-Feed-Data-Age");
+      const feedAge = feedAgeHeader == null ? NaN : Number(feedAgeHeader);
+      const ageText = Number.isFinite(feedAge) ? ` · source data ${feedAge}s old` : "";
+      const cachedAgeHeader = r.headers.get("X-Feed-Age");
+      const cachedAge = cachedAgeHeader == null ? NaN : Number(cachedAgeHeader);
+      const cachedAgeText = Number.isFinite(cachedAge) ? ` · cached ${cachedAge}s` : "";
+      const feedStale = r.headers.get("X-Feed-Status") === "stale";
+      state.textContent = r.headers.get("X-Feed-Source") === "geckoterminal"
+        ? "DEX Screener is rate-limited · showing " + (feedStale ? "stale " : "") + "GeckoTerminal new pools" + ageText
+        : hasList ? "Refreshing market list in the background · last usable list remains visible" + cachedAgeText
+        : warming ? "Connecting to live markets · showing provider data as soon as available"
+        : "No recent market activity · checking again shortly";
+      nextDelay = retry ? Math.max(5000, Math.min(60000, retry)) : warming ? 5000 : 15000;
     }
+    if (!hasList && !$("homeTrend").children.length) $("homeTrend").innerHTML = '<div class="empty">Live market activity will appear here.</div>';
     fixImgs($("homeTrend"));
     refreshCardMarketCaps();
   } catch (e) {
     $("homeFeedState").hidden = false;
     $("homeFeedState").textContent = "Market feed is reconnecting · this page is still ready to use";
-    nextDelay = 5000;
+    nextDelay = 15000;
   } finally {
     trendBusy = false;
     clearTimeout(trendRetry);
