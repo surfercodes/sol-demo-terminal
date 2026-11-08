@@ -3560,6 +3560,8 @@ def api_demo_quote():
         with _demo_quotes_lock:
             _demo_quotes[quote_id] = quote_record
         impact = _number(raw_quote.get("priceImpactPct"))
+        if impact is not None:
+            impact = abs(impact)  # Jupiter signs adverse impact negative; show the size
         return jsonify(
             ok=True, quote_id=quote_id, side=side, symbol=quote_record["symbol"],
             input_amount=quote_record["requested_amount"], input_unit=unit,
@@ -3573,6 +3575,11 @@ def api_demo_quote():
         )
     except (ValueError, InvalidOperation) as exc:
         return jsonify(error=str(exc)), 400
+    except RuntimeError as exc:
+        # RuntimeErrors here are our own provider-status messages (stale pool, rate
+        # limit, cooldown), so show the reason instead of a generic failure.
+        app.logger.info("Indicative Jupiter quote unavailable for %s: %s", ca, exc)
+        return jsonify(error=str(exc)[:200] + " Demo confirmation is disabled."), 503
     except Exception as exc:
         app.logger.info("Indicative Jupiter quote unavailable for %s: %s", ca, exc)
         return jsonify(error="No valid indicative Jupiter quote is available. Demo confirmation is disabled."), 503

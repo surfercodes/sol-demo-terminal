@@ -15,6 +15,13 @@ Changes to `app.py` and tests. Everything is additive; no schema changes.
   amount rounded down to 6 places).
 - **Failing unit test**: `simulated_fill_price` intentionally returns `Decimal`; the test compared it to a float.
 
+## v8 addition
+- **"Jupiter quote price impact is invalid".** The validator rejected any negative `priceImpactPct`, but
+  Jupiter reports adverse impact as a negative fraction (its docs example is `-0.000131...`), so most real
+  quotes failed. It now checks the magnitude (still rejects anything beyond 100%) and the UI shows the size.
+- The quote endpoint now returns the real reason for provider failures (stale pool, rate limit, cooldown)
+  instead of one generic message.
+
 ## Added
 - Rate limits: login, signup, tips (see `DEPLOYMENT.md`).
 - Same-origin check on state-changing `/api/*` requests (Origin / Sec-Fetch-Site).

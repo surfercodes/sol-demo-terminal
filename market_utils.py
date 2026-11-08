@@ -63,10 +63,15 @@ def validate_jupiter_quote(payload, input_mint, output_mint, input_raw, requeste
             raise ValueError("Jupiter quote has an invalid %s" % name)
     if now - requested_at > 15 or now < requested_at:
         raise ValueError("Jupiter quote expired")
+    # Jupiter reports impact as a signed fraction (adverse impact is NEGATIVE, e.g.
+    # "-0.00013" = -0.013%), so validate the magnitude, not the sign.
     impact = payload.get("priceImpactPct")
     if impact is not None:
-        parsed = decimal_value(impact)
-        if parsed < 0 or parsed > 1:
+        try:
+            parsed = decimal_value(impact)
+        except ValueError:
+            raise ValueError("Jupiter quote price impact is invalid")
+        if abs(parsed) > 1:
             raise ValueError("Jupiter quote price impact is invalid")
     if payload.get("error") or payload.get("errorMessage"):
         raise ValueError("Jupiter quote is unavailable")

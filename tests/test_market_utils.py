@@ -31,6 +31,21 @@ class PrecisionTests(unittest.TestCase):
 
 
 class ProviderValidationTests(unittest.TestCase):
+    def test_jupiter_quote_accepts_negative_price_impact(self):
+        # Jupiter documents adverse impact as a negative fraction.
+        quote = {"inputMint": "SOL", "outputMint": "TOKEN", "inAmount": "1000000000",
+                 "outAmount": "2500000", "priceImpactPct": "-0.0001311599520149334"}
+        validate_jupiter_quote(quote, "SOL", "TOKEN", "1000000000", 100, 105)
+        quote["priceImpactPct"] = "-0.4"
+        validate_jupiter_quote(quote, "SOL", "TOKEN", "1000000000", 100, 105)
+
+    def test_jupiter_quote_rejects_extreme_or_garbage_price_impact(self):
+        base = {"inputMint": "SOL", "outputMint": "TOKEN", "inAmount": "1000000000", "outAmount": "2500000"}
+        for bad in ("-1.5", "2", "abc", "NaN"):
+            with self.assertRaises(ValueError):
+                validate_jupiter_quote(dict(base, priceImpactPct=bad), "SOL", "TOKEN", "1000000000", 100, 105)
+        validate_jupiter_quote(dict(base), "SOL", "TOKEN", "1000000000", 100, 105)  # absent is allowed
+
     def test_jupiter_quote_requires_matching_mints_and_amount(self):
         quote = {"inputMint": "SOL", "outputMint": "TOKEN", "inAmount": "1000000000",
                  "outAmount": "2500000", "priceImpactPct": "0.01"}
