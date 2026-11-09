@@ -67,6 +67,7 @@ PAPRIKA_API = os.environ.get("DEXPAPRIKA_API_BASE_URL", "https://api.dexpaprika.
 PAPRIKA_MAX_PRICE_AGE = 120  # The free tier lags 15-60s and quiet pump.fun pools can go minutes between trades; 30s rejected nearly everything.
 DEXPAPRIKA_STREAM = "https://streaming.dexpaprika.com/sse/reserves"
 DEXSCREENER_MARKET_TTL = 15
+MARKET_CAP_DISPLAY_MAX_AGE = 300  # display-only; trading checks keep their own stricter limits
 WSOL = "So11111111111111111111111111111111111111112"
 CA_RE = re.compile(r"^[1-9A-HJ-NP-Za-km-z]{32,44}$")
 PROFILE_THEME_IDS = ("theme_slate", "theme_ocean", "theme_ember", "theme_gold", "theme_legend", "theme_sunset", "theme_cyber", "theme_mint", "theme_violet", "theme_kryptoing", "theme_atlas")
@@ -809,6 +810,8 @@ def sol_usd_reference():
         if hit and now - hit[0] <= hit_ttl and _sol_reference_is_usable(hit[1], now):
             return hit[1]
         try:
+            if time.monotonic() < _paprika_cooldown_until:
+                raise RuntimeError("DexPaprika is in rate-limit cooldown; using Jupiter reference")
             snapshot = _sol_usd_pool_quote(force_pools=False)
             _cache_set("sol", snapshot)
             return snapshot
@@ -1502,7 +1505,7 @@ def api_market_caps():
         cache_entry = _cache.get(cache_key)
         fetched_at = int(cache_entry[0]) if cache_entry else checked_at
         checked_at = fetched_at
-        is_stale = int(time.time()) - fetched_at > 60
+        is_stale = int(time.time()) - fetched_at > MARKET_CAP_DISPLAY_MAX_AGE
         for address in cas:
             eligible = [row for row in pairs
                         if address in (str((row.get("baseToken") or {}).get("address") or ""),
