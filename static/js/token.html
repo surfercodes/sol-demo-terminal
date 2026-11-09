@@ -1,0 +1,189 @@
+{% extends "base.html" %}
+{% block title %}Token · SOL Demo{% endblock %}
+{% block bodyclass %}tokpage{% endblock %}
+{% block content %}
+<div id="tk" data-ca="{{ ca }}">
+
+  <!-- phone top bar -->
+  <div class="tk-top">
+    <a class="back" href="/discover" aria-label="Back">‹</a>
+    <span class="tt-sym" id="topSym">–</span>
+    <span class="tt-age" id="topAge"></span>
+    <span class="grow"></span>
+    <button class="ibtn" id="searchTop" aria-label="Search"><svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="M20 20l-4-4"/></svg></button>
+    <button class="ibtn" id="starBtn" aria-label="Watchlist"><svg viewBox="0 0 24 24"><path d="M12 3l2.7 5.6 6.1.9-4.4 4.3 1 6.1L12 17l-5.4 2.9 1-6.1-4.4-4.3 6.1-.9z"/></svg></button>
+    <button class="ibtn" id="shareTop" aria-label="Share"><svg viewBox="0 0 24 24"><path d="M12 16V4M7 9l5-5 5 5M5 14v5a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-5"/></svg></button>
+  </div>
+
+  <div class="tk-head">
+    <div class="tk-id">
+      <a class="back" href="/discover" aria-label="Back">‹</a>
+      <div id="tkImg"></div>
+      <div class="tk-names">
+        <div class="tk-sym" id="tkSym">Loading…</div>
+        <button class="cabtn" id="tkName" type="button" title="Copy contract address"></button>
+      </div>
+    </div>
+    <div class="tk-price">
+      <div class="px" id="tkMc">–</div>
+      <div class="px2"><span id="tkPrice">–</span><span id="tkChg"></span></div>
+      <div class="tk-mc-refresh-row"><div class="quote-source" id="quoteSource">CHECKING QUOTE</div><button class="tk-mc-refresh" id="tkMcRefresh" type="button" aria-label="Refresh current pool quote" title="Refresh current pool quote"><span aria-hidden="true">↻</span><small>Refresh Quote</small></button></div>
+    </div>
+  </div>
+  <div class="err" id="tkErr"></div>
+
+  <div class="tk-snapshot" aria-label="Live token metrics">
+    <div class="tk-snap"><span>Market cap</span><b id="snapMc">–</b></div>
+    <div class="tk-snap"><span>Liquidity</span><b id="snapLiq">–</b><small id="snapLiqSource">LIVE POOL</small></div>
+    <div class="tk-snap"><span>24h volume</span><b id="snapVol">–</b></div>
+    <div class="tk-snap"><span>24h change</span><b id="snapChg">–</b></div>
+  </div>
+
+
+  <div class="tk-grid">
+    <section class="tk-left">
+      <div class="chartbox">
+        <iframe id="chart" title="Live market-cap candlestick chart" loading="eager" allow="clipboard-write"></iframe>
+        <div class="tk-loading" id="tkLoading" role="status" aria-live="polite">
+          <span class="tk-spinner" aria-hidden="true"></span>
+          <b id="tkLoadTitle">Connecting to live market data</b>
+          <small id="tkLoadNote">The DexScreener chart and DexPaprika pool quote load independently. New or low-activity pools may not be indexed yet.</small>
+          <i class="tk-load-track" aria-hidden="true"><i></i></i>
+        </div>
+        <div class="pro" id="proChart" hidden></div>
+        <div class="pro-note" id="proNote" hidden></div>
+        <div class="trade-stage" id="tradeStage" aria-live="polite" aria-atomic="true"></div>
+        <a class="lwc-credit" id="lwcCredit" href="https://www.tradingview.com/" target="_blank" rel="noopener noreferrer" hidden>Charts by TradingView</a>
+      </div>
+      <div class="ctf" id="ctf">
+        <span class="cmode" id="cmode"><button data-m="live" class="on">Live MC</button><button data-m="pro">Pro price candles</button></span>
+        <button data-i="1" class="on">1m</button><button data-i="5">5m</button>
+        <button data-i="15">15m</button><button data-i="60">1h</button><button data-i="240">4h</button>
+      </div>
+
+      <!-- Position insight lives under the chart, away from the BUY/SELL controls. -->
+      <div class="pos" id="posBox" hidden>
+        <div class="pos-top"><span class="live"><i></i> Open position</span><button class="mini" id="posShare" type="button">Share</button></div>
+        <div class="pos-row2">
+          <div class="pos-big" id="posVal">–</div>
+          <div class="pos-r"><div id="posPnl">–</div><b class="pct" id="posPct">–</b></div>
+        </div>
+        <div class="pos-hold"><span id="posTok">–</span><span class="mult" id="posMult">–</span></div>
+        <div class="pos-track"><div id="posTrack"></div><i></i></div>
+        <div class="pos-grid">
+          <div><span>Entry MC</span><b id="posEntry">–</b></div>
+          <div><span>Current MC</span><b id="posNow">–</b></div>
+          <div><span>Invested</span><b id="posInv">–</b></div>
+        </div>
+        <div class="risk-panel" id="riskPanel">
+          <div class="risk-title"><b>Exit protection</b><small>Paper position · auto-checks while you're online</small></div>
+          <div class="risk-fields">
+            <label>Stop loss <span>%</span><input id="slPct" type="number" inputmode="decimal" min="0.5" max="99" step="0.1" placeholder="e.g. 15"></label>
+            <label>Take profit <span>%</span><input id="tpPct" type="number" inputmode="decimal" min="0.5" max="10000" step="0.1" placeholder="e.g. 50"></label>
+          </div>
+          <div class="risk-actions"><button class="risk-save" id="riskSave" type="button">Save levels</button><button class="risk-clear" id="riskClear" type="button">Clear</button></div>
+          <div class="risk-summary" id="riskSummary">No exit levels set</div>
+        </div>
+      </div>
+
+      <div class="stabs" id="stabs">
+        <button data-t="secStats" class="on">Stats</button><button data-t="secInfo">Info</button>
+      </div>
+
+      <div class="sec" id="secStats">
+        <div class="tabs" id="tfTabs">
+          <button data-tf="m5">5m</button><button data-tf="h1" class="on">1h</button>
+          <button data-tf="h6">6h</button><button data-tf="h24">24h</button>
+        </div>
+        <div class="stats">
+          <div class="stat"><span>Market cap</span><b id="sMc">–</b></div>
+          <div class="stat"><span>Liquidity</span><b id="sLiq">–</b></div>
+          <div class="stat"><span>Volume</span><b id="sVol">–</b></div>
+          <div class="stat"><span>Price change</span><b id="sChg">–</b></div>
+        </div>
+        <div class="press">
+          <div class="press-top"><span>Buy / Sell pressure</span><span id="pTx">–</span></div>
+          <div class="bar"><div class="buy" id="pBuy"></div><div class="sell" id="pSell"></div></div>
+          <div class="press-bot"><span class="up" id="pBuyTxt">–</span><span class="dn" id="pSellTxt">–</span></div>
+        </div>
+        <div class="miles">
+          <div class="mile"><span id="mAthTitle">Available pool-history high</span><b id="mAth">N/A</b><small id="mAthSub"></small></div>
+          <div class="mile">
+            <div class="press-top"><span>Graduation progress</span><b class="inl" id="mGradPct">–</b></div>
+            <div class="grad"><div id="mGradBar" style="width:0"></div></div>
+            <small id="mGradSub"></small>
+          </div>
+        </div>
+      </div>
+
+      <div class="sec off" id="secInfo">
+        <div class="info">
+          <div class="info-row"><span>Contract</span>
+            <span class="mono small" id="iCa"></span><button class="mini" id="copyCa">Copy</button></div>
+          <div class="info-row"><span>Age</span><b id="iAge">–</b></div>
+          <div class="info-row"><span>DEX</span><b id="iDex">–</b></div>
+          <div class="info-row"><span>Links</span><span id="iLinks">–</span></div>
+        </div>
+      </div>
+    </section>
+
+    <aside class="tk-right">
+      <div class="trade" id="tradeBox">
+        <div class="trade-head">
+          <div><span class="trade-kicker">PAPER EXECUTION</span><h3>Trade terminal</h3></div>
+          <span class="trade-live"><i></i> SIMULATED</span>
+        </div>
+        <div class="sheet-grab"><i></i><button id="sheetClose" aria-label="Close">×</button></div>
+        <div class="ttabs">
+          <button id="tabBuy" class="on">Buy</button><button id="tabSell">Sell</button>
+        </div>
+        <div class="trade-wallet">
+          <div class="bal"><span>Demo balance</span><b id="balTxt">–</b></div>
+          <div class="bal"><span>You hold</span><b id="holdTxt">0</b></div>
+        </div>
+
+        <label class="lbl" id="amtLbl">Amount</label>
+        <div class="amt">
+          <input id="amt" type="number" inputmode="decimal" min="0" step="any" placeholder="0.00">
+          <span id="amtUnit">SOL</span>
+        </div>
+        <div class="quick" id="quick"></div>
+        <div class="maxhint" id="maxHint"></div>
+        <div class="tk-quote-note" id="tkQuoteDisclosure" role="note">Market information is matched to the selected pool using DexPaprika and DEX Screener. The indicative Jupiter quote expires after 15 seconds and is not a transaction. Data can be delayed; market cap remains unavailable unless a provider reports it.</div>
+
+        <div class="recv"><span id="recvLbl">You receive ≈</span><b id="recvTxt">–</b></div>
+        <div class="demo-quote-review" id="demoQuoteReview" hidden role="status" aria-live="polite"></div>
+        <button class="act buy" id="act">
+          <span class="lbl" id="actTxt">Buy</span>
+          <span class="fx l"><span class="spin"></span></span>
+          <span class="fx t"><svg class="tick" viewBox="0 0 24 24"><path d="M5 13l4 4L19 7"/></svg></span>
+        </button>
+        <div class="hint">Orders use a fresh Jupiter Swap API V2 indicative quote for display, then update demo balances only. No wallet, signing, or real transaction is involved. $0.10 demo fee per order.</div>
+        <div class="tbond"><div class="press-top"><span>Bonding curve</span><b id="tgPct">–</b></div>
+          <div class="grad"><div id="tgBar" style="width:0"></div></div></div>
+      </div>
+
+    </aside>
+  </div>
+
+  <section class="tk-community" id="tkCommunity" aria-labelledby="tkCommunityTitle">
+    <div class="tk-community-head"><div><span class="tk-community-kicker">COMMUNITY PULSE</span><h2 id="tkCommunityTitle">People around this token</h2><p>Demo accounts holding it or marking it as one to watch.</p></div><button class="tk-interest-btn" id="tkInterestBtn" type="button" aria-pressed="false">＋ I'm interested</button></div>
+    <div class="tk-community-counts"><span><b id="tkHolderCount">—</b> holders</span><span><b id="tkInterestedCount">—</b> interested</span><span class="tk-community-updated" id="tkCommunityUpdated">Updating…</span></div>
+    <div class="tk-community-grid"><section><h3>Holding this token</h3><div class="tk-community-list" id="tkHolders"><span class="tk-community-empty">Loading holders…</span></div></section><section><h3>Want to keep an eye on it</h3><div class="tk-community-list" id="tkInterested"><span class="tk-community-empty">Loading interested users…</span></div></section></div>
+    <div class="tk-community-note">Community activity is self-reported and based on demo accounts. It is not a buy/sell signal.</div>
+  </section>
+</div>
+
+<!-- phone: sticky Buy / Sell / quick-buy bar + slide-up trade sheet -->
+<div class="abar">
+  <button class="ab buy" id="abBuy">Buy</button>
+  <button class="ab sell" id="abSell">Sell</button>
+  <button class="ab bolt" id="bolt" aria-label="Quick buy 0.1 SOL">
+    <span class="lbl">⚡</span>
+    <span class="fx l"><span class="spin"></span></span>
+    <span class="fx t"><svg class="tick" viewBox="0 0 24 24"><path d="M5 13l4 4L19 7"/></svg></span>
+  </button>
+</div>
+<div class="sheet-bg" id="sheetBg"></div>
+{% endblock %}
+{% block scripts %}<script src="{{ url_for('static', filename='js/token.js', v=45) }}"></script>{% endblock %}
