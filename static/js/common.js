@@ -311,16 +311,20 @@ window.openTipModal = function(username) {
 // ---- live SOL price in the header (every 12 seconds to reduce API and DB pressure) ----
 window.SOL_PRICE_TS = 0;
 window.SOL_PRICE_SOURCE = null;
+window.SOL_PRICE_MAX_AGE_MS = 75000;
 async function updateSol() {
   try {
     const r = await fetch("/api/sol", { cache: "no-store" });
     if (!r.ok) throw new Error("SOL reference quote unavailable");
     const d = await r.json();
-    const maxAge = d.source === "DexPaprika" ? 30000 : 12000;
+    // The server refreshes this shared reference once per minute. Accept its
+    // full validated cache lifetime instead of rejecting Jupiter after 12s.
+    const maxAge = d.source === "DexPaprika" ? 90000 : 75000;
     const usable = Number.isFinite(Number(d.price)) && Number(d.price) > 0
       && !d.quote_stale && Number(d.quote_age_ms) <= maxAge;
     window.SOL_PRICE = usable ? Number(d.price) : null;
     window.SOL_PRICE_TS = usable ? Date.now() : 0;
+    window.SOL_PRICE_MAX_AGE_MS = maxAge;
     window.SOL_PRICE_SOURCE = usable ? (d.source || "Market-data provider") : null;
     const priceNode = document.querySelector("#solPrice .sol-live-price");
     const labelNode = document.querySelector("#solPrice .sol-live-label");
@@ -336,7 +340,8 @@ async function updateSol() {
     document.dispatchEvent(new Event("solprice"));
   } catch (e) {
     // Do not let a failed refresh leave an old SOL/USD conversion looking current.
-    if (!window.SOL_PRICE_TS || Date.now() - window.SOL_PRICE_TS > 15000) {
+    const allowedAge = Number(window.SOL_PRICE_MAX_AGE_MS) || 75000;
+    if (!window.SOL_PRICE_TS || Date.now() - window.SOL_PRICE_TS > allowedAge) {
       window.SOL_PRICE = null;
       window.SOL_PRICE_SOURCE = null;
       const priceNode = document.querySelector("#solPrice .sol-live-price");
@@ -817,7 +822,7 @@ async function refreshCardMarketCaps() {
   } finally { cardMcapBusy = false; }
 }
 setTimeout(refreshCardMarketCaps, 1200);
-setInterval(refreshCardMarketCaps, 30000);
+setInterval(refreshCardMarketCaps, 60000);
 document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") refreshCardMarketCaps(); });
 
 // Global presence uses the same heartbeat freshness window as the API's online status.
