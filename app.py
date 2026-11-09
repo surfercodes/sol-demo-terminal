@@ -77,13 +77,14 @@ PAPRIKA_MAX_PRICE_AGE = min(120, max(30, PAPRIKA_MAX_PRICE_AGE))
 SOL_REFERENCE_REFRESH_SECONDS = 60
 SOL_REFERENCE_MAX_AGE_SECONDS = SOL_REFERENCE_REFRESH_SECONDS + 15
 SOL_REFERENCE_MAX_PROVIDER_AGE_SECONDS = 30
-# Stay below the provider's free limits in both modes: the free API key allows
-# 30 REST calls/minute; keyless access allows 15/minute. Keep extra headroom for
-# traffic outside this process and reserve capacity for direct user actions.
+# DexPaprika's current free-key ceiling is 30 REST calls/minute. Keep this
+# process below that ceiling and reserve six calls/minute for direct user actions.
+# The wider non-interactive allowance helps token pages refresh under a small
+# concurrent beta without removing the background-request guard.
 PAPRIKA_HAS_API_KEY = bool(os.environ.get("DEXPAPRIKA_API_KEY", "").strip())
-PAPRIKA_REQUESTS_PER_MINUTE = 20 if PAPRIKA_HAS_API_KEY else 12
+PAPRIKA_REQUESTS_PER_MINUTE = 24 if PAPRIKA_HAS_API_KEY else 12
 PAPRIKA_BACKGROUND_REQUESTS_PER_MINUTE = 6 if PAPRIKA_HAS_API_KEY else 3
-PAPRIKA_NONINTERACTIVE_REQUESTS_PER_MINUTE = 14 if PAPRIKA_HAS_API_KEY else 8
+PAPRIKA_NONINTERACTIVE_REQUESTS_PER_MINUTE = 18 if PAPRIKA_HAS_API_KEY else 8
 PAPRIKA_INTERACTIVE_WAIT_SECONDS = 2.0
 # Streaming reserve updates consume monthly free credits per delivered event.
 # Keep REST polling as the free-beta default; explicitly opt in only after
@@ -94,7 +95,8 @@ POSITION_FALLBACK_REFRESH_SECONDS = 60
 PAPRIKA_TRACKER_FALLBACKS_PER_CYCLE = 1
 DEXPAPRIKA_STREAM = "https://streaming.dexpaprika.com/sse/reserves"
 DEXSCREENER_MARKET_TTL = 60
-MARKET_CAP_DISPLAY_MAX_AGE = 300  # display-only; trading checks keep their own stricter limits
+DEXSCREENER_FALLBACK_MAX_AGE_SECONDS = DEXSCREENER_MARKET_TTL + 15
+MARKET_CAP_DISPLAY_MAX_AGE = 120  # discovery cards mark last-known caps stale after two minutes
 WSOL = "So11111111111111111111111111111111111111112"
 CA_RE = re.compile(r"^[1-9A-HJ-NP-Za-km-z]{32,44}$")
 PROFILE_THEME_IDS = ("theme_slate", "theme_ocean", "theme_ember", "theme_gold", "theme_legend", "theme_sunset", "theme_cyber", "theme_mint", "theme_violet", "theme_kryptoing", "theme_atlas")
@@ -1086,8 +1088,10 @@ def _get_token_from_paprika(ca, pool_rows=None, dex_pairs=None, dex_pairs_error=
     if not pair:
         return None
     quote_key = "paprika:display-pool:" + ca + ":" + pair
-    quote = cached(quote_key, 20, lambda: _paprika_quote_from_pool(
-        ca, pair, pool_rows=pools, require_fresh=False))
+    # Work on a local copy: the cached raw DexPaprika quote must not be mutated
+    # into a DEX Screener fallback, or later refreshes cannot re-evaluate it.
+    quote = dict(cached(quote_key, 20, lambda: _paprika_quote_from_pool(
+        ca, pair, pool_rows=pools, require_fresh=False)))
     dex_pair = exact_dexscreener_pool(ca, pair, rows=dex_pairs)
     if dex_pair:
         ds_mcap = _number(dex_pair.get("marketCap"))
@@ -1118,6 +1122,37 @@ def _get_token_from_paprika(ca, pool_rows=None, dex_pairs=None, dex_pairs_error=
         quote["market_source"] = "DexScreener"
         market_cache = _cache.get("dexscreener:pools:" + ca)
         quote["market_checked_at"] = market_cache[0] if market_cache else time.time()
+
+    # DexPaprika's free tier can deliver data up to 60 seconds behind, and a
+    # quiet pool may not receive a new price_time for longer. If its exact-pool
+    # timestamp is beyond our freshness limit, use the same exact DEX Screener
+    # pair for a display-only reference. Never mark that fallback executable:
+    # simulated orders still require a separately validated Jupiter quote.
+    paprika_age_ms = _number(quote.get("provider_price_age_ms"))
+    if (dex_pair and paprika_age_ms is not None
+            and paprika_age_ms > PAPRIKA_MAX_PRICE_AGE * 1000):
+        market_cache = _cache.get("dexscreener:pools:" + ca)
+        if market_cache:
+            market_checked_at = float(market_cache[0])
+            fallback_age = max(0.0, time.time() - market_checked_at)
+            fallback_snapshot = _dexscreener_token_snapshot(ca, dex_pair, market_checked_at)
+            fallback_price = _number((fallback_snapshot or {}).get("price"))
+            if (fallback_price and fallback_price > 0
+                    and fallback_age <= DEXSCREENER_FALLBACK_MAX_AGE_SECONDS):
+                quote.update({
+                    "price": fallback_price,
+                    "quote_source": "DEX Screener",
+                    "data_source": "DEX Screener",
+                    "quote_ts": market_checked_at,
+                    "price_ts": None,
+                    "source_updated_at": None,
+                    "provider_price_age_ms": None,
+                    "quote_executable": False,
+                    "quote_stale": fallback_age > DEXSCREENER_FALLBACK_MAX_AGE_SECONDS,
+                    "status": "fallback",
+                    "display_fallback_reason": "DexPaprika selected-pool timestamp is delayed",
+                })
+
     quote["mcap_type"] = quote.get("mcap_type") or ("MC" if quote.get("mcap") is not None else "Unavailable")
     quote["all_pools"] = [{"address": str(row.get("id") or ""), "source": "dexpaprika",
                            "liquidityUSD": liq(row)} for row in pools if row.get("id")]
@@ -1948,7 +1983,9 @@ def api_token(ca):
         t["ts"] = _number(t.get("quote_ts")) or quote_ts or time.time()
         fetch_age = max(0.0, time.time() - t["ts"])
         t["quote_age_ms"] = int(fetch_age * 1000)
-        t["quote_stale"] = bool(fetch_age > 30 or not _number(t.get("price")))
+        fallback_max_age = (DEXSCREENER_FALLBACK_MAX_AGE_SECONDS
+                            if str(t.get("quote_source") or "").lower() == "dex screener" else 30)
+        t["quote_stale"] = bool(fetch_age > fallback_max_age or not _number(t.get("price")))
         t["provider_price_age_ms"] = None
         t["data_status"] = "stale" if t["quote_stale"] else "fallback"
     else:
