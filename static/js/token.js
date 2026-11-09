@@ -50,7 +50,7 @@ function marketSnapshotCurrent() {
 function marketCapView() {
   if (T) rememberMarketCap(T);
   const marketAge = marketSnapshotAge();
-  if (T && Number(T.mcap) > 0 && marketAge != null && marketAge <= 60) {
+  if (T && Number(T.mcap) > 0 && marketAge != null && marketAge <= 300) {
     return { value: Number(T.mcap), stale: false, source: T.mcap_source || T.market_source || "Market-data provider", age: marketAge };
   }
   if (lastKnownMcap && (!T || !T.pair || lastKnownMcap.pair === String(T.pair))) {
@@ -633,13 +633,16 @@ async function requestDemoQuote(order, btn) {
     activeDemoQuote = { ...result.data, order: { ...order }, idempotency_key: idempotencyKey() };
     const review = $("demoQuoteReview");
     const fill = Number(result.data.simulated_fill_price);
+    const fillText = (window.CUR === "SOL" && window.SOL_PRICE)
+      ? (fill / window.SOL_PRICE).toPrecision(4) + " SOL"
+      : fmtPrice(fill);
     const impact = result.data.price_impact_pct == null ? "Unavailable" : Number(result.data.price_impact_pct).toFixed(3) + "%";
     const output = order.side === "buy"
       ? compact(result.data.output_tokens) + " " + (result.data.symbol || T.symbol)
       : money(result.data.output_sol) + " SOL";
     const solRef = result.data.sol_price_source ? ` · SOL/USD ${esc(result.data.sol_price_source)}${result.data.sol_price_status === "fallback" ? " fallback" : result.data.sol_price_status === "delayed" ? " delayed" : ""}` : "";
     const expiresIn = Math.max(1, Math.ceil(Number(result.data.expires_at) - Date.now() / 1000));
-    review.innerHTML = `<b>Indicative quote · simulated only</b><span>Simulated Fill Price: ${money(fill)} per token</span><span>Quoted output: ${esc(output)}</span><span>Price impact: ${esc(impact)} · $${Number(result.data.fee_usd || 0).toFixed(2)} demo fee</span><small>${esc(result.data.source)}${solRef} · quote expires in ${expiresIn} seconds · no transaction was created</small>`;
+    review.innerHTML = `<b>Indicative quote · simulated only</b><span>Simulated Fill Price: ${fillText} per token</span><span>Quoted output: ${esc(output)}</span><span>Price impact: ${esc(impact)} · $${Number(result.data.fee_usd || 0).toFixed(2)} demo fee</span><small>${esc(result.data.source)}${solRef} · quote expires in ${expiresIn} seconds · no transaction was created</small>`;
     review.hidden = false;
     window.clearTimeout(window.__demoQuoteExpiryTimer);
     window.__demoQuoteExpiryTimer = window.setTimeout(() => {
