@@ -70,8 +70,12 @@ try:
 except (TypeError, ValueError):
     PAPRIKA_MAX_PRICE_AGE = 120
 PAPRIKA_MAX_PRICE_AGE = min(120, max(30, PAPRIKA_MAX_PRICE_AGE))
-# A SOL/USD reference has a stricter freshness requirement than quiet-token
-# pool data. Old DexPaprika SOL observations are replaced by Jupiter Price V3.
+# SOL/USD is a shared reference for the whole app. Refresh it at most once
+# per minute, but keep the last successful quote usable while the next refresh
+# runs in the background. DexPaprika observations must still be fresh when
+# fetched; the longer display window only covers the minute between refreshes.
+SOL_REFERENCE_REFRESH_SECONDS = 60
+SOL_REFERENCE_MAX_AGE_SECONDS = SOL_REFERENCE_REFRESH_SECONDS + 15
 SOL_REFERENCE_MAX_PROVIDER_AGE_SECONDS = 30
 # Stay below the provider's free limits in both modes: the free API key allows
 # 30 REST calls/minute; keyless access allows 15/minute. Keep extra headroom for
@@ -953,29 +957,32 @@ def jupiter_price_v3(mints):
 
 
 def _sol_reference_is_usable(snapshot, now=None):
-    """Check received age and provider age independently; Price V3 stays labeled fallback."""
+    """Keep the shared quote usable between 60-second refreshes, with a small grace window."""
     if not isinstance(snapshot, dict) or not _number(snapshot.get("price")) or snapshot["price"] <= 0:
         return False
     now = time.time() if now is None else now
     received_at = _number(snapshot.get("quote_ts"))
-    if received_at is None or now - received_at > 12 or now < received_at:
+    if received_at is None or now - received_at > SOL_REFERENCE_MAX_AGE_SECONDS or now < received_at:
         return False
     if snapshot.get("quote_source") == "DexPaprika":
         source_at = _number(snapshot.get("price_ts"))
-        return bool(source_at is not None and -2 <= now - source_at <= SOL_REFERENCE_MAX_PROVIDER_AGE_SECONDS)
+        # DexPaprika's quote is checked strictly when fetched. After that, allow
+        # the quote to remain visible for one refresh interval plus that age.
+        max_source_age = SOL_REFERENCE_MAX_PROVIDER_AGE_SECONDS + SOL_REFERENCE_REFRESH_SECONDS
+        return bool(source_at is not None and -2 <= now - source_at <= max_source_age)
     return bool(snapshot.get("quote_source") == "Jupiter Price V3"
                 and _number(snapshot.get("block_id")) and snapshot.get("status") == "fallback")
 
 
-def sol_usd_reference():
-    """Prefer a fresh indexed pool price, then use Jupiter Price V3 as a reference fallback."""
+def sol_usd_reference(force_refresh=False):
+    """Return the shared SOL/USD reference; background refreshes can force a new provider read."""
     global _sol_reference_failure_log_at
     with _sol_reference_lock:
         now = time.time()
         hit = _cache.get("sol")
-        hit_value = hit[1] if hit and isinstance(hit[1], dict) else {}
-        hit_ttl = 12 if hit_value.get("quote_source") == "Jupiter Price V3" else 10
-        if hit and now - hit[0] <= hit_ttl and _sol_reference_is_usable(hit[1], now):
+        # Request paths reuse the shared quote instead of triggering their own
+        # provider call. The one-minute cache warmer passes force_refresh=True.
+        if hit and not force_refresh and _sol_reference_is_usable(hit[1], now):
             return hit[1]
         try:
             if time.monotonic() < _paprika_cooldown_until:
@@ -1570,7 +1577,7 @@ def build_trending():
             token["market_data_source"] = "DexScreener"
         sp = _sp_cached()
         if sp is None:
-            cached_background("sol", 5, sol_usd_reference)
+            cached_background("sol", SOL_REFERENCE_REFRESH_SECONDS, lambda: sol_usd_reference(force_refresh=True))
         for t in tokens:
             t["grad"] = graduation(t["ca"], t, sp)   # pump.fun curve progress for the coin tiles
         return tokens
@@ -1598,14 +1605,16 @@ def build_trending():
 # ---------- API ----------
 @app.route("/api/sol")
 def api_sol():
-    t, warming, has_cache, quote_ts = cached_background("sol", 5, sol_usd_reference)
+    t, warming, has_cache, quote_ts = cached_background("sol", SOL_REFERENCE_REFRESH_SECONDS, lambda: sol_usd_reference(force_refresh=True))
     now = time.time()
     local_age_ms = max(0, int((now - float((t or {}).get("quote_ts") or quote_ts or 0)) * 1000))
     source_age_ms = None
     if t and t.get("quote_source") == "DexPaprika" and _number(t.get("price_ts")) is not None:
         source_age_ms = max(0, int((now - float(t["price_ts"])) * 1000))
     age_ms = max(local_age_ms, source_age_ms or 0)
-    max_age_ms = 30000 if t and t.get("quote_source") == "DexPaprika" else 12000
+    max_age_ms = ((SOL_REFERENCE_MAX_PROVIDER_AGE_SECONDS + SOL_REFERENCE_REFRESH_SECONDS) * 1000
+                  if t and t.get("quote_source") == "DexPaprika"
+                  else SOL_REFERENCE_MAX_AGE_SECONDS * 1000)
     fresh = bool(_sol_reference_is_usable(t, now) and age_ms <= max_age_ms)
     status = (t or {}).get("status", "stale")
     if fresh and (source_age_ms or 0) > 12000:
@@ -3506,7 +3515,7 @@ def graduation(ca, t, sp):
 def add_extras(t, ca):
     sp = _sp_cached()
     if sp is None:
-        cached_background("sol", 5, sol_usd_reference)
+        cached_background("sol", SOL_REFERENCE_REFRESH_SECONDS, lambda: sol_usd_reference(force_refresh=True))
     ath_value(ca, t.get("pair"), t.get("price"), t.get("created"))
     _attach_ath_fields(t, ca)
     t["grad"] = graduation(ca, t, sp)
@@ -3558,7 +3567,7 @@ def add_extras_fast(t, ca):
     """Attach cached ATH metadata immediately; perform ATH database I/O off-request."""
     sp = _sp_cached()
     if sp is None:
-            cached_background("sol", 5, sol_usd_reference)
+            cached_background("sol", SOL_REFERENCE_REFRESH_SECONDS, lambda: sol_usd_reference(force_refresh=True))
     price = _number(t.get("price"))
     pair = t.get("pair")
     if price and price > 0 and pair:
@@ -5843,7 +5852,7 @@ def start_render_cache_warmer():
                 if time.time() - last_reward_settle >= 60:
                     settle_rewards()
                     last_reward_settle = time.time()
-                cached_background("sol", 5, sol_usd_reference)
+                cached_background("sol", SOL_REFERENCE_REFRESH_SECONDS, lambda: sol_usd_reference(force_refresh=True))
                 cached_background("trending", 90, build_trending, default=[], empty_ttl=30)
                 cached_background("board:all", 15, alltime_board, default=[])
                 board = _cache.get("leaderboard:api")
