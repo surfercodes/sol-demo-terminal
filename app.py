@@ -64,7 +64,7 @@ socketio = SocketIO(app, async_mode="threading",
 
 DEX = "https://api.dexscreener.com"  # Discovery + embedded chart only; not the quote authority
 PAPRIKA_API = os.environ.get("DEXPAPRIKA_API_BASE_URL", "https://api.dexpaprika.com").rstrip("/")
-PAPRIKA_MAX_PRICE_AGE = 30  # Deliberately strict; the free tier may lag by up to 60s, so some quotes will be rejected.
+PAPRIKA_MAX_PRICE_AGE = 120  # The free tier lags 15-60s and quiet pump.fun pools can go minutes between trades; 30s rejected nearly everything.
 DEXPAPRIKA_STREAM = "https://streaming.dexpaprika.com/sse/reserves"
 DEXSCREENER_MARKET_TTL = 15
 WSOL = "So11111111111111111111111111111111111111112"
@@ -487,7 +487,7 @@ def _paprika_quote_from_pool(ca, pair_hint, pool_rows=None, require_fresh=False)
     now = time.time()
     source_age = max(0.0, now - price_ts)
     if require_fresh and source_age > PAPRIKA_MAX_PRICE_AGE:
-        raise RuntimeError("The selected pool's last indexed price is older than 30 seconds; paper orders are paused")
+        raise RuntimeError("The selected pool's last indexed price is older than %s seconds; paper orders are paused" % PAPRIKA_MAX_PRICE_AGE)
 
     def period(key):
         return detail.get(key) if isinstance(detail.get(key), dict) else {}
@@ -2566,6 +2566,7 @@ def public_profile_snapshot(con, uid):
     sp = fallback.get("sol_price") or _sp_cached()
     mark_age = max(0.0, time.time() - float(mark_ts or fallback.get("fetched_at") or 0))
     positions, total, unpriced = [], cash, 0
+    ref_prices = None
     for row in rows:
         token = stored_market_mark(row["ca"], row["pair_address"])
         if not token and not row["pair_address"]:
@@ -2578,6 +2579,14 @@ def public_profile_snapshot(con, uid):
         fresh = bool(token and _position_mark_is_valid(token, sp)
                      and (row["pair_address"] or mark_age <= 10))
         price = _number(token.get("price")) if token else None
+        reference = False
+        if not fresh and sp:
+            # No fresh pool mark: use Jupiter's reference price, clearly labelled, rather than no value.
+            if ref_prices is None:
+                ref_prices = _reference_prices([r["ca"] for r in rows])
+            ref_row = ref_prices.get(row["ca"])
+            if ref_row and _number(ref_row.get("price")):
+                price, fresh, reference = float(ref_row["price"]), True, True
         tokens = decimal_from_row(row, "tokens_exact", "tokens")
         cost_sol = decimal_from_row(row, "cost_sol_exact", "cost_sol")
         cost_usd = decimal_from_row(row, "cost_usd_exact", "cost_usd")
@@ -2613,11 +2622,11 @@ def public_profile_snapshot(con, uid):
             "pnl_usd": float(pnl_usd) if pnl_usd is not None else None,
             "pnl_pct": float((pnl_usd / cost_usd) * Decimal(100)) if pnl_usd is not None and cost_usd > 0 else None,
             "sl_pct": row["sl_pct"], "tp_pct": row["tp_pct"],
-            "source": token.get("source") or token.get("quote_source") if token else None,
+            "source": "Jupiter Price V3" if reference else (token.get("source") or token.get("quote_source") if token else None),
             "source_updated_at": token.get("source_updated_at") or token.get("received_at") if token else None,
             "data_age_seconds": age_ms / 1000 if age_ms is not None else None,
-            "status": token.get("status") if token else "unavailable",
-            "valuation_status": (token.get("status") if fresh else (token.get("status") if token else "unavailable")),
+            "status": "reference" if reference else (token.get("status") if token else "unavailable"),
+            "valuation_status": "reference" if reference else (token.get("status") if fresh else (token.get("status") if token else "unavailable")),
         })
     positions.sort(key=lambda p: p["value_sol"] if p["value_sol"] is not None else -1, reverse=True)
     return {"sol": float(cash), "total_sol": float(total), "positions": positions,
@@ -2693,6 +2702,15 @@ def api_logout():
     return response
 
 
+def _reference_prices(cas):
+    """Jupiter Price V3 reference prices for several mints in one request; {} on any failure."""
+    try:
+        return jupiter_price_v3(list(cas))
+    except Exception as exc:
+        app.logger.info("Jupiter reference prices unavailable: %s", str(exc)[:160])
+        return {}
+
+
 @app.get("/api/holding/<ca>")
 def api_holding(ca):
     uid = session.get("uid")
@@ -2706,8 +2724,11 @@ def api_holding(ca):
         con.close()
     if not r:
         return jsonify(tokens=0)
+    ref = _reference_prices([ca]).get(ca)
     return jsonify(tokens=r["tokens"], cost_sol=r["cost_sol"], cost_usd=r["cost_usd"],
-                   sl_pct=r["sl_pct"], tp_pct=r["tp_pct"])
+                   sl_pct=r["sl_pct"], tp_pct=r["tp_pct"],
+                   ref_price_usd=(ref or {}).get("price"),
+                   ref_source="Jupiter Price V3" if ref else None)
 
 
 @app.post("/api/risk")
@@ -3553,9 +3574,8 @@ def api_demo_quote():
                 con.close()
             if not position:
                 raise ValueError("You don't hold this token")
-            position_pair = str(position["pair_address"] or pair_hint)
-            if position_pair != pair_hint:
-                raise ValueError("This position uses a different pool. Reopen its selected pool before selling.")
+            # Jupiter quotes are routed by mint, not by pool, so a different selected
+            # pool on the page must not block a sell of the same token.
             held = decimal_from_row(position, "tokens_exact", "tokens")
             sell_tokens = held * amount / Decimal(100)
             in_raw = raw_amount(sell_tokens, decimals)
@@ -3785,8 +3805,7 @@ def api_trade():
         else:
             if not position or decimal_from_row(position, "tokens_exact", "tokens") <= 0:
                 raise TradeError("You don't hold this token")
-            if position["pair_address"] and position["pair_address"] != pair:
-                raise TradeError("This quote uses a different pool from the open position.", 409)
+            # Sell fills come from a mint-routed Jupiter quote; pool identity is not required.
             held = decimal_from_row(position, "tokens_exact", "tokens")
             held_cost_sol = decimal_from_row(position, "cost_sol_exact", "cost_sol")
             held_cost_usd = decimal_from_row(position, "cost_usd_exact", "cost_usd")
