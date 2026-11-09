@@ -82,15 +82,9 @@ def validate_jupiter_quote(payload, input_mint, output_mint, input_raw, requeste
             raise ValueError("Jupiter quote expiration timestamp is malformed")
         if expiration <= now:
             raise ValueError("Jupiter quote expired")
-    impact = payload.get("priceImpactPct")
-    if impact is not None:
-        parsed = decimal_value(impact)
-        if parsed < 0 or parsed > 1:
-            raise ValueError("Jupiter quote price impact is invalid")
-    elif payload.get("priceImpact") is not None:
-        parsed = decimal_value(payload.get("priceImpact"))
-        if abs(parsed) > 100:
-            raise ValueError("Jupiter quote price impact is invalid")
+    # Price impact is display-only: the simulated fill uses inAmount/outAmount.
+    # Jupiter can report it as a ratio or in percent, and it can be negative when
+    # the quote beats the reference price, so it must never reject a quote.
     if payload.get("error") or payload.get("errorMessage"):
         raise ValueError("Jupiter quote is unavailable")
     return payload

@@ -825,8 +825,8 @@ def sol_usd_reference():
                 _cache_set("sol", snapshot)
                 if time.time() - _sol_reference_failure_log_at >= 60:
                     _sol_reference_failure_log_at = time.time()
-                    app.logger.info("Using Jupiter Price V3 SOL/USD reference after DexPaprika was unavailable (%s)",
-                                    type(paprika_error).__name__)
+                    app.logger.info("Using Jupiter Price V3 SOL/USD reference after DexPaprika was unavailable (%s: %s)",
+                                    type(paprika_error).__name__, str(paprika_error)[:200])
                 return snapshot
             except Exception as jupiter_error:
                 if time.time() - _sol_reference_failure_log_at >= 60:
