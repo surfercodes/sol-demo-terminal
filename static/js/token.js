@@ -631,10 +631,20 @@ async function requestDemoQuote(order, btn) {
     btn.classList.remove("loading");
     if (!result.ok) throw new Error(result.data.error || "No indicative quote is available");
     activeDemoQuote = { ...result.data, order: { ...order }, idempotency_key: idempotencyKey() };
+    // The server quote includes the exact SOL/USD conversion used for its
+    // simulated fill. Use that value for this quote instead of depending on
+    // the independently refreshed browser price cache.
+    const quoteSolPrice = Number(result.data.sol_price);
+    if (Number.isFinite(quoteSolPrice) && quoteSolPrice > 0) {
+      window.SOL_PRICE = quoteSolPrice;
+      window.SOL_PRICE_TS = Date.now();
+      window.SOL_PRICE_SOURCE = result.data.sol_price_source || "Jupiter quote reference";
+      document.dispatchEvent(new Event("solprice"));
+    }
     const review = $("demoQuoteReview");
     const fill = Number(result.data.simulated_fill_price);
-    const fillText = (window.CUR === "SOL" && window.SOL_PRICE)
-      ? (fill / window.SOL_PRICE).toPrecision(4) + " SOL"
+    const fillText = (window.CUR === "SOL" && quoteSolPrice > 0)
+      ? (fill / quoteSolPrice).toPrecision(4) + " SOL"
       : fmtPrice(fill);
     const impact = result.data.price_impact_pct == null ? "Unavailable" : Number(result.data.price_impact_pct).toFixed(3) + "%";
     const output = order.side === "buy"
@@ -670,7 +680,10 @@ async function submitDemoOrder(order, btn, host) {
 
 // sends the reviewed quote, plays loader -> tick on `btn`, updates the page.
 async function doTrade(body, btn, host) {
-  if (!T || !T.pair || !body.quote_id || !window.SOL_PRICE) {
+  // The server validates the stored, unexpired Jupiter quote and uses the
+  // SOL/USD value captured with it. A browser SOL_PRICE refresh must not
+  // invalidate a quote that the server has already issued.
+  if (!T || !T.pair || !body || !body.quote_id) {
     toast("Paper order paused: request a current indicative quote for this pool first.");
     updateTrade();
     return false;
