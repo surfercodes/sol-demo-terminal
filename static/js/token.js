@@ -934,6 +934,34 @@ function renderPosition(pulse) {
   }
   box.hidden = false;
   if (!T || !T.quote_executable || !T.price || !T.liq || T.quote_stale || !window.SOL_PRICE) {
+    // Pool feed is stale: value the position from Jupiter's reference price (clearly labelled)
+    // instead of showing nothing. It is not a trade price; sells still use a fresh quote.
+    const ref = Number(POS.ref_price_usd);
+    if (ref > 0 && window.SOL_PRICE) {
+      const inSolR = window.CUR === "SOL";
+      const valueR = POS.tokens * ref;
+      const invR = inSolR ? POS.cost_sol * window.SOL_PRICE : POS.cost_usd;
+      const pnlR = valueR - invR;
+      const avgR = POS.cost_usd > 0 ? POS.cost_usd / POS.tokens : null;
+      $("posVal").textContent = money(valueR);
+      $("posVal").className = "pos-big " + (pnlR >= 0 ? "up" : "dn");
+      $("posPnl").textContent = money(pnlR, true);
+      $("posPnl").className = pnlR >= 0 ? "up" : "dn";
+      if (avgR) {
+        const pctR = (ref / avgR - 1) * 100;
+        $("posPct").textContent = (pctR >= 0 ? "+" : "") + pctR.toFixed(1) + "%";
+        $("posPct").className = "pct " + (pctR >= 0 ? "up" : "dn");
+        $("posMult").textContent = "x" + (ref / avgR).toFixed(2);
+        $("posTrack").style.width = Math.max(2, Math.min(100, 50 * (ref / avgR))) + "%";
+        $("posTrack").style.background = pctR >= 0 ? "var(--green)" : "var(--red)";
+      } else {
+        $("posPct").textContent = "–"; $("posMult").textContent = "–";
+      }
+      $("posNow").textContent = "Reference price · Jupiter (not a trade price)";
+      $("posInv").textContent = money(invR);
+      $("posTok").textContent = compact(POS.tokens) + " " + (T ? T.symbol : "tokens");
+      drawAvg(); return;
+    }
     $("posVal").textContent = "—";
     $("posPnl").textContent = "Current quote unavailable";
     $("posPnl").className = "mut";
@@ -1178,3 +1206,9 @@ document.addEventListener("me", refreshMarkers);
 setMode("buy");
 setChartMode("live");
 poll();
+
+// While the pool feed is stale, refresh the holding (and its Jupiter reference price) periodically.
+setInterval(() => {
+  if (window.ME && POS && POS.tokens > 0 && (!T || T.quote_stale || !T.quote_executable) &&
+      document.visibilityState === "visible") loadHolding();
+}, 20000);
