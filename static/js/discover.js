@@ -52,7 +52,7 @@ function render() {
 async function loadTrending() {
   if (loadingFeed) return;
   loadingFeed = true;
-  let nextDelay = 30000;
+  let nextDelay = 90000;
   try {
     const r = await fetch("/api/trending", { cache: "no-store" });
     const data = await r.json();
