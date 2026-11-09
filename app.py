@@ -65,18 +65,31 @@ socketio = SocketIO(app, async_mode="threading",
 
 DEX = "https://api.dexscreener.com"  # Discovery + embedded chart only; not the quote authority
 PAPRIKA_API = os.environ.get("DEXPAPRIKA_API_BASE_URL", "https://api.dexpaprika.com").rstrip("/")
-PAPRIKA_MAX_PRICE_AGE = 120  # The free tier lags 15-60s and quiet pump.fun pools can go minutes between trades; 30s rejected nearly everything.
-# Keep below the free-key 30 requests/minute ceiling and reserve capacity for
-# page actions. Background jobs may use at most 6; all non-interactive work
-# together may use at most 14, leaving at least 6 slots for direct user actions.
-PAPRIKA_REQUESTS_PER_MINUTE = 20
-PAPRIKA_BACKGROUND_REQUESTS_PER_MINUTE = 6
-PAPRIKA_NONINTERACTIVE_REQUESTS_PER_MINUTE = 14
+try:
+    PAPRIKA_MAX_PRICE_AGE = int(os.environ.get("PAPRIKA_MAX_PRICE_AGE", "120"))
+except (TypeError, ValueError):
+    PAPRIKA_MAX_PRICE_AGE = 120
+PAPRIKA_MAX_PRICE_AGE = min(120, max(30, PAPRIKA_MAX_PRICE_AGE))
+# A SOL/USD reference has a stricter freshness requirement than quiet-token
+# pool data. Old DexPaprika SOL observations are replaced by Jupiter Price V3.
+SOL_REFERENCE_MAX_PROVIDER_AGE_SECONDS = 30
+# Stay below the provider's free limits in both modes: the free API key allows
+# 30 REST calls/minute; keyless access allows 15/minute. Keep extra headroom for
+# traffic outside this process and reserve capacity for direct user actions.
+PAPRIKA_HAS_API_KEY = bool(os.environ.get("DEXPAPRIKA_API_KEY", "").strip())
+PAPRIKA_REQUESTS_PER_MINUTE = 20 if PAPRIKA_HAS_API_KEY else 12
+PAPRIKA_BACKGROUND_REQUESTS_PER_MINUTE = 6 if PAPRIKA_HAS_API_KEY else 3
+PAPRIKA_NONINTERACTIVE_REQUESTS_PER_MINUTE = 14 if PAPRIKA_HAS_API_KEY else 8
 PAPRIKA_INTERACTIVE_WAIT_SECONDS = 2.0
-POSITION_TRACKER_INTERVAL_SECONDS = 15
+# Streaming reserve updates consume monthly free credits per delivered event.
+# Keep REST polling as the free-beta default; explicitly opt in only after
+# reviewing the credit impact.
+PAPRIKA_STREAMS_ENABLED = os.environ.get("PAPRIKA_STREAMS_ENABLED", "0").strip().lower() in ("1", "true", "yes", "on")
+POSITION_TRACKER_INTERVAL_SECONDS = 30
 POSITION_FALLBACK_REFRESH_SECONDS = 60
+PAPRIKA_TRACKER_FALLBACKS_PER_CYCLE = 1
 DEXPAPRIKA_STREAM = "https://streaming.dexpaprika.com/sse/reserves"
-DEXSCREENER_MARKET_TTL = 15
+DEXSCREENER_MARKET_TTL = 60
 MARKET_CAP_DISPLAY_MAX_AGE = 300  # display-only; trading checks keep their own stricter limits
 WSOL = "So11111111111111111111111111111111111111112"
 CA_RE = re.compile(r"^[1-9A-HJ-NP-Za-km-z]{32,44}$")
@@ -84,6 +97,8 @@ PROFILE_THEME_IDS = ("theme_slate", "theme_ocean", "theme_ember", "theme_gold", 
 
 _cache = {}  # key -> (timestamp, data)
 _cache_lock = threading.RLock()
+_portfolio_mark_locks = {}
+_portfolio_mark_locks_guard = threading.Lock()
 _CACHE_MAX_ENTRIES = 600
 _CACHE_TRIM_TO = 520
 
@@ -594,7 +609,15 @@ def _paprika_quote_from_pool(ca, pair_hint, pool_rows=None, require_fresh=False)
     if not pool_summary:
         raise RuntimeError("DexPaprika does not currently index the selected chart pool for this token")
 
-    detail = paprika_get("/networks/solana/pools/" + pair_hint)
+    detail_path = "/networks/solana/pools/" + pair_hint
+    if require_fresh:
+        # User-triggered simulated orders always request a fresh exact-pool quote.
+        detail = paprika_get(detail_path)
+    else:
+        # Portfolio/display marks are shared across users and can use a brief
+        # cache; the original provider timestamp is still checked below.
+        detail = cached("paprika:pool-detail:" + pair_hint, 20,
+                        lambda: paprika_get(detail_path))
     if str(detail.get("id") or "") != pair_hint or str(detail.get("chain") or "").lower() != "solana":
         raise RuntimeError("DexPaprika returned a different pool than the selected chart pool")
 
@@ -854,6 +877,10 @@ def _sol_usd_pool_quote(force_pools=False):
     pool = max(pools, key=_pair_score)
     quote = _paprika_quote_from_pool(WSOL, str(pool.get("id") or ""),
                                      pool_rows=pools, require_fresh=True)
+    source_age = max(0.0, time.time() - float(quote.get("price_ts") or 0))
+    if source_age > SOL_REFERENCE_MAX_PROVIDER_AGE_SECONDS:
+        raise RuntimeError("DexPaprika SOL/USD pool update is older than %s seconds; using Jupiter reference" %
+                           SOL_REFERENCE_MAX_PROVIDER_AGE_SECONDS)
     return {"price": quote["price"], "quote_source": "DexPaprika",
             "price_ts": quote["price_ts"], "quote_ts": quote["quote_ts"],
             "pair": quote["pair"], "status": "live", "block_id": None}
@@ -935,7 +962,7 @@ def _sol_reference_is_usable(snapshot, now=None):
         return False
     if snapshot.get("quote_source") == "DexPaprika":
         source_at = _number(snapshot.get("price_ts"))
-        return bool(source_at is not None and -2 <= now - source_at <= PAPRIKA_MAX_PRICE_AGE)
+        return bool(source_at is not None and -2 <= now - source_at <= SOL_REFERENCE_MAX_PROVIDER_AGE_SECONDS)
     return bool(snapshot.get("quote_source") == "Jupiter Price V3"
                 and _number(snapshot.get("block_id")) and snapshot.get("status") == "fallback")
 
@@ -1598,7 +1625,7 @@ def api_sol():
 @app.route("/api/trending")
 def api_trending():
     tokens, warming, has_cache, cached_at = cached_background(
-        "trending", 45, build_trending, default=[], empty_ttl=30)
+        "trending", 90, build_trending, default=[], empty_ttl=30)
     scan_traction_background(tokens)
     response = jsonify(tokens)
     response.headers["X-Feed-Warming"] = "1" if warming else "0"
@@ -1618,7 +1645,7 @@ def api_trending():
 @app.get("/api/traction-alerts")
 def api_traction_alerts():
     # The same cached discovery scan powers cards and alerts; this avoids an API call per user.
-    tokens, warming, _, _ = cached_background("trending", 45, build_trending, default=[], empty_ttl=30)
+    tokens, warming, _, _ = cached_background("trending", 90, build_trending, default=[], empty_ttl=30)
     scan_traction_background(tokens)
     con = db()
     try:
@@ -1810,7 +1837,7 @@ def api_token_community(ca):
         quote_age_ms = max(0, int((time.time() - token_hit[0]) * 1000))
         source_ts = _number(candidate.get("price_ts"))
         source_age_ms = max(0, int((time.time() - source_ts) * 1000)) if source_ts else None
-        if quote_age_ms <= 10000 and source_age_ms is not None and source_age_ms <= 10000:
+        if quote_age_ms <= 35000 and source_age_ms is not None and source_age_ms <= PAPRIKA_MAX_PRICE_AGE * 1000:
             current = dict(candidate)
             current["quote_age_ms"] = quote_age_ms
             current["quote_stale"] = False
@@ -1822,7 +1849,7 @@ def api_token_community(ca):
     current_liq = _number(current.get("liq"))
     current_age = _number(current.get("quote_age_ms"))
     current_fresh = bool(not current.get("quote_stale")
-                         and current_age is not None and current_age <= 10000)
+                         and current_age is not None and current_age <= 35000)
     def public_member(row, holder=False):
         member = {
             "username": row["username"],
@@ -1878,7 +1905,7 @@ def api_token(ca):
     if not CA_RE.match(ca):
         return jsonify({"error": "Invalid contract address"}), 400
     key = "tok:" + ca
-    t, warming, has_cache, quote_ts = cached_background(key, 20, lambda: get_token(ca), empty_ttl=12)
+    t, warming, has_cache, quote_ts = cached_background(key, 30, lambda: get_token(ca), empty_ttl=15)
     if not has_cache:
         failure = _background_refresh_errors.get(key)
         now = time.time()
@@ -2574,7 +2601,10 @@ def get_prices(cas):
                     raise RuntimeError("No exact pool address is available")
                 return _paprika_quote_from_pool(ca, pair, pool_rows=pools, require_fresh=False)
 
-            mark = cached(key, 6, fetch_mark)
+            with _portfolio_mark_locks_guard:
+                mark_lock = _portfolio_mark_locks.setdefault(ca, threading.Lock())
+            with mark_lock:
+                mark = cached(key, 30, fetch_mark)
             if not isinstance(mark, dict) or not mark:
                 return ca, None
             mark = dict(mark)
@@ -2605,7 +2635,7 @@ def _position_mark_is_valid(mark, sol_usd):
     """Only call a portfolio mark current when the pool observation and SOL reference are recent."""
     token_age = _number(mark.get("quote_age_ms")) if isinstance(mark, dict) else None
     return bool(
-        mark and not mark.get("quote_stale") and token_age is not None and token_age <= 10000
+        mark and not mark.get("quote_stale") and token_age is not None and token_age <= 35000
         and _number(mark.get("price")) and _number(mark.get("price")) > 0
         and _number(mark.get("liq")) and _number(mark.get("liq")) > 0
         and _number(mark.get("provider_price_age_ms")) is not None
@@ -5639,39 +5669,44 @@ def _position_stream_worker(generation, subscriptions, owners):
             delay = min(delay * 2, 30)
 
 
-def _refresh_position_fallback(ca, pair):
-    """Refresh a selected-pool display mark at a restrained background cadence."""
+def _refresh_position_fallback(ca, pair, market_rows=None, allow_paprika_fallback=True):
+    """Refresh a selected-pool mark using shared DEX batches before REST fallback.
+
+    market_rows=None means fetch the mint directly (legacy/manual caller).
+    An explicit list, including [], means the tracker already made a batch call.
+    """
     key = ca + ":" + pair
     if time.time() - _position_metrics_last.get(key, 0) < POSITION_FALLBACK_REFRESH_SECONDS:
         return
-    _position_metrics_last[key] = time.time()
 
-    # DEX Screener is useful for a display mark, but its 429 cooldown must not
-    # prevent trying DexPaprika as the independent fallback provider.
     market = None
     try:
-        market = exact_dexscreener_pool(ca, pair)
+        market = (exact_dexscreener_pool(ca, pair) if market_rows is None
+                  else exact_dexscreener_pool(ca, pair, rows=market_rows))
     except Exception as exc:
         app.logger.debug("DEX Screener position fallback unavailable for %s: %s", ca, exc)
     if market:
         price = _number(market.get("priceUsd"))
         if price and price > 0:
+            _position_metrics_last[key] = time.time()
             _persist_position_mark(ca, pair, price, "dexscreener", "fallback",
                                    liquidity=liq(market), market=market)
             return
 
+    # Avoid turning one failed batch into one DexPaprika request per holding.
+    # The tracker allows only a small number of independent REST fallbacks per cycle.
+    if not allow_paprika_fallback:
+        _position_metrics_last[key] = time.time()
+        return
+
     try:
         quote = fresh_dexpaprika_quote(ca, pair, require_fresh=False)
     except Exception as exc:
+        _position_metrics_last[key] = time.time()
         app.logger.debug("DexPaprika position fallback unavailable for %s: %s", ca, exc)
         return
 
-    # Metrics enrichment is optional; retain the exact-pool DexPaprika price
-    # even while DEX Screener is rate-limited.
-    try:
-        market = exact_dexscreener_pool(ca, pair)
-    except Exception:
-        market = None
+    _position_metrics_last[key] = time.time()
     _persist_position_mark(ca, pair, quote.get("price"), "dexpaprika", "delayed",
                            source_updated_at=quote.get("price_ts"),
                            liquidity=quote.get("liq"), market=market)
@@ -5702,9 +5737,9 @@ def start_position_tracker():
                         try: response.close()
                         except Exception: pass
                     api_key = os.environ.get("DEXPAPRIKA_API_KEY", "").strip()
-                    if api_key:
-                        # Free keys support at most ten concurrent streams and 25
-                        # subscriptions per stream. Unsubscribed pools still get fallback marks.
+                    if PAPRIKA_STREAMS_ENABLED and api_key:
+                        # Streaming is opt-in: delivered events consume monthly
+                        # free credits, so REST batching is the default for this beta.
                         chunks = [keys[i:i + 25] for i in range(0, min(len(keys), 250), 25)]
                         for index, chunk in enumerate(chunks):
                             sub = [{"chain": "solana", "address": pair, "method": "pool_reserves"}
@@ -5714,15 +5749,45 @@ def start_position_tracker():
                                       {pair: owners[pair] for pair in chunk}),
                                 name="position-sse-%d" % index, daemon=True)
                             thread.start()
-                # Seed positions after restarts, refresh fallback metrics and
-                # cover pools above the free stream cap.
-                subscribed = set(keys[:250]) if os.environ.get("DEXPAPRIKA_API_KEY", "").strip() else set()
+                # Refresh selected-pool display marks with one DEX Screener batch
+                # request per up-to-30 mints, instead of one request per position.
+                subscribed = set(keys[:250]) if PAPRIKA_STREAMS_ENABLED and os.environ.get("DEXPAPRIKA_API_KEY", "").strip() else set()
+                due = []
+                now = time.time()
                 for pair, cas in owners.items():
-                    for ca in cas:
+                    for ca in sorted(cas):
                         mark = stored_market_mark(ca, pair)
-                        if (pair not in subscribed or not mark
-                                or mark.get("quote_age_ms", 0) > POSITION_FALLBACK_REFRESH_SECONDS * 1000):
-                            _refresh_position_fallback(ca, pair)
+                        should_refresh = (pair not in subscribed or not mark
+                                          or mark.get("quote_age_ms", 0) > POSITION_FALLBACK_REFRESH_SECONDS * 1000)
+                        key = ca + ":" + pair
+                        if should_refresh and now - _position_metrics_last.get(key, 0) >= POSITION_FALLBACK_REFRESH_SECONDS:
+                            due.append((ca, pair))
+                unique_cas = sorted({ca for ca, _ in due})
+                paprika_fallbacks_left = PAPRIKA_TRACKER_FALLBACKS_PER_CYCLE
+                for offset in range(0, len(unique_cas), 30):
+                    ca_chunk = unique_cas[offset:offset + 30]
+                    batch_cache_key = "dexscreener:batch-pools:" + ",".join(ca_chunk)
+                    try:
+                        market_rows = dexscreener_pairs_for_tokens(ca_chunk)
+                        batch_cache_entry = _cache.get(batch_cache_key)
+                        batch_age = (time.time() - batch_cache_entry[0]) if batch_cache_entry else float("inf")
+                        if batch_age > DEXSCREENER_MARKET_TTL:
+                            # cached() can return an old snapshot after an upstream
+                            # error; never stamp that old observation as newly received.
+                            market_rows = []
+                    except Exception as exc:
+                        app.logger.info("Batched DEX Screener position refresh unavailable: %s", exc)
+                        market_rows = []
+                    ca_set = set(ca_chunk)
+                    for ca, pair in (item for item in due if item[0] in ca_set):
+                        exact_market = exact_dexscreener_pool(ca, pair, rows=market_rows)
+                        has_usable_market = bool(exact_market and _number(exact_market.get("priceUsd"))
+                                                 and _number(exact_market.get("priceUsd")) > 0)
+                        allow_paprika = has_usable_market or paprika_fallbacks_left > 0
+                        _refresh_position_fallback(ca, pair, market_rows=market_rows,
+                                                   allow_paprika_fallback=allow_paprika)
+                        if not has_usable_market and allow_paprika:
+                            paprika_fallbacks_left -= 1
                 # Background risk thresholds are evaluated from accepted marks.
                 _background_position_risk_check(owners)
             except Exception:
@@ -5779,7 +5844,7 @@ def start_render_cache_warmer():
                     settle_rewards()
                     last_reward_settle = time.time()
                 cached_background("sol", 5, sol_usd_reference)
-                cached_background("trending", 45, build_trending, default=[], empty_ttl=30)
+                cached_background("trending", 90, build_trending, default=[], empty_ttl=30)
                 cached_background("board:all", 15, alltime_board, default=[])
                 board = _cache.get("leaderboard:api")
                 if not board or time.time() - board[0] >= 8:
