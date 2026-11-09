@@ -2,6 +2,7 @@ import math
 import base64
 import binascii
 import json
+from collections import deque
 import logging
 import os
 import queue
@@ -17,7 +18,7 @@ from datetime import datetime, timedelta, timezone
 import requests
 from requests.adapters import HTTPAdapter
 from dotenv import load_dotenv
-from flask import Flask, jsonify, render_template, abort, request, session, send_from_directory, Response
+from flask import Flask, jsonify, render_template, abort, request, session, send_from_directory, Response, has_request_context
 from werkzeug.security import check_password_hash, generate_password_hash
 from market_utils import (
     decimal_value, human_amount, normalize_candles, parse_sse_block,
@@ -65,6 +66,15 @@ socketio = SocketIO(app, async_mode="threading",
 DEX = "https://api.dexscreener.com"  # Discovery + embedded chart only; not the quote authority
 PAPRIKA_API = os.environ.get("DEXPAPRIKA_API_BASE_URL", "https://api.dexpaprika.com").rstrip("/")
 PAPRIKA_MAX_PRICE_AGE = 120  # The free tier lags 15-60s and quiet pump.fun pools can go minutes between trades; 30s rejected nearly everything.
+# Keep below the free-key 30 requests/minute ceiling and reserve capacity for
+# page actions. Background jobs may use at most 6; all non-interactive work
+# together may use at most 14, leaving at least 6 slots for direct user actions.
+PAPRIKA_REQUESTS_PER_MINUTE = 20
+PAPRIKA_BACKGROUND_REQUESTS_PER_MINUTE = 6
+PAPRIKA_NONINTERACTIVE_REQUESTS_PER_MINUTE = 14
+PAPRIKA_INTERACTIVE_WAIT_SECONDS = 2.0
+POSITION_TRACKER_INTERVAL_SECONDS = 15
+POSITION_FALLBACK_REFRESH_SECONDS = 60
 DEXPAPRIKA_STREAM = "https://streaming.dexpaprika.com/sse/reserves"
 DEXSCREENER_MARKET_TTL = 15
 MARKET_CAP_DISPLAY_MAX_AGE = 300  # display-only; trading checks keep their own stricter limits
@@ -139,6 +149,9 @@ _legacy_pool_retry_at = {}
 _legacy_pool_attempts = {}
 _paprika_cooldown_until = 0.0
 _paprika_cooldown_lock = threading.Lock()
+_paprika_request_budget_lock = threading.Lock()
+_paprika_request_budget = deque()  # (monotonic timestamp, priority) for a rolling 60-second window
+_paprika_budget_notice_at = 0.0
 _dexscreener_cooldown_until = 0.0
 _dexscreener_cooldown_lock = threading.Lock()
 _dexscreener_cooldown_notice_at = 0.0
@@ -309,7 +322,11 @@ def _provider_request_origin():
         return "position_tracker"
     if name.startswith("position-sse"):
         return "position_stream"
-    if any(name.startswith(prefix) for prefix in ("cache-refresh", "token-market", "token-providers", "discovery-refresh")):
+    if name.startswith(("token-providers", "token-market")):
+        return "polling_worker"
+    if any(name.startswith(prefix) for prefix in ("cache-refresh", "discovery-refresh",
+                                                   "render-cache-warmer", "leaderboard-cache",
+                                                   "traction-scan")):
         return "background_worker"
     return "request_or_other"
 
@@ -370,8 +387,71 @@ def dex_get(path):
     return r.json()
 
 
+def _paprika_request_priority():
+    """Classify a provider call without including user or token data in logs."""
+    name = threading.current_thread().name.lower()
+    if name == "position-tracker" or name.startswith(("position-tracker", "position-sse",
+                                                        "render-cache-warmer", "leaderboard-cache",
+                                                        "traction-scan", "discovery-refresh")):
+        return "background"
+    if name.startswith(("token-providers", "token-market", "cache-refresh")):
+        return "polling"
+    if has_request_context():
+        path = request.path or ""
+        if path.startswith("/api/token/") or path in ("/api/sol", "/api/trending", "/api/activity"):
+            return "polling"
+    return "interactive"
+
+
+def _acquire_paprika_request_slot(priority=None):
+    """Enforce a shared rolling-minute budget with reserved user-action capacity."""
+    global _paprika_budget_notice_at
+    priority = priority or _paprika_request_priority()
+    if priority not in ("background", "polling", "interactive"):
+        priority = "interactive"
+    deadline = time.monotonic() + PAPRIKA_INTERACTIVE_WAIT_SECONDS
+
+    while True:
+        with _paprika_request_budget_lock:
+            # Take the timestamp while holding the lock so concurrent threads
+            # cannot append entries out of chronological order.
+            now = time.monotonic()
+            cutoff = now - 60.0
+            while _paprika_request_budget and _paprika_request_budget[0][0] <= cutoff:
+                _paprika_request_budget.popleft()
+
+            used = len(_paprika_request_budget)
+            background_used = sum(1 for _, level in _paprika_request_budget if level == "background")
+            limit_reason = None
+            if priority == "background" and background_used >= PAPRIKA_BACKGROUND_REQUESTS_PER_MINUTE:
+                limit_reason = "background budget"
+            elif priority != "interactive" and used >= PAPRIKA_NONINTERACTIVE_REQUESTS_PER_MINUTE:
+                limit_reason = "reserved interactive capacity"
+            elif used >= PAPRIKA_REQUESTS_PER_MINUTE:
+                limit_reason = "total request budget"
+
+            if limit_reason is None:
+                _paprika_request_budget.append((now, priority))
+                return
+
+            if priority != "interactive":
+                if now - _paprika_budget_notice_at >= 60:
+                    _paprika_budget_notice_at = now
+                    app.logger.warning("DexPaprika %s reached; skipping %s-priority request",
+                                       limit_reason, priority)
+                raise RuntimeError("DexPaprika local request budget is busy; using cached or fallback market data")
+
+            oldest = _paprika_request_budget[0][0] if _paprika_request_budget else now
+            wait_for_slot = max(0.0, oldest + 60.0 - now)
+            remaining_wait = deadline - now
+            if remaining_wait <= 0 or wait_for_slot > remaining_wait:
+                raise RuntimeError("DexPaprika request budget is busy; retry shortly")
+
+        time.sleep(min(max(wait_for_slot, 0.01), 0.1, remaining_wait))
+
+
 def paprika_get(path, params=None):
-    """Request market data from DexPaprika. API keys stay server-side."""
+    """Request market data from DexPaprika under a shared rolling-minute budget."""
     global _paprika_cooldown_until, _paprika_monthly_exhausted
     if _paprika_monthly_exhausted:
         raise RuntimeError("DexPaprika monthly allowance is exhausted; using fallback market data until the service restarts or quota is restored")
@@ -380,6 +460,7 @@ def paprika_get(path, params=None):
         if now < _paprika_cooldown_until:
             remaining = max(1, int(_paprika_cooldown_until - now))
             raise RuntimeError("DexPaprika is in rate-limit cooldown; retry in about %s seconds" % remaining)
+    _acquire_paprika_request_slot()
     headers = {"Accept": "application/json", "User-Agent": "sol-demo-terminal/2.0"}
     api_key = os.environ.get("DEXPAPRIKA_API_KEY", "").strip()
     if api_key:
@@ -5559,26 +5640,41 @@ def _position_stream_worker(generation, subscriptions, owners):
 
 
 def _refresh_position_fallback(ca, pair):
-    """Seed/refresh a selected-pool fallback mark without calling it live."""
+    """Refresh a selected-pool display mark at a restrained background cadence."""
     key = ca + ":" + pair
-    if time.time() - _position_metrics_last.get(key, 0) < 12:
+    if time.time() - _position_metrics_last.get(key, 0) < POSITION_FALLBACK_REFRESH_SECONDS:
         return
     _position_metrics_last[key] = time.time()
+
+    # DEX Screener is useful for a display mark, but its 429 cooldown must not
+    # prevent trying DexPaprika as the independent fallback provider.
+    market = None
     try:
         market = exact_dexscreener_pool(ca, pair)
-        if market:
-            price = _number(market.get("priceUsd"))
-            if price and price > 0:
-                _persist_position_mark(ca, pair, price, "dexscreener", "fallback",
-                                       liquidity=liq(market), market=market)
-                return
-        quote = fresh_dexpaprika_quote(ca, pair, require_fresh=False)
-        market = exact_dexscreener_pool(ca, pair)
-        _persist_position_mark(ca, pair, quote.get("price"), "dexpaprika", "delayed",
-                               source_updated_at=quote.get("price_ts"),
-                               liquidity=quote.get("liq"), market=market)
     except Exception as exc:
-        app.logger.debug("Fallback position mark unavailable for %s: %s", ca, exc)
+        app.logger.debug("DEX Screener position fallback unavailable for %s: %s", ca, exc)
+    if market:
+        price = _number(market.get("priceUsd"))
+        if price and price > 0:
+            _persist_position_mark(ca, pair, price, "dexscreener", "fallback",
+                                   liquidity=liq(market), market=market)
+            return
+
+    try:
+        quote = fresh_dexpaprika_quote(ca, pair, require_fresh=False)
+    except Exception as exc:
+        app.logger.debug("DexPaprika position fallback unavailable for %s: %s", ca, exc)
+        return
+
+    # Metrics enrichment is optional; retain the exact-pool DexPaprika price
+    # even while DEX Screener is rate-limited.
+    try:
+        market = exact_dexscreener_pool(ca, pair)
+    except Exception:
+        market = None
+    _persist_position_mark(ca, pair, quote.get("price"), "dexpaprika", "delayed",
+                           source_updated_at=quote.get("price_ts"),
+                           liquidity=quote.get("liq"), market=market)
 
 
 def start_position_tracker():
@@ -5624,13 +5720,14 @@ def start_position_tracker():
                 for pair, cas in owners.items():
                     for ca in cas:
                         mark = stored_market_mark(ca, pair)
-                        if pair not in subscribed or not mark or mark.get("quote_age_ms", 0) > 12000:
+                        if (pair not in subscribed or not mark
+                                or mark.get("quote_age_ms", 0) > POSITION_FALLBACK_REFRESH_SECONDS * 1000):
                             _refresh_position_fallback(ca, pair)
                 # Background risk thresholds are evaluated from accepted marks.
                 _background_position_risk_check(owners)
             except Exception:
                 app.logger.exception("Position tracker cycle failed; it will retry")
-            time.sleep(8)
+            time.sleep(POSITION_TRACKER_INTERVAL_SECONDS)
 
     threading.Thread(target=loop, name="position-tracker", daemon=True).start()
 
