@@ -159,6 +159,13 @@ _jupiter_cooldown_until = 0.0
 _sol_reference_lock = threading.Lock()
 _sol_reference_failure_log_at = 0.0
 
+# Outgoing market-provider telemetry. Counts are aggregated in memory and
+# emitted once per minute, so diagnosing provider pressure does not create
+# another high-volume log stream or persist API-related data.
+_provider_metrics_lock = threading.Lock()
+_provider_metrics_window = int(time.time() // 60) * 60
+_provider_metrics = {}
+
 
 if socketio:
     @socketio.on("connect")
@@ -289,6 +296,49 @@ def scan_traction_background(tokens):
                          name="traction-scan", daemon=True).start()
 
 
+def _provider_endpoint_label(path):
+    """Normalize token/pool identifiers so metrics stay low-cardinality."""
+    clean = str(path or "").split("?", 1)[0]
+    return re.sub(r"/(?:solana_)?[1-9A-HJ-NP-Za-km-z]{32,44}(?=/|$)", "/{id}", clean) or "/"
+
+
+def _provider_request_origin():
+    """Identify the broad caller without logging user, token, or request data."""
+    name = threading.current_thread().name.lower()
+    if name == "position-tracker":
+        return "position_tracker"
+    if name.startswith("position-sse"):
+        return "position_stream"
+    if any(name.startswith(prefix) for prefix in ("cache-refresh", "token-market", "token-providers", "discovery-refresh")):
+        return "background_worker"
+    return "request_or_other"
+
+
+def _record_provider_request(provider, path, status):
+    """Aggregate outgoing provider requests and log a compact per-minute report."""
+    global _provider_metrics_window, _provider_metrics
+    now_bucket = int(time.time() // 60) * 60
+    key = (str(provider), _provider_endpoint_label(path), _provider_request_origin())
+    report = None
+    report_window = None
+    with _provider_metrics_lock:
+        if now_bucket > _provider_metrics_window:
+            report = _provider_metrics
+            report_window = _provider_metrics_window
+            _provider_metrics = {}
+            _provider_metrics_window = now_bucket
+        item = _provider_metrics.setdefault(key, {"count": 0, "statuses": {}})
+        item["count"] += 1
+        status_key = str(status)
+        item["statuses"][status_key] = item["statuses"].get(status_key, 0) + 1
+    if report:
+        rows = [{"provider": k[0], "endpoint": k[1], "origin": k[2],
+                 "requests": v["count"], "statuses": v["statuses"]}
+                for k, v in sorted(report.items())]
+        app.logger.info("Outgoing provider requests for minute %s: %s", report_window,
+                        json.dumps(rows, separators=(",", ":")))
+
+
 def dex_get(path):
     """DexScreener is retained for token discovery/chart links, never for fills."""
     global _dexscreener_cooldown_until, _dexscreener_cooldown_notice_at
@@ -297,7 +347,12 @@ def dex_get(path):
         if now < _dexscreener_cooldown_until:
             remaining = max(1, int(_dexscreener_cooldown_until - now))
             raise RuntimeError("DEX Screener rate-limit cooldown active; retry in about %s seconds" % remaining)
-    r = http_session().get(DEX + path, timeout=(2.5, 8), headers={"User-Agent": "sol-demo/1.0"})
+    try:
+        r = http_session().get(DEX + path, timeout=(2.5, 8), headers={"User-Agent": "sol-demo/1.0"})
+    except requests.RequestException:
+        _record_provider_request("DEX Screener", path, "network_error")
+        raise
+    _record_provider_request("DEX Screener", path, r.status_code)
     if r.status_code == 429:
         try:
             retry_after = float(r.headers.get("Retry-After", "60"))
@@ -330,7 +385,12 @@ def paprika_get(path, params=None):
     if api_key:
         # DexPaprika expects the complete key value, without a Bearer prefix.
         headers["Authorization"] = api_key
-    response = http_session().get(PAPRIKA_API + path, params=params or {}, headers=headers, timeout=(2.5, 7))
+    try:
+        response = http_session().get(PAPRIKA_API + path, params=params or {}, headers=headers, timeout=(2.5, 7))
+    except requests.RequestException:
+        _record_provider_request("DexPaprika", path, "network_error")
+        raise
+    _record_provider_request("DexPaprika", path, response.status_code)
     if response.status_code == 402:
         _paprika_monthly_exhausted = True
         app.logger.error("DexPaprika monthly credits are exhausted; switching market snapshots to DEX Screener")
@@ -3659,7 +3719,7 @@ def api_demo_quote():
             output_tokens=quote_record["tokens"] if side == "buy" else None,
             output_sol=quote_record["principal_sol"] if side == "sell" else None,
             simulated_fill_price=float(fill_price_usd), price_impact_pct=impact,
-            fee_usd=float(fee_usd), expires_at=quote_record["expires_at"],
+            sol_price=float(sol_usd), fee_usd=float(fee_usd), expires_at=quote_record["expires_at"],
             source="Jupiter Swap API V2", quote_only=True, transaction=None,
             market_cap=market_cap, market_cap_type=token.get("mcap_type", "Unavailable") if market_cap is not None else "Unavailable",
             market_cap_source=token.get("mcap_source") if market_cap is not None else None,
@@ -5459,8 +5519,13 @@ def _position_stream_worker(generation, subscriptions, owners):
     while generation == _position_stream_generation:
         response = None
         try:
-            response = http_session().post(DEXPAPRIKA_STREAM, json=subscriptions,
-                                           headers=headers, stream=True, timeout=(8, 40))
+            try:
+                response = http_session().post(DEXPAPRIKA_STREAM, json=subscriptions,
+                                               headers=headers, stream=True, timeout=(8, 40))
+            except requests.RequestException:
+                _record_provider_request("DexPaprika Stream", "/sse/reserves", "network_error")
+                raise
+            _record_provider_request("DexPaprika Stream", "/sse/reserves", response.status_code)
             response.raise_for_status()
             with _position_stream_responses_lock:
                 _position_stream_responses[id(threading.current_thread())] = response
