@@ -116,3 +116,7 @@ html body.tokpage .abar .ab.sell{background:var(--red)!important;color:#fff!impo
 }
 @media(prefers-reduced-motion:reduce){.nav nav,.nav nav a span,html body main{transition:none!important}}
 html.rail-min .nav nav a{overflow:visible!important}
+
+/* mobile token page: sections fill the width; Buy/Sell split the dock evenly (quick-buy column removed) */
+@media(max-width:820px){html body.tokpage .tk-grid{align-items:stretch}html body.tokpage .tk-left,html body.tokpage .tk-right{width:100%}}
+html body.tokpage .abar{grid-template-columns:repeat(2,minmax(0,1fr))!important}
