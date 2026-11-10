@@ -17,7 +17,7 @@
   <link rel="stylesheet" href="{{ url_for('static', filename='css/styles.css', v=24) }}">
   <link rel="stylesheet" href="{{ url_for('static', filename='css/v2.css', v=24) }}">
   <link rel="stylesheet" href="{{ url_for('static', filename='css/v3.css', v=24) }}">
-  <link rel="stylesheet" href="{{ url_for('static', filename='css/v4.css', v=5) }}">
+  <link rel="stylesheet" href="{{ url_for('static', filename='css/v4.css', v=6) }}">
   <link rel="stylesheet" href="{{ url_for('static', filename='css/v5.css', v=22) }}">
   <link rel="stylesheet" href="{{ url_for('static', filename='css/v6.css', v=3) }}">
   <link rel="stylesheet" href="{{ url_for('static', filename='css/v7.css', v=1) }}">
@@ -25,20 +25,22 @@
   <link rel="stylesheet" href="{{ url_for('static', filename='css/v9.css', v=2) }}">
   <link rel="stylesheet" href="{{ url_for('static', filename='css/v10.css', v=1) }}">
   <link rel="stylesheet" href="{{ url_for('static', filename='css/v11.css', v=1) }}">
+  <script>try{if(localStorage.getItem("railMin")==="1")document.documentElement.classList.add("rail-min")}catch(e){}</script>
 </head>
 <body class="{% block bodyclass %}{% endblock %}">
   <header class="nav">
     <a class="logo" href="/" aria-label="SOL Demo Terminal home"><svg class="logo-mark" aria-hidden="true" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><rect width="64" height="64" rx="16" fill="#D7FF3A"/><path d="M21 21l13 11-13 11" fill="none" stroke="#0A0B0D" stroke-width="6.5" stroke-linecap="round" stroke-linejoin="round"/><path d="M38 44h9" stroke="#0A0B0D" stroke-width="6.5" stroke-linecap="round"/></svg><b>SOL</b><span>Terminal</span></a>
     <nav>
+      <button class="rail-toggle" id="railToggle" type="button" aria-label="Collapse menu" aria-expanded="true"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14.5 6l-6 6 6 6"/></svg></button>
       <small class="nv-h">Markets</small>
-      <a href="/" class="{{ 'on' if active == 'home' }}"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 11l9-8 9 8v9a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1z"/></svg>Home</a>
-      <a href="/discover" class="{{ 'on' if active == 'discover' }}"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M15.5 8.5l-2 5-5 2 2-5z"/></svg>Discover</a>
+      <a href="/" class="{{ 'on' if active == 'home' }}"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 11l9-8 9 8v9a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1z"/></svg><span>Home</span></a>
+      <a href="/discover" class="{{ 'on' if active == 'discover' }}"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M15.5 8.5l-2 5-5 2 2-5z"/></svg><span>Discover</span></a>
       <small class="nv-h">Account</small>
-      <a href="/portfolio" class="{{ 'on' if active == 'portfolio' }}"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="6" width="18" height="14" rx="3"/><path d="M3 10h18M16 15h2"/></svg>Portfolio</a>
-      <a href="/profile/edit" data-profile="1"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="8" r="4"/><path d="M4 21c1-4 4-6 8-6s7 2 8 6"/></svg>Profile</a>
+      <a href="/portfolio" class="{{ 'on' if active == 'portfolio' }}"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="6" width="18" height="14" rx="3"/><path d="M3 10h18M16 15h2"/></svg><span>Portfolio</span></a>
+      <a href="/profile/edit" data-profile="1"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="8" r="4"/><path d="M4 21c1-4 4-6 8-6s7 2 8 6"/></svg><span>Profile</span></a>
       <small class="nv-h">Community</small>
-      <a href="/leaderboard" class="{{ 'on' if active == 'leaderboard' }}"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 4h8v5a4 4 0 0 1-8 0zM8 6H4v1a3 3 0 0 0 4 3M16 6h4v1a3 3 0 0 1-4 3M12 13v4M8 20h8M10 17h4"/></svg>Leaderboard</a>
-      <a href="/about" class="{{ 'on' if active == 'about' }}"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 8h.01"/></svg>About</a>
+      <a href="/leaderboard" class="{{ 'on' if active == 'leaderboard' }}"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 4h8v5a4 4 0 0 1-8 0zM8 6H4v1a3 3 0 0 0 4 3M16 6h4v1a3 3 0 0 1-4 3M12 13v4M8 20h8M10 17h4"/></svg><span>Leaderboard</span></a>
+      <a href="/about" class="{{ 'on' if active == 'about' }}"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 8h.01"/></svg><span>About</span></a>
     </nav>
     <form class="gsearch" id="gSearch" autocomplete="off" role="search">
       <svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="M20 20l-4-4"/></svg>

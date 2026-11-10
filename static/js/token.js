@@ -510,20 +510,14 @@ function updateTrade() {
     && activeDemoQuote.order.side === mode && activeDemoQuote.order.pair === T?.pair
     && String(activeDemoQuote.order.amount) === String(v)
     && (mode === "sell" || activeDemoQuote.order.unit === window.CUR);
-  const quickQuoteMatches = activeDemoQuote && activeDemoQuote.order.side === "buy"
-    && activeDemoQuote.order.amount === QUICK_SOL && activeDemoQuote.order.unit === "SOL"
-    && activeDemoQuote.order.pair === T?.pair && activeDemoQuote.expires_at * 1000 > Date.now();
-  if (activeDemoQuote && !quoteMatches && !quickQuoteMatches) {
+  if (activeDemoQuote && !quoteMatches) {
     activeDemoQuote = null;
     const review = $("demoQuoteReview"); if (review) { review.hidden = true; review.textContent = ""; }
   }
   const inputValid = Number.isFinite(v) && v > 0 && (mode !== "sell" || v <= 100);
   $("act").disabled = (!quoteReady || !inputValid || busy);
-  $("bolt").disabled = (!T || !T.pair || mode !== "buy" || busy);
   $("act").setAttribute("aria-disabled", String($("act").disabled));
-  $("bolt").setAttribute("aria-disabled", String($("bolt").disabled));
   $("act").title = quoteMatches ? "Confirm the displayed simulated quote" : "Request an indicative quote for this simulated order";
-  $("bolt").title = quickQuoteMatches ? "Confirm the displayed simulated quick buy" : "Request an indicative quick-buy quote";
   $("actTxt").textContent = quoteMatches ? `Confirm demo ${mode}` : "Get indicative quote";
   if (!quoteReady || !(v > 0)) {
     $("recvTxt").textContent = T && T.pair ? "Enter an amount" : "–";
@@ -605,7 +599,6 @@ if (window.io) {
 }
 
 const sleep = ms => new Promise(r => setTimeout(r, ms));
-const QUICK_SOL = 0.1;     // what the lightning button buys
 
 // little number that floats up after a trade
 function floatChip(host, text, cls) {
@@ -832,13 +825,6 @@ $("act").addEventListener("click", async () => {
   const body = { ca, pair:T && T.pair, side:mode, amount:v, unit:mode === "buy" ? window.CUR : "%" };
   const ok = await submitDemoOrder(body, btn, document.getElementById("tradeBox"));
   if (ok) closeSheet();
-});
-
-// lightning button: one tap buys QUICK_SOL
-$("bolt").addEventListener("click", async () => {
-  if (busy) return;
-  if (!window.ME) { openAuth("login"); return; }
-  await submitDemoOrder({ ca, pair:T && T.pair, side:"buy", amount:QUICK_SOL, unit:"SOL" }, $("bolt"), document.querySelector(".abar"));
 });
 
 // ---------- phone: slide-up trade sheet ----------

@@ -3203,6 +3203,16 @@ def day_str(ts):
     return time.strftime("%Y-%m-%d", time.gmtime(ts))
 
 
+def effective_streak(streak_days, last_active_day, now=None):
+    """A streak only counts while the last active day is today or yesterday.
+    Anything older means a day was missed, so the displayed streak is 0 until the
+    next visit restarts it at 1."""
+    now = time.time() if now is None else now
+    if last_active_day in (day_str(now), day_str(now - 86400)):
+        return int(streak_days or 0)
+    return 0
+
+
 def avatar_ref(username, avatar):
     if avatar:
         url = "/api/avatar/" + str(username)
@@ -4240,11 +4250,13 @@ def api_leaderboard(_refresh=False):
         community_rows = con.execute(
             """SELECT u.username,u.display_name,u.avatar IS NOT NULL AS has_avatar,u.last_seen AS seen,
                       COUNT(DISTINCT a.achievement)+COUNT(DISTINCT c.task) AS achievements,
-                      COALESCE(u.streak_days,0) AS streak_days,COALESCE(u.active_seconds,0) AS active_seconds
+                      CASE WHEN u.last_active_day IN (?,?) THEN COALESCE(u.streak_days,0) ELSE 0 END AS streak_days,
+                      COALESCE(u.active_seconds,0) AS active_seconds
                FROM users u LEFT JOIN achievement_unlocks a ON a.user_id=u.id
                LEFT JOIN community_tasks c ON c.user_id=u.id
-               GROUP BY u.id,u.username,u.display_name,(u.avatar IS NOT NULL),u.last_seen,u.streak_days,u.active_seconds,u.created_at
-               ORDER BY achievements DESC, streak_days DESC, active_seconds DESC, u.created_at ASC LIMIT ?""", (BOARD_SIZE,)).fetchall()
+               GROUP BY u.id,u.username,u.display_name,(u.avatar IS NOT NULL),u.last_seen,u.last_active_day,u.streak_days,u.active_seconds,u.created_at
+               ORDER BY achievements DESC, streak_days DESC, active_seconds DESC, u.created_at ASC LIMIT ?""",
+            (day_str(now), day_str(now - 86400), BOARD_SIZE)).fetchall()
         community = [{"rank":i+1,"username":r["username"],"display_name":r["display_name"] or r["username"],"avatar":avatar_ref(r["username"],r["has_avatar"]),
                       "achievements":r["achievements"],"streak_days":r["streak_days"],
                       "active_seconds":r["active_seconds"],"online":is_online(r["seen"])}
@@ -4347,8 +4359,9 @@ def ensure_atlas_theme(con, uid):
 
 
 def refresh_achievements(con, uid):
-    u = con.execute("SELECT created_at,active_seconds,streak_days FROM users WHERE id=?", (uid,)).fetchone()
+    u = con.execute("SELECT created_at,active_seconds,streak_days,last_active_day FROM users WHERE id=?", (uid,)).fetchone()
     if not u: return
+    streak_now = effective_streak(u["streak_days"], u["last_active_day"])
     age = max(0, int((time.time()-u["created_at"])/86400))
     counts = con.execute("""SELECT COUNT(*) AS n,
                            COUNT(CASE WHEN side='sell' AND pnl_sol>0 THEN 1 END) AS wins,
@@ -4364,11 +4377,11 @@ def refresh_achievements(con, uid):
     if age >= 30: candidates.append("veteran")
     if age >= 90: candidates.append("og")
     if age >= 180: candidates.append("legend")
-    if u["streak_days"] >= 3: candidates.append("streak_3")
-    if u["streak_days"] >= 7: candidates.append("streak_7")
-    if u["streak_days"] >= 14: candidates.append("streak_14")
-    if u["streak_days"] >= 30: candidates.append("streak_30")
-    if u["streak_days"] >= 100: candidates.append("streak_100")
+    if streak_now >= 3: candidates.append("streak_3")
+    if streak_now >= 7: candidates.append("streak_7")
+    if streak_now >= 14: candidates.append("streak_14")
+    if streak_now >= 30: candidates.append("streak_30")
+    if streak_now >= 100: candidates.append("streak_100")
     if n >= 1: candidates.append("first_trade")
     if n >= 10: candidates.append("trades_10")
     if n >= 100: candidates.append("trades_100")
@@ -4551,7 +4564,7 @@ def api_trader(username):
                                  (u["id"], now - 30 * 86400)).fetchall()
         unlocked_rows = con.execute("SELECT achievement,unlocked_at FROM achievement_unlocks WHERE user_id=? ORDER BY unlocked_at", (u["id"],)).fetchall()
         task_rows = con.execute("SELECT task,completed_at FROM community_tasks WHERE user_id=? ORDER BY completed_at", (u["id"],)).fetchall()
-        streak_row = con.execute("SELECT streak_days,active_seconds FROM users WHERE id=?", (u["id"],)).fetchone()
+        streak_row = con.execute("SELECT streak_days,active_seconds,last_active_day FROM users WHERE id=?", (u["id"],)).fetchone()
     finally:
         con.close()
     w, l = (s["w"] or 0), (s["l"] or 0)
@@ -4582,7 +4595,7 @@ def api_trader(username):
                    positions=snap["positions"], top_wins=wins, top_losses=losses,
                    recent_trades=recent, equity_curve=curve,
                    online=is_online(u["last_seen"]), last_seen=u["last_seen"], achievements=achievement_data,
-                   community_badges=task_data, streak_days=streak_row["streak_days"],
+                   community_badges=task_data, streak_days=effective_streak(streak_row["streak_days"], streak_row["last_active_day"]),
                    active_seconds=streak_row["active_seconds"], profile_theme=u["profile_theme"] or "theme_slate")
 
 
@@ -4939,7 +4952,7 @@ def api_tip():
         quote = float(quote)
     except (TypeError, ValueError):
         quote = 0.0
-    if not math.isfinite(quote) or quote <= 0 or cache_age("sol") > 5:
+    if not math.isfinite(quote) or quote <= 0:
         return jsonify(error="A current SOL/USD quote is unavailable. Please try again shortly."), 503
     fee_usd = 0.10
     fee_sol = fee_usd / quote
@@ -5004,9 +5017,6 @@ def api_tip():
         if not sender or not receiver:
             con.execute("ROLLBACK")
             return jsonify(error="One of these accounts no longer exists"), 404
-        if cache_age("sol") > 5:
-            con.execute("ROLLBACK")
-            return jsonify(error="The SOL/USD quote expired before the tip could be recorded. Please try again."), 503
         balance = float(sender["sol"] or 0)
         total_debit = amount + fee_sol
         if total_debit > balance + 1e-9:

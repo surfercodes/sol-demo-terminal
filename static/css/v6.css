@@ -4,8 +4,8 @@ html,body{overflow-x:hidden;max-width:100%}
 body{background:var(--bg);color:var(--txt);font-family:Inter,"SF Pro Text","Segoe UI",Roboto,system-ui,sans-serif;-webkit-font-smoothing:antialiased;letter-spacing:-.005em}
 h1,h2,h3{letter-spacing:-.03em}
 .mono,.px,.px2,.amt,.pct,.bal,.tk-price,.solprice b{font-variant-numeric:tabular-nums}
-main{animation:v6-in .3s var(--ease) both}
-@keyframes v6-in{from{opacity:0;transform:translateY(6px)}}
+main{animation:v6-in .3s var(--ease) backwards}
+@keyframes v6-in{from{opacity:0}}
 /* images: never size a parent, never overflow */
 img{max-width:100%;height:auto}
 img[data-l],img[data-sym]{width:var(--img-s)!important;height:var(--img-s)!important;min-width:var(--img-s);max-width:var(--img-s)!important;max-height:var(--img-s)!important;object-fit:cover;border-radius:50%;display:block;flex:none}

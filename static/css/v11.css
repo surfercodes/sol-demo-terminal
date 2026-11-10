@@ -80,3 +80,39 @@
 .pf-tabs button{padding:10px 6px;font-size:14px;flex:1 1 auto}
 .achievement-grid .achievement-card{border:.5px solid rgba(255,255,255,.08)!important;box-shadow:none!important;background-image:none!important}
 #tipReceivedModal .tip-received-amount small,#tipReceivedModal .tip-received-amount span:not(#tipReceivedAmount){letter-spacing:0;font-size:13px;font-weight:600;line-height:1.5}
+/* --- fixes from real-device report ---
+   1) page-enter must not use transform: a transformed <main> becomes the containing block for position:fixed children
+      (Buy/Sell bar, trade sheet), which pushed them to the bottom of the page. Opacity-only now (see v6/v9).
+   2) token page set its own main padding with higher specificity, so the desktop rail covered content.
+   3) older .toast.show / body.tokpage .toast rules set `bottom`, which stretched the new top banner to full height. */
+@media(min-width:1100px){html body main,html body.tokpage main{padding-left:248px!important;max-width:1448px}}
+html body .toast,html body.tokpage .toast{top:calc(12px + env(safe-area-inset-top,0px))!important;bottom:auto!important;height:auto!important;max-height:120px}
+html body.tokpage .abar{position:fixed!important;bottom:calc(12px + env(safe-area-inset-bottom,0px))!important;z-index:60}
+body.tokpage .app-install{display:none!important}
+@media(max-width:820px){.app-install{bottom:calc(96px + env(safe-area-inset-bottom,0px))!important}}
+html body.tokpage .abar{left:14px!important;right:14px!important;width:auto;border-radius:30px;padding:8px!important;gap:8px}
+html body.tokpage .abar .ab{border-radius:22px;min-height:52px;font-weight:700;box-shadow:none}
+html body.tokpage .abar .ab.buy{background:var(--accent)!important;color:#0a0b0d!important}
+html body.tokpage .abar .ab.sell{background:var(--red)!important;color:#fff!important}
+/* collapsible rail (desktop) */
+.rail-toggle{display:none}
+@media(min-width:1100px){
+  .nav nav{transition:width .4s var(--ios),padding .4s var(--ios)}
+  html body main,html body.tokpage main{transition:padding-left .4s var(--ios)}
+  .rail-toggle{display:grid;place-items:center;align-self:flex-end;width:34px;height:34px;margin:0 2px 6px 0;border-radius:50%;border:.5px solid var(--hair);background:rgba(255,255,255,.06);color:var(--mute);cursor:pointer;transition:background .2s,color .2s,transform .2s var(--ios)}
+  .rail-toggle:hover{background:rgba(255,255,255,.12);color:var(--txt)}.rail-toggle:active{transform:scale(.9)}
+  .rail-toggle svg{display:block!important;width:18px;height:18px;stroke:currentColor;fill:none;stroke-width:2;stroke-linecap:round;stroke-linejoin:round;transition:transform .4s var(--ios)}
+  .nav nav a span{white-space:nowrap;overflow:hidden;max-width:140px;transition:max-width .35s var(--ios),opacity .25s}
+  .nav nav .nv-h{transition:opacity .2s}
+  html.rail-min .nav nav{width:72px;padding:16px 10px;overflow:visible}
+  html.rail-min .rail-toggle{align-self:center}html.rail-min .rail-toggle svg{transform:rotate(180deg)}
+  html.rail-min .nav nav .nv-h{font-size:0;height:1px;margin:10px 10px;padding:0;background:var(--hair);opacity:1}
+  html.rail-min .nav nav a{justify-content:center;gap:0;padding:12px 0}
+  html.rail-min .nav nav a span{max-width:0;opacity:0}
+  html.rail-min .nav nav a.on::after{right:4px;height:14px;margin-top:-7px}
+  html.rail-min .nav nav a::before{content:attr(data-tip);position:absolute;left:calc(100% + 14px);top:50%;transform:translate(-6px,-50%);padding:6px 10px;border-radius:9px;background:#1b1d22;border:.5px solid var(--hair);color:var(--txt);font-size:13px;font-weight:600;white-space:nowrap;opacity:0;pointer-events:none;transition:opacity .18s,transform .25s var(--ios);z-index:30}
+  html.rail-min .nav nav a:hover::before{opacity:1;transform:translate(0,-50%)}
+  html.rail-min body main,html.rail-min body.tokpage main{padding-left:104px!important}
+}
+@media(prefers-reduced-motion:reduce){.nav nav,.nav nav a span,html body main{transition:none!important}}
+html.rail-min .nav nav a{overflow:visible!important}

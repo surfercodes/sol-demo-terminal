@@ -175,16 +175,11 @@
   </section>
 </div>
 
-<!-- phone: sticky Buy / Sell / quick-buy bar + slide-up trade sheet -->
+<!-- phone: sticky Buy / Sell bar + slide-up trade sheet -->
 <div class="abar">
   <button class="ab buy" id="abBuy">Buy</button>
   <button class="ab sell" id="abSell">Sell</button>
-  <button class="ab bolt" id="bolt" aria-label="Quick buy 0.1 SOL">
-    <span class="lbl">⚡</span>
-    <span class="fx l"><span class="spin"></span></span>
-    <span class="fx t"><svg class="tick" viewBox="0 0 24 24"><path d="M5 13l4 4L19 7"/></svg></span>
-  </button>
 </div>
 <div class="sheet-bg" id="sheetBg"></div>
 {% endblock %}
-{% block scripts %}<script src="{{ url_for('static', filename='js/token.js', v=47) }}"></script>{% endblock %}
+{% block scripts %}<script src="{{ url_for('static', filename='js/token.js', v=48) }}"></script>{% endblock %}

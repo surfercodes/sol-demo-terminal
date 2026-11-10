@@ -193,3 +193,31 @@ class QuoteReservationTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class StreakTests(unittest.TestCase):
+    def test_missed_day_resets_streak(self):
+        now = time.time()
+        self.assertEqual(sol.effective_streak(4, sol.day_str(now), now), 4)
+        self.assertEqual(sol.effective_streak(4, sol.day_str(now - 86400), now), 4)
+        self.assertEqual(sol.effective_streak(4, sol.day_str(now - 2 * 86400), now), 0)
+        self.assertEqual(sol.effective_streak(4, None, now), 0)
+
+    def test_heartbeat_restarts_at_one_after_gap(self):
+        client = sol.app.test_client()
+        name = "streak%d" % (time.time_ns() % 10**8)
+        _signup(client, name)
+        real, base = sol.time.time, time.time()
+        try:
+            def beat(day):
+                sol.time.time = lambda: base + day * 86400
+                client.post("/api/activity/heartbeat", json={})
+                con = sol.db()
+                try:
+                    return con.execute("SELECT streak_days FROM users WHERE username=?", (name,)).fetchone()["streak_days"]
+                finally:
+                    con.close()
+            self.assertEqual([beat(0), beat(1), beat(2)], [1, 2, 3])
+            self.assertEqual(beat(5), 1)
+        finally:
+            sol.time.time = real
