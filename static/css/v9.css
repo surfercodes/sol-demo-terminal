@@ -1,0 +1,36 @@
+/* v9 — iOS-native feel on phones + rail fix on desktop. */
+@media(min-width:1100px){.nav{-webkit-backdrop-filter:none;backdrop-filter:none;background:rgba(10,11,13,.96)}}
+.mfoot{display:none}
+@supports(-webkit-touch-callout:none){body{font-family:-apple-system,BlinkMacSystemFont,"SF Pro Text","SF Pro Display",system-ui,sans-serif}h1,h2,.hx h1{font-family:-apple-system,BlinkMacSystemFont,"SF Pro Display",system-ui,sans-serif}}
+/* tab bar (iOS): docked, translucent, hairline top, sliding pill, spring icon */
+@media(max-width:820px){
+  .mfoot{display:flex;flex-direction:column;align-items:center;gap:2px;padding:18px 0 8px;color:var(--mute);font-size:12px}.mfoot a{color:var(--txt);font-weight:600}
+  main{animation:v9-push .36s cubic-bezier(.32,.72,0,1) both;padding-bottom:calc(92px + env(safe-area-inset-bottom))}
+  @keyframes v9-push{from{opacity:0;transform:translateX(18px)}}
+  html{-webkit-text-size-adjust:100%;overscroll-behavior-y:none}
+  *{-webkit-tap-highlight-color:transparent}
+  .nav{padding-top:env(safe-area-inset-top);border-radius:0;background:rgba(10,11,13,.72);-webkit-backdrop-filter:saturate(180%) blur(22px);backdrop-filter:saturate(180%) blur(22px);border-bottom:.5px solid rgba(255,255,255,.12)}
+  .gsearch{background:rgba(118,118,128,.24);border:0;border-radius:12px;min-height:38px}
+  .gsearch input::placeholder{color:#8e8e93}
+  .dx h1,.lbx h1{font-size:34px;letter-spacing:-.03em}
+  .fchips,.lbx .lb-mode-tabs,.seg{background:rgba(118,118,128,.24);border:0;border-radius:10px;padding:2px}
+  .fchips button,.lbx .lb-mode-tabs button{border-radius:8px;padding:7px 4px}
+  .btn,.cta2,button.buy,button.sell,.tip-send-submit,.dx-search button{min-height:50px;border-radius:14px;transition:transform .18s cubic-bezier(.32,.72,0,1),filter .2s}
+  .btn:active,.cta2:active,.card:active,.lb-row:active,.feature-guide-card:active{transform:scale(.97)}
+  :is(#grid,#homeTrend,#homeWatch)>.card:active{background:rgba(255,255,255,.06)}
+  .mbox::before,.tip-modal-card::before,.tip-sent-card::before,.tip-received-card::before{content:"";display:block;width:36px;height:5px;margin:-8px auto 14px;border-radius:3px;background:rgba(255,255,255,.28)}
+  .mbox,.tip-modal-card,.tip-sent-card,.tip-received-card{animation-duration:.5s;animation-timing-function:cubic-bezier(.32,.72,0,1)}
+  .modal{-webkit-backdrop-filter:blur(10px);backdrop-filter:blur(10px)}
+  .toast{border-radius:16px;-webkit-backdrop-filter:blur(18px);backdrop-filter:blur(18px)}
+  .abar{left:0;right:0;bottom:0;padding:10px 14px calc(10px + env(safe-area-inset-bottom));border:0;border-top:.5px solid rgba(255,255,255,.14);border-radius:0;background:rgba(18,19,22,.78);-webkit-backdrop-filter:saturate(180%) blur(24px);backdrop-filter:saturate(180%) blur(24px);box-shadow:none}
+  .ab{border-radius:14px;transition:transform .18s cubic-bezier(.32,.72,0,1)}.ab:active{transform:scale(.96)}
+}
+@media(prefers-reduced-motion:reduce){.bnav-ind{transition:none}.bnav a.on svg,main{animation:none!important}}
+/* fixes from first look */
+@media(max-width:820px){
+  .nav .btn,.nav .cta2,.nav button.btn{min-height:36px!important;height:36px;padding:0 14px;border-radius:12px}
+  .lbx h1{font-size:30px}.lbx .lb-reset small{display:none}.lbx .lb-reset b{font-size:15px}
+}
+.profile-stat.skel{min-height:88px;height:88px}
+.tk-hero .tk-snapshot .tk-snap{border-top:0!important;border-right:0!important;border-bottom:0!important;background:none!important;box-shadow:none!important;min-height:0}
+@media(max-width:720px){.tk-hero .tk-head{flex-direction:column;gap:14px}.tk-hero .tk-price{width:100%;text-align:left}.tk-hero .tk-snapshot{gap:0 12px}.tk-hero .tk-snap{border-left:0!important;padding:12px 0 0!important}.tk-mc-refresh-row{justify-content:flex-start}}

@@ -1,25 +1,26 @@
 {% extends "base.html" %}
 {% block content %}
-<section class="search">
-  <form id="searchForm" autocomplete="off">
-    <input id="caInput" type="text" placeholder="Paste a Solana contract address (CA)..." spellcheck="false">
-    <button type="submit">Search</button>
-  </form>
+<div class="dx">
+  <header class="dx-head">
+    <div><span class="profile-eyebrow">MARKETS · SOLANA</span><h1>Discover</h1></div>
+    <form class="dx-search" id="searchForm" autocomplete="off">
+      <input id="caInput" type="text" placeholder="Paste a contract address…" spellcheck="false">
+      <button type="submit">Search</button>
+    </form>
+  </header>
   <div class="err" id="searchErr"></div>
-</section>
-
-<div class="fchips" id="chips">
-  <button data-s="hot" class="on">🔥 Hot</button>
-  <button data-s="gain">📈 Gainers</button>
-  <button data-s="new">🆕 New</button>
-  <button data-s="low">💎 Low caps</button>
-</div>
-
-<div class="feed-status" id="feedState" role="status" aria-live="polite">Connecting to live Solana markets…</div>
-<div id="king"></div>
-<div class="grid" id="grid">
-  <div class="card skel"></div><div class="card skel"></div><div class="card skel"></div>
-  <div class="card skel"></div><div class="card skel"></div><div class="card skel"></div>
+  <div class="fchips" id="chips">
+    <button data-s="hot" class="on">Hot</button>
+    <button data-s="gain">Gainers</button>
+    <button data-s="new">New</button>
+    <button data-s="low">Low caps</button>
+  </div>
+  <div class="feed-status" id="feedState" role="status" aria-live="polite">Connecting to live Solana markets…</div>
+  <div id="king"></div>
+  <div class="rows-head" aria-hidden="true"><span>Token</span><span>Market cap</span><span>Graduation</span><span>Volume · Liquidity</span></div>
+  <div class="grid" id="grid">
+    <div class="card skel"></div><div class="card skel"></div><div class="card skel"></div><div class="card skel"></div><div class="card skel"></div>
+  </div>
 </div>
 {% endblock %}
 {% block scripts %}<script src="{{ url_for('static', filename='js/discover.js', v=22) }}"></script>{% endblock %}

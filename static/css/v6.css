@@ -1,0 +1,100 @@
+/* v6 — SOL Terminal design system. Loaded last: re-skins the older layers through tokens, then restyles components. */
+:root{--bg:#0a0b0d;--panel:#111316;--panel2:#171a1e;--line:#23272d;--txt:#f2f4f5;--mute:#8a929c;--green:#d7ff3a;--red:#ff5a36;--accent:#d7ff3a;--r:14px;--ease:cubic-bezier(.2,.8,.2,1);--img-s:40px}
+html,body{overflow-x:hidden;max-width:100%}
+body{background:var(--bg);color:var(--txt);font-family:Inter,"SF Pro Text","Segoe UI",Roboto,system-ui,sans-serif;-webkit-font-smoothing:antialiased;letter-spacing:-.005em}
+h1,h2,h3{letter-spacing:-.03em}
+.mono,.px,.px2,.amt,.pct,.bal,.tk-price,.solprice b{font-variant-numeric:tabular-nums}
+main{animation:v6-in .3s var(--ease) both}
+@keyframes v6-in{from{opacity:0;transform:translateY(6px)}}
+/* images: never size a parent, never overflow */
+img{max-width:100%;height:auto}
+img[data-l],img[data-sym]{width:var(--img-s)!important;height:var(--img-s)!important;min-width:var(--img-s);max-width:var(--img-s)!important;max-height:var(--img-s)!important;object-fit:cover;border-radius:50%;display:block;flex:none}
+.tk-head,.tk-id,.tk-top{--img-s:52px}
+.hdr-avatar{width:30px!important;height:30px!important;max-width:30px;object-fit:cover;border-radius:50%}
+.user-avatar,.profile-avatar{overflow:hidden;flex:none}
+.user-avatar img,.profile-avatar img{position:absolute;inset:0;width:100%!important;height:100%!important;max-width:none!important;max-height:none!important;object-fit:cover}
+.profile-avatar{position:relative;width:88px;height:88px;border-radius:50%;border:2px solid var(--profile-accent,var(--green))}
+.pnl-preview-img{max-width:100%;max-height:70vh;width:auto;object-fit:contain}
+.tk-left,.tk-right,.tk-id,.tk-names,.k-main>*,.lb-row>*,.un,.profile-identity,.hscroll>*{min-width:0}
+/* header */
+.nav{background:rgba(10,11,13,.88);border-bottom:1px solid var(--line);box-shadow:none;gap:14px}
+.logo{display:inline-flex;align-items:center;gap:9px;font-size:16px;font-weight:700;letter-spacing:-.02em;color:var(--txt)}
+.logo b{font-weight:800}.logo span{display:inline;color:var(--mute);font-weight:500;margin:0}
+.logo-mark{width:28px;height:28px;flex:none;display:block}
+.route-loader-brand .logo-mark{width:44px;height:44px}
+.nav nav a{color:var(--mute);border-radius:9px;padding:8px 12px;font-weight:600;font-size:14px}
+.nav nav a:hover{color:var(--txt);background:var(--panel)}
+.nav nav a.on{color:var(--accent);background:var(--panel2);box-shadow:inset 0 -2px 0 var(--accent)}
+.gsearch{background:var(--panel);border:1px solid var(--line);border-radius:12px}
+.gsearch:focus-within{border-color:var(--accent)}
+.seg{display:inline-flex;background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:3px}
+.seg button{border-radius:7px;color:var(--mute);font-weight:700}
+.seg button.on,.seg button.active{background:var(--accent);color:#0a0b0d}
+.solprice{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:7px 10px}
+.solprice .sol-live-label{color:var(--accent)}.sol-live-dot{background:var(--accent);box-shadow:none}.sol-live-dot::after{border-color:var(--accent)}
+.ticker{background:var(--bg);border-bottom:1px solid var(--line)}
+/* buttons */
+.btn,.cta2.main,button.buy,.ab.buy,.act.buy,.tip-send-submit,.tip-received-cta{background:var(--accent);color:#0a0b0d;border:0;border-radius:12px;font-weight:700;box-shadow:none;transition:transform .2s var(--ease),filter .2s}
+.btn:hover,.cta2.main:hover,button.buy:hover,.ab.buy:hover,.act.buy:hover,.tip-send-submit:hover,.tip-received-cta:hover{filter:brightness(1.06)}
+.btn:active,.cta2:active,.buy:active,.sell:active,.tip-send-submit:active{transform:scale(.97)}
+button.sell,.ab.sell,.act.sell{background:var(--red);color:#fff;border:0;border-radius:12px;font-weight:700;box-shadow:none}
+.cta2:not(.main),.mini,.ibtn{background:transparent;color:var(--txt);border:1px solid var(--line);border-radius:12px;font-weight:600}
+.cta2:not(.main):hover,.mini:hover,.ibtn:hover{background:var(--panel2);border-color:#343a43}
+button:disabled,.btn:disabled{opacity:.45;filter:none}
+:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+/* surfaces */
+.card,.blk,.tk-snapshot,.profile-section,.profile-chart-card,.home-feature-guide,.feature-guide-card,.portfolio-position-card,.tk-community,.risk-panel,.trade,.pos{background:var(--panel);border:1px solid var(--line);border-radius:var(--r);box-shadow:none}
+.hero{background:radial-gradient(110% 90% at 0 0,rgba(215,255,58,.09),transparent 55%),var(--panel);border:1px solid var(--line);border-radius:20px}
+.lb-row{border-bottom:1px solid var(--line)}
+.lb-row:hover{background:var(--panel2)}
+.up{color:var(--green)}.dn{color:var(--red)}
+.tag{border-radius:6px;letter-spacing:.06em}
+/* mobile nav: floating bar */
+.toast{background:rgba(23,26,30,.97);border:1px solid var(--line);border-left:3px solid var(--accent);border-radius:12px;padding:12px 16px;font-weight:600;font-size:14px;box-shadow:0 16px 44px rgba(0,0,0,.55)}
+/* modals */
+.modal{background:rgba(5,6,8,.74);-webkit-backdrop-filter:blur(6px);backdrop-filter:blur(6px)}
+.mbox,.tip-modal-card,.tip-sent-card,.tip-received-card,.achievement-info-card,.theme-award-card{background:var(--panel);border:1px solid var(--line);border-radius:20px;box-shadow:0 30px 80px rgba(0,0,0,.6);max-height:92dvh;overflow:auto;animation:v6-pop .26s var(--ease) both}
+@keyframes v6-pop{from{opacity:0;transform:translateY(14px) scale(.98)}}
+.mbox input,.tip-modal-card textarea{background:var(--bg);border:1px solid var(--line);border-radius:12px;color:var(--txt)}
+.mbox input:focus,.tip-modal-card textarea:focus{border-color:var(--accent);outline:0}
+.x{border-radius:10px;background:var(--panel2);color:var(--mute)}
+.mtabs button.on{background:var(--accent);color:#0a0b0d}
+/* SOL tipping */
+.tip-modal-orbit,.tip-sent-orbit,.tip-received-orbit{display:grid;place-items:center;width:48px;height:48px;border-radius:14px;background:var(--accent);color:#0a0b0d;font-weight:800;box-shadow:none;animation:none}
+.tip-amount-wrap{display:flex;align-items:center;gap:8px;background:var(--bg);border:1px solid var(--line);border-radius:14px;padding:6px 14px}
+.tip-amount-wrap:focus-within{border-color:var(--accent)}
+.tip-amount-wrap input{flex:1;min-width:0;background:transparent!important;border:0!important;font-size:28px;font-weight:700;padding:6px 0;outline:0}
+.tip-amount-wrap span{color:var(--mute);font-weight:700;font-size:12px}
+.tip-currency-toggle{display:inline-flex;background:var(--bg);border:1px solid var(--line);border-radius:10px;padding:3px}
+.tip-currency-toggle button{border:0;background:transparent;color:var(--mute);border-radius:7px;font-weight:700}
+.tip-currency-toggle button.active{background:var(--accent);color:#0a0b0d}
+.tip-chips{display:flex;gap:8px;margin:10px 0}
+.tip-chips button{flex:1;padding:9px 0;border:1px solid var(--line);border-radius:10px;background:var(--panel2);color:var(--txt);font-weight:700;cursor:pointer}
+.tip-chips button:hover{border-color:var(--accent);color:var(--accent)}
+.tip-sent-receipt{border:1px solid var(--line);border-radius:14px;background:var(--bg);overflow:hidden}
+.tip-sent-receipt>div{display:flex;justify-content:space-between;padding:12px 14px;border-bottom:1px solid var(--line)}.tip-sent-receipt>div:last-child{border:0}
+.tip-received-amount strong{color:var(--accent);font-size:30px;letter-spacing:-.03em}
+/* profile themes */
+.public-profile .profile-hero{position:relative;overflow:hidden;isolation:isolate;border:1px solid color-mix(in srgb,var(--profile-accent,var(--accent)) 32%,var(--line));border-radius:22px;background:linear-gradient(180deg,color-mix(in srgb,var(--profile-accent,var(--accent)) 15%,var(--panel)),var(--panel) 72%)}
+.profile-hero-glow{pointer-events:none;opacity:.5;z-index:-1}
+.profile-stat{background:var(--bg);border:1px solid var(--line);border-radius:12px}
+.profile-theme-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(132px,1fr));gap:10px}
+.profile-theme-option{position:relative;overflow:hidden;background:var(--panel);border:1px solid var(--line);border-radius:14px;transition:transform .2s var(--ease),border-color .2s}
+.profile-theme-option:hover{transform:translateY(-2px)}
+.profile-theme-option.on,.profile-theme-option.active,.profile-theme-option:has(input:checked){border-color:var(--theme-swatch,var(--accent));box-shadow:0 0 0 1px var(--theme-swatch,var(--accent))}
+.theme-option-art{height:56px;max-height:56px;overflow:hidden;background:linear-gradient(135deg,var(--theme-swatch,var(--accent)),transparent 80%)}
+.theme-option-art img{width:100%;height:100%;object-fit:cover}
+@media(max-width:600px){
+  .modal{align-items:flex-end;padding:0}
+  .mbox,.tip-modal-card,.tip-sent-card,.tip-received-card,.achievement-info-card,.theme-award-card{max-width:none;width:100%;border-radius:22px 22px 0 0;padding-bottom:calc(22px + env(safe-area-inset-bottom));animation-name:v6-sheet}
+  @keyframes v6-sheet{from{transform:translateY(40px);opacity:0}}
+  .toast{bottom:calc(92px + env(safe-area-inset-bottom))}
+  .logo span{display:none}
+  .btn,.cta2,button.buy,button.sell,.tip-send-submit{min-height:46px}
+}
+@media(prefers-reduced-motion:reduce){*,*::before,*::after{animation-duration:.01ms!important;animation-iteration-count:1!important;transition-duration:.01ms!important}}
+/* mobile fixes: active tab contrast, floating gift must never cover content */
+@media(max-width:820px){.rare-parachute-gift{left:auto!important;top:auto!important;right:10px!important;bottom:calc(88px + env(safe-area-inset-bottom))!important;width:70px!important}}
+/* modals sit above header, bottom bar and floating gift */
+.modal{z-index:200!important}
+.route-loader{z-index:300}

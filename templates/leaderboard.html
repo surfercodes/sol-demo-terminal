@@ -1,21 +1,23 @@
 {% extends "base.html" %}
 {% block content %}
-<div class="lb-head">
-  <div class="lb-title-block"><span class="profile-eyebrow">RANKINGS · COMMUNITY</span><h2><span class="lb-title-mark" aria-hidden="true">♜</span>Leaderboard</h2><p>Track real paper-trading results and the traders building their streaks.</p></div>
-  <div class="lb-reset"><small>DAILY RESET · UTC</small><b id="lbReset">--:--:--</b><span>until midnight</span></div>
+<div class="lbx">
+  <header class="lbx-head">
+    <div class="lb-title-block"><span class="profile-eyebrow">RANKINGS</span><h1>Leaderboard</h1></div>
+    <div class="lb-reset"><small>RESETS IN</small><b id="lbReset">--:--:--</b></div>
+  </header>
+  <p class="lb-info" id="lbInfo"></p>
+  <div class="tabs lb-mode-tabs" id="lbModeTabs">
+    <button data-mode="performance" class="on">Performance</button>
+    <button data-mode="community">Community</button>
+  </div>
+  <div class="tabs lbx-periods" id="lbTabs">
+    <button data-tab="today" class="on">Today</button>
+    <button data-tab="week">7 days</button>
+    <button data-tab="alltime">All-time</button>
+    <button data-tab="winners">Winners</button>
+  </div>
+  <div class="lb-prize-strip" id="lbPrizeStrip">🥇 0.80 · 🥈 0.50 · 🥉 0.35 · #4 0.20 · #5 0.15 demo SOL</div>
+  <div class="trades" id="lbList"><div class="empty">Loading…</div></div>
 </div>
-<p class="lb-info" id="lbInfo"></p>
-<div class="tabs lb-mode-tabs" id="lbModeTabs">
-  <button data-mode="performance" class="on">Performance</button>
-  <button data-mode="community">Community</button>
-</div>
-<div class="tabs" id="lbTabs">
-  <button data-tab="today" class="on">Today</button>
-  <button data-tab="week">7 days</button>
-  <button data-tab="alltime">All-time</button>
-  <button data-tab="winners">Winners</button>
-</div>
-<div class="lb-prize-strip" id="lbPrizeStrip">🥇 0.80 · 🥈 0.50 · 🥉 0.35 · #4 0.20 · #5 0.15 demo SOL</div>
-<div class="trades" id="lbList"><div class="empty">Loading…</div></div>
 {% endblock %}
 {% block scripts %}<script src="{{ url_for('static', filename='js/leaderboard.js', v=24) }}"></script>{% endblock %}

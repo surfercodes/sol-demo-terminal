@@ -3,11 +3,14 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-  <meta name="theme-color" content="#080b10">
+  <meta name="theme-color" content="#0a0b0d">
   <meta name="mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
   <meta name="apple-mobile-web-app-title" content="SOL Demo">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700;800&display=swap">
+  <link rel="icon" type="image/svg+xml" href="{{ url_for('static', filename='favicon.svg') }}">
   <link rel="manifest" href="{{ url_for('static', filename='manifest.webmanifest') }}">
   <link rel="apple-touch-icon" href="{{ url_for('static', filename='icons/icon-192.png') }}">
   <title>{% block title %}SOL Demo Terminal{% endblock %}</title>
@@ -16,16 +19,26 @@
   <link rel="stylesheet" href="{{ url_for('static', filename='css/v3.css', v=24) }}">
   <link rel="stylesheet" href="{{ url_for('static', filename='css/v4.css', v=5) }}">
   <link rel="stylesheet" href="{{ url_for('static', filename='css/v5.css', v=22) }}">
+  <link rel="stylesheet" href="{{ url_for('static', filename='css/v6.css', v=3) }}">
+  <link rel="stylesheet" href="{{ url_for('static', filename='css/v7.css', v=1) }}">
+  <link rel="stylesheet" href="{{ url_for('static', filename='css/v8.css', v=1) }}">
+  <link rel="stylesheet" href="{{ url_for('static', filename='css/v9.css', v=2) }}">
+  <link rel="stylesheet" href="{{ url_for('static', filename='css/v10.css', v=1) }}">
+  <link rel="stylesheet" href="{{ url_for('static', filename='css/v11.css', v=1) }}">
 </head>
 <body class="{% block bodyclass %}{% endblock %}">
   <header class="nav">
-    <a class="logo" href="/">SOL<span>DEMO</span></a>
+    <a class="logo" href="/" aria-label="SOL Demo Terminal home"><svg class="logo-mark" aria-hidden="true" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><rect width="64" height="64" rx="16" fill="#D7FF3A"/><path d="M21 21l13 11-13 11" fill="none" stroke="#0A0B0D" stroke-width="6.5" stroke-linecap="round" stroke-linejoin="round"/><path d="M38 44h9" stroke="#0A0B0D" stroke-width="6.5" stroke-linecap="round"/></svg><b>SOL</b><span>Terminal</span></a>
     <nav>
-      <a href="/" class="{{ 'on' if active == 'home' }}">Home</a>
-      <a href="/discover" class="{{ 'on' if active == 'discover' }}">Discover</a>
-      <a href="/portfolio" class="{{ 'on' if active == 'portfolio' }}">Portfolio</a>
-      <a href="/leaderboard" class="{{ 'on' if active == 'leaderboard' }}">Leaderboard</a>
-      <a href="/about" class="{{ 'on' if active == 'about' }}">About</a>
+      <small class="nv-h">Markets</small>
+      <a href="/" class="{{ 'on' if active == 'home' }}"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 11l9-8 9 8v9a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1z"/></svg>Home</a>
+      <a href="/discover" class="{{ 'on' if active == 'discover' }}"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M15.5 8.5l-2 5-5 2 2-5z"/></svg>Discover</a>
+      <small class="nv-h">Account</small>
+      <a href="/portfolio" class="{{ 'on' if active == 'portfolio' }}"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="6" width="18" height="14" rx="3"/><path d="M3 10h18M16 15h2"/></svg>Portfolio</a>
+      <a href="/profile/edit" data-profile="1"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="8" r="4"/><path d="M4 21c1-4 4-6 8-6s7 2 8 6"/></svg>Profile</a>
+      <small class="nv-h">Community</small>
+      <a href="/leaderboard" class="{{ 'on' if active == 'leaderboard' }}"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 4h8v5a4 4 0 0 1-8 0zM8 6H4v1a3 3 0 0 0 4 3M16 6h4v1a3 3 0 0 1-4 3M12 13v4M8 20h8M10 17h4"/></svg>Leaderboard</a>
+      <a href="/about" class="{{ 'on' if active == 'about' }}"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 8h.01"/></svg>About</a>
     </nav>
     <form class="gsearch" id="gSearch" autocomplete="off" role="search">
       <svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="M20 20l-4-4"/></svg>
@@ -36,12 +49,14 @@
       <button data-cur="USD">USD</button><button data-cur="SOL">SOL</button>
     </div>
     <div class="solprice" id="solPrice" aria-label="Live Solana market price and site presence"><i class="sol-live-dot" aria-hidden="true"></i><span class="sol-live-label">LIVE SOL</span><b class="sol-live-price">$--</b><span class="global-online" id="globalOnline" title="Accounts active in the last few minutes"><i aria-hidden="true"></i><strong>—</strong><small>online</small></span></div>
-    <div class="notice-wrap"><button class="notice-btn" id="noticeBtn" type="button" aria-label="Activity and traction alerts">♢<i id="noticeCount" hidden>0</i></button><div class="notice-panel" id="noticePanel" hidden><div class="notice-head"><b>Activity centre</b><button type="button" id="noticeRead">Mark read</button></div><div class="notice-tabs"><button type="button" class="on" data-notice-tab="activity">Activity</button><button type="button" data-notice-tab="traction">Traction alerts</button></div><div id="noticeList"><div class="notice-empty">Loading activity…</div></div><div id="tractionList" hidden><div class="notice-empty">Watching for tokens gaining traction…</div></div></div></div>
+    <div class="notice-wrap"><button class="notice-btn" id="noticeBtn" type="button" aria-label="Activity and traction alerts"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 9a6 6 0 0 1 12 0c0 6 2.5 7.5 2.5 7.5h-17S6 15 6 9z"/><path d="M10 20a2 2 0 0 0 4 0"/></svg><i id="noticeCount" hidden>0</i></button><div class="notice-panel" id="noticePanel" hidden><div class="notice-head"><b>Activity centre</b><button type="button" id="noticeRead">Mark read</button></div><div class="notice-tabs"><button type="button" class="on" data-notice-tab="activity">Activity</button><button type="button" data-notice-tab="traction">Traction alerts</button></div><div id="noticeList"><div class="notice-empty">Loading activity…</div></div><div id="tractionList" hidden><div class="notice-empty">Watching for tokens gaining traction…</div></div></div></div>
     <div class="auth" id="auth"></div>
   </header>
   <div class="ticker" id="ticker"><div class="ticker-track" id="tickerTrack"></div></div>
 
   <main>{% block content %}{% endblock %}</main>
+
+  <footer class="mfoot"><a href="/about">About SOL Terminal</a><span>Demo only · no real funds</span></footer>
 
   <nav class="bnav" aria-label="Main">
     <a href="/" class="{{ 'on' if active == 'home' }}">
@@ -52,8 +67,8 @@
       <svg viewBox="0 0 24 24"><rect x="3" y="6" width="18" height="14" rx="3"/><path d="M3 10h18M16 15h2"/></svg><span>Portfolio</span></a>
     <a href="/leaderboard" class="{{ 'on' if active == 'leaderboard' }}">
       <svg viewBox="0 0 24 24"><path d="M8 4h8v5a4 4 0 0 1-8 0zM8 6H4v1a3 3 0 0 0 4 3M16 6h4v1a3 3 0 0 1-4 3M12 13v4M8 20h8M10 17h4"/></svg><span>Ranks</span></a>
-    <a href="/about" class="{{ 'on' if active == 'about' }}">
-      <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 8h.01"/></svg><span>About</span></a>
+    <a href="/profile/edit" data-profile="1" aria-label="Profile">
+      <svg viewBox="0 0 24 24"><circle cx="12" cy="8" r="4"/><path d="M4 21c1-4 4-6 8-6s7 2 8 6"/></svg><span>Profile</span></a>
   </nav>
 
   <div class="modal" id="authModal" hidden>
@@ -164,7 +179,7 @@
   </div>
 
   <div class="route-loader" id="routeLoader" role="status" aria-live="polite" aria-hidden="true" hidden>
-    <div class="route-loader-card"><span class="route-loader-brand">SOL<span>DEMO</span></span><i class="route-loader-ring" aria-hidden="true"></i><small>Opening your terminal…</small></div>
+    <div class="route-loader-card"><span class="route-loader-brand"><svg class="logo-mark" aria-hidden="true" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><rect width="64" height="64" rx="16" fill="#D7FF3A"/><path d="M21 21l13 11-13 11" fill="none" stroke="#0A0B0D" stroke-width="6.5" stroke-linecap="round" stroke-linejoin="round"/><path d="M38 44h9" stroke="#0A0B0D" stroke-width="6.5" stroke-linecap="round"/></svg></span><i class="route-loader-ring" aria-hidden="true"></i><small>Opening your terminal…</small></div>
   </div>
   <button class="app-install" id="appInstall" type="button" hidden><span>＋</span> Install SOL Demo</button>
   <div class="toast" id="toast"></div>
@@ -173,5 +188,10 @@
   <script src="{{ url_for('static', filename='js/pnl-card.js', v=1) }}"></script>
   {% block scripts %}{% endblock %}
   <script src="{{ url_for('static', filename='js/motion.js', v=26) }}"></script>
+  <script src="{{ url_for('static', filename='js/v6.js', v=1) }}"></script>
+  <script src="{{ url_for('static', filename='js/v8.js', v=1) }}"></script>
+  <script src="{{ url_for('static', filename='js/v9.js', v=2) }}"></script>
+  <script src="{{ url_for('static', filename='js/v10.js', v=1) }}"></script>
+  <script src="{{ url_for('static', filename='js/v11.js', v=1) }}"></script>
 </body>
 </html>

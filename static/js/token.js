@@ -751,7 +751,7 @@ async function doTrade(body, btn, host) {
   btn.classList.add("loading");                  // spinner (at least 0.6s)
   let res;
   try {
-    [res] = await Promise.all([api("/api/trade", body), sleep(600)]);
+    [res] = await Promise.all([api("/api/trade", body), sleep(320)]);
   } catch (err) {
     btn.classList.remove("loading");
     busy = false;
@@ -797,7 +797,7 @@ async function doTrade(body, btn, host) {
   chartTradeFlash(d);
   if (d.side === "buy") {
     floatChip(host, "+" + compact(d.tokens) + " " + d.symbol, "up");
-    { const r = btn.getBoundingClientRect(); confetti(r.left + r.width / 2, r.top, 16); }
+    { /* particle burst removed: success is shown by the button tick + floating chip */ }
     toast("Bought " + compact(d.tokens) + " " + d.symbol + " for " + money(d.usd) +
           (d.mcap ? " at $" + compact(d.mcap) + " MC" : ""));
   } else {

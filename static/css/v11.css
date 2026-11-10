@@ -1,0 +1,82 @@
+/* v11 — motion system. Easing: --ios for movement, --spring only for tiny accents. Everything is transform/opacity. */
+@property --profile-accent{syntax:"<color>";inherits:true;initial-value:#d7ff3a}
+/* popups: real enter AND exit (hidden modals stay laid out but invisible, so transitions can run both ways) */
+.modal[hidden]{display:flex!important;visibility:hidden;opacity:0;pointer-events:none;transition:opacity .28s ease,visibility 0s linear .28s}
+.modal{transition:opacity .28s ease,visibility 0s}
+.modal .mbox,.modal .tip-modal-card,.modal .tip-sent-card,.modal .tip-received-card,.modal .achievement-info-card,.modal .theme-award-card{animation:none!important;transition:transform .5s var(--ios),opacity .3s ease}
+.modal[hidden] .mbox,.modal[hidden] .tip-modal-card,.modal[hidden] .tip-sent-card,.modal[hidden] .achievement-info-card,.modal[hidden] .theme-award-card{transform:translateY(22px) scale(.97);opacity:0}
+.modal[hidden] .tip-received-card,.modal[hidden] #celeModal .mbox,#celeModal[hidden] .mbox{transform:translateY(-120%) scale(.96);opacity:0}
+#tipReceivedModal[hidden] .tip-received-card,#achievementInfoModal[hidden] .achievement-info-card{transform:translateY(-120%) scale(.96);opacity:0}
+@media(max-width:600px){.modal[hidden] .mbox,.modal[hidden] .tip-modal-card,.modal[hidden] .tip-sent-card{transform:translateY(100%);opacity:1}}
+.notice-panel[hidden]{display:block!important;visibility:hidden;opacity:0;pointer-events:none;transform:translateY(-8px) scale(.97);transition:opacity .2s,transform .3s var(--ios),visibility 0s linear .3s;animation:none}
+.notice-panel{transition:opacity .2s,transform .35s var(--ios)}
+/* toasts: success ring / error shake */
+.toast-ok::before{content:"✓";animation:v11-badge .5s var(--spring) both}
+.toast-err::before{content:"!";background:var(--red);color:#fff;animation:v11-badge .5s var(--spring) both}
+.toast-err::after{background:var(--red)}.toast-err.show{animation:v11-shake .45s .25s both}
+@keyframes v11-badge{from{transform:scale(.3);opacity:0}}
+@keyframes v11-shake{20%{translate:-5px 0}40%{translate:5px 0}60%{translate:-3px 0}80%{translate:2px 0}}
+/* buy / sell */
+.act,.ab,.btn,.cta2,.tip-send-submit{transition:transform .22s var(--ios),filter .2s,box-shadow .3s,background .25s}
+.act:active,.ab:active{transform:scale(.97)}
+.act.loading,.tip-send-submit.is-sending{background-image:linear-gradient(100deg,transparent 30%,rgba(255,255,255,.35) 50%,transparent 70%);background-size:220% 100%;animation:v11-sheen 1.1s linear infinite;pointer-events:none}
+@keyframes v11-sheen{from{background-position:120% 0}to{background-position:-120% 0}}
+.act.success{animation:v11-ok .6s var(--ios) both}
+@keyframes v11-ok{0%{box-shadow:0 0 0 0 rgba(215,255,58,.55)}100%{box-shadow:0 0 0 18px rgba(215,255,58,0)}}
+.act.shake{animation:v11-shake .45s both}
+#tabBuy,#tabSell,.ttabs button{transition:background .3s var(--ios),color .25s,border-color .3s}
+/* numbers */
+.flash-up{animation:v11-up .9s ease-out}.flash-dn{animation:v11-dn .9s ease-out}
+@keyframes v11-up{0%{color:var(--accent);text-shadow:0 0 14px rgba(215,255,58,.45)}100%{text-shadow:none}}
+@keyframes v11-dn{0%{color:var(--red);text-shadow:0 0 14px rgba(255,90,54,.4)}100%{text-shadow:none}}
+/* progress bars + cards + tabs */
+.gbar>div,.prog>div{transform-origin:left;animation:v11-grow .9s var(--ios) both;transition:width .8s var(--ios)}
+@keyframes v11-grow{from{transform:scaleX(0)}}
+.card,.lb-row,.pf-menu a{transition:transform .25s var(--ios),background .25s}
+.profile-section:not(.ptab-off),.profile-chart-card:not(.ptab-off){animation:v11-in .38s var(--ios) both}
+@keyframes v11-in{from{opacity:0;transform:translateY(10px)}}
+.pf-tabs button{transition:background .3s var(--ios),color .25s}
+/* tipping */
+.tip-chips button{transition:transform .2s var(--spring),background .25s,border-color .25s,color .25s}
+.tip-chips button:active{transform:scale(.92)}
+.tip-chips button.sel{background:var(--accent);border-color:var(--accent);color:#0a0b0d}
+.tip-amount-wrap.pulse{animation:v11-pulse .35s var(--ios)}
+@keyframes v11-pulse{40%{transform:scale(1.015);border-color:var(--accent)}}
+.tip-sent-orbit{animation:v11-ok .8s var(--ios) both,v11-badge .6s var(--spring) both}
+.tip-sent-receipt>div{animation:v11-in .45s var(--ios) both}.tip-sent-receipt>div:nth-child(2){animation-delay:.08s}.tip-sent-receipt>div:nth-child(3){animation-delay:.16s}
+/* leaderboard */
+#lbList .lb-row{animation:v11-in .45s var(--ios) both}
+#lbList .lb-row:nth-child(n+4){animation-delay:calc(var(--n,0) * 30ms)}
+#lbList .lb-row[data-rank="1"]{animation:v11-podium .7s .15s var(--ios) both}#lbList .lb-row[data-rank="2"]{animation:v11-podium .7s .3s var(--ios) both}#lbList .lb-row[data-rank="3"]{animation:v11-podium .7s .45s var(--ios) both}
+@keyframes v11-podium{from{opacity:0;transform:translateY(40px) scale(.94)}}
+.lb-reset b{font-variant-numeric:tabular-nums}
+/* themes */
+.public-profile,.public-profile .profile-hero{transition:--profile-accent .6s ease,border-color .6s,background-color .6s}
+.profile-theme-option{transition:transform .3s var(--ios),border-color .3s,box-shadow .3s}
+/* MEDAL BADGES (tiles modelled on the reference: dark rounded tile, large crest, name, "details" link) */
+.achievement-card{background:#17181b;border-radius:28px;padding:18px 8px 14px;gap:6px;animation:v11-in .5s var(--ios) both;animation-delay:calc(var(--i,0) * 55ms)}
+.achievement-card .ach-medal{width:84px;height:84px;display:grid;place-items:center;background:none;border:0;box-shadow:none;border-radius:0;overflow:visible}
+.achievement-card .ach-medal svg{display:block;transition:transform .45s var(--ios);filter:drop-shadow(0 8px 14px rgba(0,0,0,.45))}
+.achievement-card[data-tier="legend"] .ach-medal svg{filter:drop-shadow(0 6px 16px rgba(255,140,40,.4))}
+.achievement-card[data-tier="pro"] .ach-medal svg{filter:drop-shadow(0 6px 16px rgba(110,120,255,.4))}
+.achievement-card:hover .ach-medal svg{transform:translateY(-3px) scale(1.05)}
+.achievement-card .ach-type,.achievement-card .ach-copy small:last-child,.achievement-card .ach-check{display:none}
+.achievement-card .ach-copy b{display:block;font-size:15px;font-weight:600;line-height:1.2}
+.achievement-card::after{content:"Details ›"}
+/* reduced motion: keep state changes, drop movement */
+@media(prefers-reduced-motion:reduce){*,*::before,*::after{animation-duration:.01ms!important;animation-delay:0s!important;transition-duration:.01ms!important}}
+/* dock + welcome fixes found in the first real look */
+.bnav-ind{display:none!important}
+.wl-grid .stat{background:none!important;border-top:0!important;border-right:0!important;border-bottom:0!important;border-radius:0!important;box-shadow:none!important}
+.public-profile .profile-avatar::before,.public-profile .profile-avatar::after{display:none!important}
+/* badge tile layout hardening (older rules positioned the medal absolutely) */
+.profile-section .achievement-grid,.achievement-grid{display:grid!important;grid-template-columns:repeat(3,minmax(0,1fr))!important;gap:12px!important}
+@media(min-width:900px){.profile-section .achievement-grid{grid-template-columns:repeat(5,minmax(0,1fr))!important}}
+.achievement-grid .achievement-card{position:relative;display:flex!important;flex-direction:column!important;align-items:center!important;justify-content:flex-start;text-align:center!important;width:auto!important;height:auto!important;min-height:178px;padding:16px 6px 14px!important;overflow:hidden}
+.achievement-grid .achievement-card::before{display:none!important}
+.achievement-grid .achievement-card .ach-medal{position:static!important;inset:auto!important;transform:none!important;margin:0 0 4px!important;width:84px!important;height:84px!important}
+.achievement-grid .achievement-card .ach-copy{position:static!important;width:100%;padding:0 4px;text-align:center}
+.achievement-grid .achievement-card .ach-copy b{white-space:normal;overflow-wrap:anywhere}
+.pf-tabs button{padding:10px 6px;font-size:14px;flex:1 1 auto}
+.achievement-grid .achievement-card{border:.5px solid rgba(255,255,255,.08)!important;box-shadow:none!important;background-image:none!important}
+#tipReceivedModal .tip-received-amount small,#tipReceivedModal .tip-received-amount span:not(#tipReceivedAmount){letter-spacing:0;font-size:13px;font-weight:600;line-height:1.5}

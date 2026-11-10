@@ -5,101 +5,70 @@
   <span class="gift-crate" aria-hidden="true">🎁</span>
   <span class="gift-caption"><b>RARE DROP</b><small>Claim Atlas Blue</small></span>
 </a>
-<!-- new visitors / logged out -->
-<section class="hero" id="homeGuest" {% if session.get('uid') %}hidden{% endif %}>
-  <div class="glow g1"></div><div class="glow g2"></div>
-  <span class="fl f1">🚀</span><span class="fl f2">💎</span><span class="fl f3">🔥</span><span class="fl f4">💰</span>
-  <div class="hbadge"><i class="dot"></i> PAPER TRADING · LATEST INDEXED MARKET DATA</div>
-  <h1>Practice the market.<br><span>One trade at a time.</span></h1>
-  <p class="hsub">Start with 1 demo SOL, place simulated trades using the latest available Solana pool quotes, and compare your paper-trading results on the leaderboard.</p>
-  <div class="hbtns">
-    <button class="cta2 main" id="heroStart">Start with 1 demo SOL</button>
-    <a class="cta2" href="/discover">Browse coins</a>
-  </div>
-  <form class="hsearch" id="homeSearch" autocomplete="off">
-    <input id="homeCa" type="text" placeholder="Paste any Solana contract address…" spellcheck="false">
-    <button class="cta2 main sm" type="submit">Search</button>
-  </form>
-  <div class="err" id="homeErr"></div>
-  <div class="hfeat">
-    <div class="hf"><b>Live market data</b><span>Follow quotes, charts, liquidity and buy/sell activity from Solana pools.</span></div>
-    <div class="hf"><b>Daily demo rewards</b><span>Top 5 eligible traders share 2 demo SOL at every UTC reset.</span></div>
-    <div class="hf"><b>Review your trades</b><span>Track simulated positions and see how they move with the market.</span></div>
-  </div>
-</section>
-
-<!-- logged in -->
-<section class="welcome" id="homeUser" {% if not session.get('uid') %}hidden{% endif %}>
-  <div class="wl-top">
-    <div><small>Welcome back</small><h2 id="wName"></h2></div>
-    <a class="cta2 main sm" href="/discover">Find a coin</a>
-  </div>
-  <div class="wl-grid">
-    <div class="stat"><span>Total value</span><b id="wTotal">–</b></div>
-    <div class="stat"><span>Profit / loss</span><b id="wPnl">–</b></div>
-    <div class="stat"><span>Open positions</span><b id="wPos">–</b></div>
-    <div class="stat"><span>Rewards reset in</span><b id="wReset">--:--:--</b></div>
-  </div>
-  <div class="feed-status home-valuation-note" id="homeValuationNote" role="status" hidden></div>
-</section>
-
-<section class="blk home-feature-guide" id="featureGuide" aria-labelledby="featureGuideTitle">
-  <div class="blk-h"><h2 id="featureGuideTitle">✨ More to explore</h2><span class="feature-guide-kicker">QUICK GUIDE</span></div>
-  <div class="feature-guide-grid">
-    <article class="feature-guide-card">
-      <span class="feature-guide-icon" aria-hidden="true">↗</span>
-      <div><b>Send a demo tip</b><p>Search a username, open their profile and choose <strong>Send demo SOL</strong>. Add a personal note and choose SOL or USD.</p><a href="/leaderboard">Find a trader ↗</a></div>
-    </article>
-    <article class="feature-guide-card">
-      <span class="feature-guide-icon" aria-hidden="true">✦</span>
-      <div><b>Unlock profile themes</b><p>Open Edit profile and tap a locked theme to see its quest. Completed tasks can unlock special styles.</p><a href="/profile/edit">Explore themes ↗</a></div>
-    </article>
-    <article class="feature-guide-card">
-      <span class="feature-guide-icon" aria-hidden="true">🏅</span>
-      <div><b>Build your collection</b><p>Achievements and community badges are collected on your profile. Tap an achievement to read its details.</p><a href="/about#support-builder">View community tasks ↗</a></div>
-    </article>
-    <article class="feature-guide-card">
-      <span class="feature-guide-icon" aria-hidden="true">◎</span>
-      <div><b>Explore Community Pulse</b><p>See demo accounts holding or watching a token, with position value and simulated P&amp;L when a usable pool quote is available.</p><a href="/discover">Explore token pages ↗</a></div>
-    </article>
-    <article class="feature-guide-card">
-      <span class="feature-guide-icon" aria-hidden="true">🏆</span>
-      <div><b>Rewards & leaderboard</b><p>Review your practice activity, achievements and demo leaderboard rewards. All balances and rewards are simulated.</p><a href="/leaderboard">View leaderboard ↗</a></div>
-    </article>
-  </div>
-  <small class="feature-guide-foot">All balances, tips and transactions in this terminal are simulated demo activity. No real SOL is transferred.</small>
-</section>
-
-<section class="blk" id="watchBlk" hidden>
-  <div class="blk-h"><h2>⭐ Watchlist</h2></div>
-  <div class="hscroll" id="homeWatch"></div>
-</section>
-
-<section class="blk">
-  <div class="blk-h"><h2>🔥 Trending now</h2><a href="/discover">See all →</a></div>
-  <div class="feed-status" id="homeFeedState" role="status" hidden></div>
-  <div class="hscroll" id="homeTrend">
-    <div class="card skel"></div><div class="card skel"></div><div class="card skel"></div><div class="card skel"></div>
-  </div>
-</section>
-
-<section class="blk">
-  <div class="blk-h"><h2 id="lbTitle">🏆 Top traders</h2><a href="/leaderboard">Full board →</a></div>
-  <div class="trades" id="homeLb"><div class="empty">Loading…</div></div>
-</section>
-
-<section class="blk" id="howBlock" {% if session.get('uid') %}hidden{% endif %}>
-  <div class="blk-h"><h2>How it works</h2></div>
-  <div class="steps3">
-    <div class="s3"><i>1</i><b>Sign up free</b><span>Create an account and get 1 demo SOL instantly.</span></div>
-    <div class="s3"><i>2</i><b>Pick a coin</b><span>Browse trending coins or paste any contract address.</span></div>
-    <div class="s3"><i>3</i><b>Climb the board</b><span>Lock in profits and win demo SOL every day.</span></div>
-  </div>
-</section>
-
+<div class="hgrid">
+ <div class="hmain">
+  <section class="hx" id="homeGuest" {% if session.get('uid') %}hidden{% endif %}>
+    <div class="hbadge"><i class="dot"></i> PAPER TRADING · LIVE SOLANA POOLS</div>
+    <h1>Trade memecoins.<br><span>Risk nothing.</span></h1>
+    <p class="hsub">Start with 1 demo SOL, trade real Solana pool quotes, and climb a daily leaderboard that pays demo SOL.</p>
+    <div class="hbtns">
+      <button class="cta2 main" id="heroStart">Start with 1 demo SOL</button>
+      <a class="cta2" href="/discover">Browse coins</a>
+    </div>
+    <form class="hsearch" id="homeSearch" autocomplete="off">
+      <input id="homeCa" type="text" placeholder="Paste any Solana contract address…" spellcheck="false">
+      <button class="cta2 main sm" type="submit">Search</button>
+    </form>
+    <div class="err" id="homeErr"></div>
+    <ul class="hx-facts"><li><b>1 SOL</b><span>demo balance</span></li><li><b>Live</b><span>pool quotes</span></li><li><b>2 SOL</b><span>shared daily</span></li></ul>
+  </section>
+  <section class="welcome" id="homeUser" {% if not session.get('uid') %}hidden{% endif %}>
+    <div class="wl-top"><div><small>Welcome back</small><h2 id="wName"></h2></div><a class="cta2 main sm" href="/discover">Find a coin</a></div>
+    <div class="wl-grid">
+      <div class="stat"><span>Total value</span><b id="wTotal">–</b></div>
+      <div class="stat"><span>Profit / loss</span><b id="wPnl">–</b></div>
+      <div class="stat"><span>Open positions</span><b id="wPos">–</b></div>
+      <div class="stat"><span>Rewards reset in</span><b id="wReset">--:--:--</b></div>
+    </div>
+    <div class="feed-status home-valuation-note" id="homeValuationNote" role="status" hidden></div>
+  </section>
+  <section class="blk" id="watchBlk" hidden>
+    <div class="blk-h"><h2>Watchlist</h2></div>
+    <div class="hscroll" id="homeWatch"></div>
+  </section>
+  <section class="blk">
+    <div class="blk-h"><h2>Trending now</h2><a href="/discover">See all →</a></div>
+    <div class="feed-status" id="homeFeedState" role="status" hidden></div>
+    <div class="hscroll" id="homeTrend"><div class="card skel"></div><div class="card skel"></div><div class="card skel"></div><div class="card skel"></div></div>
+  </section>
+ </div>
+ <aside class="hside">
+  <section class="blk">
+    <div class="blk-h"><h2 id="lbTitle">Top traders</h2><a href="/leaderboard">Full board →</a></div>
+    <div class="trades" id="homeLb"><div class="empty">Loading…</div></div>
+  </section>
+  <section class="blk" id="howBlock" {% if session.get('uid') %}hidden{% endif %}>
+    <div class="blk-h"><h2>How it works</h2></div>
+    <div class="steps3">
+      <div class="s3"><i>1</i><div><b>Sign up free</b><span>Get 1 demo SOL instantly.</span></div></div>
+      <div class="s3"><i>2</i><div><b>Pick a coin</b><span>Browse trending or paste a contract address.</span></div></div>
+      <div class="s3"><i>3</i><div><b>Climb the board</b><span>Lock in profits, win demo SOL daily.</span></div></div>
+    </div>
+  </section>
+  <section class="blk home-feature-guide" id="featureGuide" aria-labelledby="featureGuideTitle">
+    <div class="blk-h"><h2 id="featureGuideTitle">More to explore</h2></div>
+    <div class="feature-guide-grid">
+      <a class="feature-guide-card" href="/leaderboard"><span class="feature-guide-icon" aria-hidden="true">↗</span><div><b>Send a demo tip</b><p>Open a trader's profile and tip in SOL or USD.</p></div></a>
+      <a class="feature-guide-card" href="/profile/edit"><span class="feature-guide-icon" aria-hidden="true">✦</span><div><b>Unlock profile themes</b><p>Tap a locked theme to see its quest.</p></div></a>
+      <a class="feature-guide-card" href="/about#support-builder"><span class="feature-guide-icon" aria-hidden="true">◈</span><div><b>Build your collection</b><p>Achievements and badges live on your profile.</p></div></a>
+      <a class="feature-guide-card" href="/discover"><span class="feature-guide-icon" aria-hidden="true">◎</span><div><b>Community Pulse</b><p>See who holds or watches each token.</p></div></a>
+    </div>
+    <small class="feature-guide-foot">All balances, tips and rewards are simulated. No real SOL moves.</small>
+  </section>
+ </aside>
+</div>
 <section class="cta-end" id="endCta" {% if session.get('uid') %}hidden{% endif %}>
-  <h2>Ready to make your first practice trade?</h2>
-  <p>Your demo balance is ready when you are.</p>
+  <h2>Ready for your first practice trade?</h2>
   <button class="cta2 main" id="endStart">Create a free account</button>
 </section>
 {% endblock %}
