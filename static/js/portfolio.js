@@ -84,6 +84,12 @@ function tradeRow(t) {
     const day=String(t.ca||'').replace(/^daily-reward:/,'');
     return `<button class="tr reward-transaction" type="button" data-reward-day="${esc(day)}" aria-label="Show reward celebration for ${esc(day)}"><span class="tag reward">REWARD</span><span><b>Daily leaderboard reward</b> <span class="mut">${esc(day)}</span><small class="reward-reopen-hint">View celebration again</small></span><span class="up">+${Number(t.sol||0).toFixed(2)} demo SOL</span><span class="tm mut">${ago(t.ts)}</span></button>`;
   }
+  if (t.side === 'cleanup') {
+    const names = String(t.note || '').trim();
+    const n = Math.round(Number(t.tokens || 0));
+    const fee = Number(t.fee_usd) > 0 ? Number(t.fee_usd) : 1;
+    return `<div class="tr cleanup-transaction"><span class="tag cleanup">CLEANUP</span><span><b>Cleaned ${n} ${n === 1 ? 'token' : 'tokens'}</b><small>${esc(names)}</small></span><span class="dn">−$${fee.toFixed(2)} demo fee<small class="tip-ledger-usd">≈ ${Number(t.fee_sol || t.sol || 0).toFixed(6).replace(/0+$/, '').replace(/\.$/, '')} SOL</small></span><span class="tm mut">${ago(t.ts)}</span></div>`;
+  }
   return `<div class="tr">
     <span class="tag ${t.side}">${t.exit_reason ? esc(t.exit_reason) : (t.side === "buy" ? "BUY" : "SELL")}</span>
     <span><b>${esc(t.symbol)}</b> <span class="mut">${esc(compact(t.tokens))}</span></span>
@@ -172,3 +178,6 @@ document.addEventListener("curchange", render);
 document.addEventListener("riskexit", () => { historyInitialized = false; load(); });
 document.addEventListener("demo-tip-sent", () => { historyInitialized = false; load(); });
 if (window.ME_LOADED) start();
+
+// A finished cleanup changes holdings, cash and history: refresh right away.
+document.addEventListener('cleanup-done', () => { load(); });

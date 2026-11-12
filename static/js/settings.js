@@ -47,7 +47,10 @@ async function load() {
       return;
     }
     S = await r.json();
+    sndPrefs = Object.assign({}, S.sounds || {});
+    if (window.SolSound) SolSound.setPrefs(sndPrefs);
     render();
+    renderSounds();
   } catch (e) { $("autoClaimState").textContent = "Couldn't load this preference. Check your connection and refresh."; }
 }
 
@@ -102,6 +105,73 @@ $("claimBtn").addEventListener("click", async () => {
   toast("+" + res.data.claimed_sol + " SOL claimed! 🎉");
   confetti(window.innerWidth / 2, window.innerHeight / 2, 60);
   load();
+});
+
+// ---- sounds: master switch + six independent switches, saved per user ----
+const SOUND_ROWS = [
+  ["buy", "Buy successful", "When a buy is confirmed."],
+  ["sell", "Sell successful", "When a sell is confirmed."],
+  ["tip", "SOL tip successful", "When a demo SOL tip is delivered."],
+  ["cleanup", "Rocket cleanup", "At rocket ignition after a cleanup is confirmed."],
+  ["notification", "New notifications", "When a genuinely new notification arrives."],
+  ["leaderboard", "Leaderboard celebration", "When a new leaderboard celebration appears."]
+];
+let sndPrefs = null, sndQueue = Promise.resolve(), sndBuilt = false;
+
+function buildSounds() {
+  if (sndBuilt) return;
+  sndBuilt = true;
+  $("soundList").innerHTML = SOUND_ROWS.map(([key, label, hint]) =>
+    `<div class="st-sound"><div><b>${label}</b><small>${hint}</small></div>
+      <button class="st-play" type="button" data-preview="${key}" aria-label="Play the ${label} sound"><svg viewBox="0 0 14 14" aria-hidden="true"><path d="M3 1.5v11l9-5.5z"/></svg></button>
+      <label class="switch"><input type="checkbox" id="snd-${key}" data-sound="${key}" aria-label="${label} sound" disabled><span aria-hidden="true"></span></label></div>`).join("");
+}
+
+function renderSounds() {
+  if (!sndPrefs) return;
+  buildSounds();
+  $("sndMaster").checked = !!sndPrefs.master;
+  $("sndMaster").disabled = false;
+  $("stSounds").classList.toggle("is-muted", !sndPrefs.master);
+  SOUND_ROWS.forEach(([key]) => {
+    const input = $("snd-" + key);
+    input.checked = !!sndPrefs[key];
+    input.disabled = !sndPrefs.master;
+    const play = document.querySelector(`[data-preview="${key}"]`);
+    if (play) play.disabled = !sndPrefs.master;
+  });
+  $("soundState").textContent = sndPrefs.master ? "" : "Sound effects are OFF. Your individual choices are saved.";
+}
+
+function saveSound(key, value) {
+  const previous = sndPrefs[key];
+  sndPrefs[key] = value;
+  if (window.SolSound) SolSound.setPrefs(sndPrefs);
+  if (window.ME) window.ME.sounds = Object.assign({}, sndPrefs);
+  renderSounds();
+  sndQueue = sndQueue.then(async () => {
+    try {
+      const res = await api("/api/settings", { sounds: { [key]: value } });
+      if (!res.ok) throw new Error(res.data.error || "Couldn't save sound setting");
+      sndPrefs = Object.assign({}, sndPrefs, res.data.sounds);
+    } catch (e) {
+      sndPrefs[key] = previous;
+      toast(e.message || "Couldn't save sound setting");
+    }
+    if (window.SolSound) SolSound.setPrefs(sndPrefs);
+    if (window.ME) window.ME.sounds = Object.assign({}, sndPrefs);
+    renderSounds();
+  });
+}
+
+$("sndMaster").addEventListener("change", () => { if (sndPrefs) saveSound("master", $("sndMaster").checked); });
+$("soundList").addEventListener("change", e => {
+  const input = e.target.closest("[data-sound]");
+  if (input && sndPrefs) saveSound(input.dataset.sound, input.checked);
+});
+$("soundList").addEventListener("click", e => {
+  const b = e.target.closest("[data-preview]");
+  if (b && window.SolSound) SolSound.play(b.dataset.preview, { force: true });
 });
 
 // ---- reset account activity with a typed confirmation ----

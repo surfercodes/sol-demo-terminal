@@ -16,12 +16,174 @@
     </div>
   </section>
   <p class="valuation-note" id="pfValuationNote" hidden>Some token quotes are unavailable. Unpriced positions are excluded from the total until a current pool quote can be verified.</p>
-  <h3 class="sect">Positions</h3>
+  <div class="sect-row"><h3 class="sect">Positions</h3><button class="cu-open" id="cuOpen" type="button" aria-haspopup="dialog"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2.5c3 2 5 5.6 5 9.5l-2 3.5H9L7 12c0-3.900 2-7.500 5-9.500z"/><circle cx="12" cy="9.2" r="1.6"/><path d="M9 15.500l-2 4M15 15.500l2 4M12 17v4"/></svg><span>Clean Up</span></button></div>
   <div class="grid" id="pfGrid"></div>
   <h3 class="sect">Recent trades</h3>
   <div class="trades" id="pfTrades"></div>
   <div class="trade-more-wrap" id="tradeMoreWrap" hidden><button class="cta2" id="tradeMore" type="button">Load older trades</button></div>
   <button class="pf-logout" id="pfLogout" type="button">Log out</button>
 </div>
+
+<div class="cu-root" id="cuRoot" hidden>
+  <div class="cu-backdrop" data-cu-close></div>
+  <section class="cu-sheet" id="cuSheet" role="dialog" aria-modal="true" aria-labelledby="cuTitle">
+    <header class="cu-head"><div><small>PORTFOLIO</small><h2 id="cuTitle">Clean Up</h2></div><button class="cu-x" id="cuClose" type="button" aria-label="Close">×</button></header>
+    <div class="cu-body" id="cuBody"></div>
+    <footer class="cu-foot" id="cuFoot"></footer>
+  </section>
+</div>
+<div class="cu-stage" id="cuStage" role="dialog" aria-modal="true" aria-labelledby="cuStageTitle" hidden>
+  <div class="cu-stage-card">
+    <div class="cu-scene" id="cuScene">
+      <svg id="cuSvg" viewBox="0 0 400 520" preserveAspectRatio="xMidYMax meet" xmlns="http://www.w3.org/2000/svg" role="presentation" focusable="false" aria-hidden="true">
+  <defs>
+    <linearGradient id="cuSky" gradientUnits="userSpaceOnUse" x1="0" y1="-40" x2="0" y2="470"><stop offset="0" stop-color="#070a10"/><stop offset=".62" stop-color="#0d1320"/><stop offset="1" stop-color="#1c2640"/></linearGradient>
+    <linearGradient id="cuBodyG" x1="0" x2="1" y1="0" y2="0"><stop offset="0" stop-color="#aab4c8"/><stop offset=".34" stop-color="#ffffff"/><stop offset=".72" stop-color="#e1e7f1"/><stop offset="1" stop-color="#8793ab"/></linearGradient>
+    <linearGradient id="cuNoseG" x1="0" x2="1" y1="0" y2="0"><stop offset="0" stop-color="#9dc424"/><stop offset=".4" stop-color="#ecff74"/><stop offset="1" stop-color="#86a818"/></linearGradient>
+    <linearGradient id="cuFinG" x1="0" x2="1" y1="0" y2="0"><stop offset="0" stop-color="#6f8c17"/><stop offset="1" stop-color="#b8de2e"/></linearGradient>
+    <linearGradient id="cuNozG" x1="0" x2="1" y1="0" y2="0"><stop offset="0" stop-color="#1b212d"/><stop offset=".5" stop-color="#59647a"/><stop offset="1" stop-color="#1b212d"/></linearGradient>
+    <linearGradient id="cuShade" x1="0" x2="1" y1="0" y2="0"><stop offset="0" stop-color="#000" stop-opacity=".18"/><stop offset=".3" stop-color="#fff" stop-opacity=".12"/><stop offset="1" stop-color="#000" stop-opacity=".32"/></linearGradient>
+    <radialGradient id="cuGlassG" cx=".35" cy=".3" r=".8"><stop offset="0" stop-color="#bfeaff"/><stop offset=".55" stop-color="#3a86b8"/><stop offset="1" stop-color="#10304a"/></radialGradient>
+    <linearGradient id="cuFlameO" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#fff3c4"/><stop offset=".22" stop-color="#ffb43a"/><stop offset=".7" stop-color="#ff5a1f" stop-opacity=".8"/><stop offset="1" stop-color="#ff3a00" stop-opacity="0"/></linearGradient>
+    <linearGradient id="cuFlameI" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#ffffff"/><stop offset=".45" stop-color="#fff0a0"/><stop offset="1" stop-color="#ffd24a" stop-opacity="0"/></linearGradient>
+    <radialGradient id="cuPuffG"><stop offset="0" stop-color="#e4e9f5" stop-opacity=".85"/><stop offset=".55" stop-color="#c3cadb" stop-opacity=".45"/><stop offset="1" stop-color="#aab2c6" stop-opacity="0"/></radialGradient>
+    <radialGradient id="cuGlowG"><stop offset="0" stop-color="#ffd27a" stop-opacity=".95"/><stop offset=".45" stop-color="#ff8a2a" stop-opacity=".42"/><stop offset="1" stop-color="#ff5a1f" stop-opacity="0"/></radialGradient>
+    <linearGradient id="cuTrailG" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#ffc45a" stop-opacity=".95"/><stop offset=".35" stop-color="#ff7a2a" stop-opacity=".55"/><stop offset="1" stop-color="#ff5a1f" stop-opacity="0"/></linearGradient>
+    <clipPath id="cuBodyClip"><path d="M-28 0V-100C-28-135-14-158 0-170C14-158 28-135 28-100V0Z"/></clipPath>
+    <g id="cuShape">
+      <path d="M-26-46L-56-4V18L-26-8Z" fill="url(#cuFinG)"/>
+      <path d="M26-46L56-4V18L26-8Z" fill="url(#cuFinG)"/>
+      <path d="M-14 0H14L19 16H-19Z" fill="url(#cuNozG)"/>
+      <path d="M-28 0V-100C-28-135-14-158 0-170C14-158 28-135 28-100V0Z" fill="url(#cuBodyG)"/>
+      <g clip-path="url(#cuBodyClip)">
+        <rect x="-30" y="-176" width="60" height="50" fill="url(#cuNoseG)"/>
+        <rect x="-30" y="-64" width="60" height="5" fill="#d7ff3a"/>
+        <rect x="-30" y="-44" width="60" height="14" fill="#161b26"/>
+        <rect x="-30" y="-176" width="60" height="178" fill="url(#cuShade)"/>
+      </g>
+      <circle cx="0" cy="-96" r="14" fill="#161b26"/>
+      <circle cx="0" cy="-96" r="10.5" fill="url(#cuGlassG)"/>
+      <ellipse cx="-3.5" cy="-100" rx="3.6" ry="2.2" fill="#fff" opacity=".7"/>
+      <text x="0" y="-16" text-anchor="middle" font-family="Inter,system-ui,sans-serif" font-weight="800" font-size="11" letter-spacing="1.5" fill="#161b26">SOL</text>
+    </g>
+  </defs>
+
+  <rect x="-900" y="-1600" width="2200" height="2400" fill="url(#cuSky)"/>
+  <g id="cuStars">
+      <circle class="cu-star tw" cx="343" cy="313" r="1.4" style="animation-delay:-1.4s"/>
+      <circle class="cu-star" cx="481" cy="-66" r="0.9"/>
+      <circle class="cu-star" cx="404" cy="227" r="0.9"/>
+      <circle class="cu-star" cx="-24" cy="197" r="1.1"/>
+      <circle class="cu-star tw" cx="25" cy="-168" r="0.7" style="animation-delay:-1.8s"/>
+      <circle class="cu-star" cx="285" cy="203" r="0.9"/>
+      <circle class="cu-star" cx="518" cy="-245" r="0.7"/>
+      <circle class="cu-star" cx="-60" cy="-224" r="0.9"/>
+      <circle class="cu-star tw" cx="127" cy="354" r="0.7" style="animation-delay:-2.3s"/>
+      <circle class="cu-star" cx="214" cy="191" r="0.9"/>
+      <circle class="cu-star" cx="411" cy="-21" r="1.1"/>
+      <circle class="cu-star" cx="391" cy="-256" r="0.7"/>
+      <circle class="cu-star tw" cx="348" cy="24" r="1.4" style="animation-delay:-3.0s"/>
+      <circle class="cu-star" cx="-35" cy="0" r="1.1"/>
+      <circle class="cu-star" cx="115" cy="265" r="1.1"/>
+      <circle class="cu-star" cx="-90" cy="-189" r="0.7"/>
+      <circle class="cu-star tw" cx="290" cy="-150" r="1.1" style="animation-delay:-1.2s"/>
+      <circle class="cu-star" cx="-103" cy="-260" r="0.9"/>
+      <circle class="cu-star" cx="94" cy="-207" r="1.4"/>
+      <circle class="cu-star" cx="264" cy="146" r="1.4"/>
+      <circle class="cu-star tw" cx="-46" cy="319" r="0.9" style="animation-delay:-2.3s"/>
+      <circle class="cu-star" cx="156" cy="84" r="0.7"/>
+      <circle class="cu-star" cx="198" cy="80" r="0.7"/>
+      <circle class="cu-star" cx="299" cy="-140" r="0.9"/>
+      <circle class="cu-star tw" cx="132" cy="-157" r="0.7" style="animation-delay:-0.2s"/>
+      <circle class="cu-star" cx="378" cy="-79" r="0.9"/>
+      <circle class="cu-star" cx="338" cy="261" r="0.9"/>
+      <circle class="cu-star" cx="14" cy="169" r="1.4"/>
+      <circle class="cu-star tw" cx="-1" cy="144" r="1.4" style="animation-delay:-3.0s"/>
+      <circle class="cu-star" cx="-120" cy="16" r="1.1"/>
+      <circle class="cu-star" cx="-100" cy="-45" r="0.9"/>
+      <circle class="cu-star" cx="283" cy="356" r="0.7"/>
+      <circle class="cu-star tw" cx="-77" cy="-111" r="0.9" style="animation-delay:-1.3s"/>
+      <circle class="cu-star" cx="-111" cy="364" r="1.1"/>
+  </g>
+  <circle cx="318" cy="92" r="20" fill="#e9eefb" opacity=".07"/>
+  <path d="M-900 470L-900 438Q-700 408 -500 446T-140 438T120 458T330 434T580 452T1000 436L1000 1000L-900 1000Z" fill="#0a0e15"/>
+  <rect x="-900" y="462" width="2200" height="700" fill="#10151f"/>
+  <rect x="-900" y="461" width="2200" height="2" fill="#2a3448"/>
+  <g class="cu-tower" fill="none" stroke="#2b3550" stroke-width="2">
+    <rect x="112" y="300" width="14" height="172" fill="#161c29"/>
+    <path d="M112 306L126 322M126 306L112 322" /><path d="M112 322L126 338M126 322L112 338" /><path d="M112 338L126 354M126 338L112 354" /><path d="M112 354L126 370M126 354L112 370" /><path d="M112 370L126 386M126 370L112 386" /><path d="M112 386L126 402M126 386L112 402" /><path d="M112 402L126 418M126 402L112 418" /><path d="M112 418L126 434M126 418L112 434" /><path d="M112 434L126 450M126 434L112 450" /><path d="M112 450L126 466M126 450L112 466" /><path d="M112 466L126 482M126 466L112 482" />
+    <rect class="cu-arm" x="126" y="352" width="58" height="6" fill="#26304a" stroke="none"/>
+  </g>
+  <ellipse id="cuPadGlow" cx="200" cy="462" rx="96" ry="11" fill="url(#cuGlowG)" opacity="0"/>
+  <path d="M116 462H284L294 474H106Z" fill="#232c40"/>
+  <rect x="132" y="474" width="8" height="14" fill="#1a2132"/><rect x="260" y="474" width="8" height="14" fill="#1a2132"/>
+
+  <g id="cuPuffs"></g>
+  <g class="cu-smoke" id="cuSmoke">
+      <circle class="cu-puff g" cx="205" cy="458" r="10" style="--dx:-22px;--dy:-24px;animation-delay:-0.6s"/>
+      <circle class="cu-puff g" cx="192" cy="452" r="14" style="--dx:-3px;--dy:-12px;animation-delay:-0.4s"/>
+      <circle class="cu-puff g" cx="253" cy="461" r="11" style="--dx:-2px;--dy:-21px;animation-delay:-1.9s"/>
+      <circle class="cu-puff g" cx="209" cy="455" r="12" style="--dx:20px;--dy:-20px;animation-delay:-0.5s"/>
+      <circle class="cu-puff g" cx="180" cy="462" r="15" style="--dx:4px;--dy:-24px;animation-delay:-1.3s"/>
+      <circle class="cu-puff g" cx="156" cy="453" r="9" style="--dx:6px;--dy:-18px;animation-delay:-0.7s"/>
+      <circle class="cu-puff g2" cx="230" cy="456" r="15" style="--dx:26px;--dy:-11px;animation-delay:-0.9s"/>
+      <circle class="cu-puff g2" cx="174" cy="453" r="11" style="--dx:-12px;--dy:-11px;animation-delay:-1.7s"/>
+      <circle class="cu-puff g2" cx="148" cy="456" r="12" style="--dx:-13px;--dy:-26px;animation-delay:-0.2s"/>
+      <circle class="cu-puff g2" cx="235" cy="459" r="12" style="--dx:-23px;--dy:-25px;animation-delay:-0.5s"/>
+      <circle class="cu-puff b" cx="171" cy="460" r="25" style="--dx:-66px;--dy:-65px;animation-delay:0.13s"/>
+      <circle class="cu-puff b" cx="234" cy="457" r="26" style="--dx:143px;--dy:-26px;animation-delay:0.18s"/>
+      <circle class="cu-puff b" cx="186" cy="461" r="16" style="--dx:-168px;--dy:-69px;animation-delay:0.17s"/>
+      <circle class="cu-puff b" cx="228" cy="456" r="16" style="--dx:52px;--dy:-32px;animation-delay:0.22s"/>
+      <circle class="cu-puff b" cx="164" cy="453" r="27" style="--dx:-89px;--dy:-50px;animation-delay:0.05s"/>
+      <circle class="cu-puff b" cx="210" cy="453" r="23" style="--dx:119px;--dy:-47px;animation-delay:0.26s"/>
+      <circle class="cu-puff b" cx="186" cy="457" r="21" style="--dx:-60px;--dy:-27px;animation-delay:0.17s"/>
+      <circle class="cu-puff b" cx="210" cy="458" r="28" style="--dx:53px;--dy:-15px;animation-delay:0.17s"/>
+      <circle class="cu-puff b" cx="194" cy="461" r="26" style="--dx:-98px;--dy:-46px;animation-delay:0.20s"/>
+      <circle class="cu-puff b" cx="210" cy="453" r="17" style="--dx:131px;--dy:-63px;animation-delay:0.35s"/>
+      <circle class="cu-puff b" cx="168" cy="457" r="22" style="--dx:-169px;--dy:-23px;animation-delay:0.24s"/>
+      <circle class="cu-puff b" cx="235" cy="459" r="23" style="--dx:157px;--dy:-36px;animation-delay:0.03s"/>
+      <circle class="cu-puff b" cx="162" cy="452" r="20" style="--dx:-126px;--dy:-65px;animation-delay:0.17s"/>
+      <circle class="cu-puff b" cx="220" cy="453" r="23" style="--dx:149px;--dy:-31px;animation-delay:0.23s"/>
+      <circle class="cu-puff b" cx="163" cy="456" r="30" style="--dx:-51px;--dy:-47px;animation-delay:0.11s"/>
+      <circle class="cu-puff b" cx="218" cy="460" r="18" style="--dx:146px;--dy:-13px;animation-delay:0.12s"/>
+  </g>
+  <circle id="cuFlash" cx="200" cy="462" r="96" fill="url(#cuGlowG)" opacity="0"/>
+  <ellipse id="cuRing" class="cu-ring" cx="200" cy="466" rx="30" ry="6"/>
+
+  <g transform="translate(200 446)">
+    <g id="cuRumble">
+      <g id="cuRocket">
+        <path id="cuTrail" d="M-10 16H10L3 330H-3Z" fill="url(#cuTrailG)" opacity="0" style="transform-box:view-box"/>
+        <use id="cuGhost2" href="#cuShape" opacity="0" y="0"/>
+        <use id="cuGhost1" href="#cuShape" opacity="0" y="0"/>
+        <circle id="cuGlow" cx="0" cy="20" r="46" fill="url(#cuGlowG)" opacity="0"/>
+        <g id="cuSparks" class="cu-sparks" opacity="0">
+          <circle class="cu-spark" cx="0" cy="21" r="1.6" style="--dx:-16px;--dy:28px;animation-delay:-0.47s"/>
+          <circle class="cu-spark" cx="-8" cy="24" r="1.2" style="--dx:9px;--dy:20px;animation-delay:-0.27s"/>
+          <circle class="cu-spark" cx="4" cy="19" r="1.2" style="--dx:-20px;--dy:16px;animation-delay:-0.35s"/>
+          <circle class="cu-spark" cx="12" cy="14" r="1.6" style="--dx:45px;--dy:12px;animation-delay:-0.58s"/>
+          <circle class="cu-spark" cx="-11" cy="21" r="1.2" style="--dx:14px;--dy:25px;animation-delay:-0.58s"/>
+          <circle class="cu-spark" cx="-2" cy="24" r="2.0" style="--dx:20px;--dy:39px;animation-delay:-0.22s"/>
+          <circle class="cu-spark" cx="12" cy="23" r="1.2" style="--dx:11px;--dy:28px;animation-delay:-0.58s"/>
+          <circle class="cu-spark" cx="-6" cy="23" r="2.0" style="--dx:-41px;--dy:25px;animation-delay:-0.25s"/>
+          <circle class="cu-spark" cx="6" cy="23" r="1.6" style="--dx:-44px;--dy:16px;animation-delay:-0.32s"/>
+          <circle class="cu-spark" cx="-14" cy="18" r="1.2" style="--dx:-16px;--dy:17px;animation-delay:-0.69s"/>
+          <circle class="cu-spark" cx="-11" cy="21" r="2.0" style="--dx:-33px;--dy:42px;animation-delay:-0.45s"/>
+          <circle class="cu-spark" cx="-3" cy="15" r="1.2" style="--dx:41px;--dy:20px;animation-delay:-0.58s"/>
+        </g>
+        <g id="cuFlame" opacity="0">
+          <path d="M-15 14C-19 40-9 70 0 100C9 70 19 40 15 14Z" fill="url(#cuFlameO)"/>
+          <path d="M-7.5 14C-10 32-4 52 0 68C4 52 10 32 7.5 14Z" fill="url(#cuFlameI)"/>
+        </g>
+        <use href="#cuShape"/>
+      </g>
+    </g>
+  </g>
+</svg>
+      <div class="cu-done" id="cuDone" aria-hidden="true"><svg viewBox="0 0 96 96"><circle cx="48" cy="48" r="42" transform="rotate(-90 48 48)"/><path d="M30 49l13 13 25-27"/></svg></div>
+    </div>
+    <div class="cu-panel" id="cuPanel" aria-live="polite"><h2 id="cuStageTitle">Cleanup</h2></div>
+  </div>
+</div>
 {% endblock %}
-{% block scripts %}<script src="{{ url_for('static', filename='js/portfolio.js', v=27) }}"></script>{% endblock %}
+{% block scripts %}<script src="{{ url_for('static', filename='js/portfolio.js', v=28) }}"></script><script src="{{ url_for('static', filename='js/cleanup.js', v=8) }}"></script>{% endblock %}

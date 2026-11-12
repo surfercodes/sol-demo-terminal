@@ -25,6 +25,7 @@
   <link rel="stylesheet" href="{{ url_for('static', filename='css/v9.css', v=2) }}">
   <link rel="stylesheet" href="{{ url_for('static', filename='css/v10.css', v=1) }}">
   <link rel="stylesheet" href="{{ url_for('static', filename='css/v11.css', v=3) }}">
+  <link rel="stylesheet" href="{{ url_for('static', filename='css/v12.css', v=5) }}">
   <script>try{if(localStorage.getItem("railMin")==="1")document.documentElement.classList.add("rail-min")}catch(e){}</script>
 </head>
 <body class="{% block bodyclass %}{% endblock %}">
@@ -186,7 +187,8 @@
   <button class="app-install" id="appInstall" type="button" hidden><span>＋</span> Install SOL Demo</button>
   <div class="toast" id="toast"></div>
   <script src="https://cdn.socket.io/4.8.1/socket.io.min.js"></script>
-  <script src="{{ url_for('static', filename='js/common.js', v=51) }}"></script>
+  <script src="{{ url_for('static', filename='js/sound.js', v=3) }}"></script>
+  <script src="{{ url_for('static', filename='js/common.js', v=52) }}"></script>
   <script src="{{ url_for('static', filename='js/pnl-card.js', v=1) }}"></script>
   {% block scripts %}{% endblock %}
   <script src="{{ url_for('static', filename='js/motion.js', v=26) }}"></script>

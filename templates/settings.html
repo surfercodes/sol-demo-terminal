@@ -22,6 +22,17 @@
     </div>
   </section>
 
+  <section class="st-card st-sounds" id="stSounds">
+    <h3>Sounds</h3>
+    <div class="st-sound master">
+      <div><b>Sound effects</b><small>Master switch. When OFF nothing plays. Your choices below are kept and come back when you switch it ON again.</small></div>
+      <label class="switch"><input type="checkbox" id="sndMaster" aria-label="Master sound switch" disabled><span aria-hidden="true"></span></label>
+    </div>
+    <div id="soundList"></div>
+    <div class="st-toggle-state" id="soundState" role="status" aria-live="polite"></div>
+    <p class="st-sound-note">Your browser only allows sound after you've tapped or clicked the page once. On iPhone, sound effects follow the silent switch.</p>
+  </section>
+
   <section class="st-card">
     <h3>Reset account activity</h3>
     <p class="st-p">Custom balance resets are disabled. Resetting your account clears your open positions, recorded trades, tips and reward history, then restores the standard <b>1 demo SOL</b> starting balance. Your username, profile, earned themes, task badges and achievements stay with your account. You can reset <b>twice in any rolling 7-day period</b>.</p>
@@ -48,4 +59,4 @@
   </div>
 </div>
 {% endblock %}
-{% block scripts %}<script src="{{ url_for('static', filename='js/settings.js', v=24) }}"></script>{% endblock %}
+{% block scripts %}<script src="{{ url_for('static', filename='js/settings.js', v=25) }}"></script>{% endblock %}

@@ -788,6 +788,8 @@ async function doTrade(body, btn, host) {
   renderPosition(true);
   refreshMarkers();
   chartTradeFlash(d);
+  // Server-confirmed fill only: the popup above and the sound start in the same tick.
+  if (window.SolSound && !d.already_processed) SolSound.play(d.side === "buy" ? "buy" : "sell");
   if (d.side === "buy") {
     floatChip(host, "+" + compact(d.tokens) + " " + d.symbol, "up");
     { /* particle burst removed: success is shown by the button tick + floating chip */ }

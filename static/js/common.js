@@ -302,6 +302,7 @@ window.openTipModal = function(username) {
     const receiptNote=document.getElementById("tipSentNote");
     receiptNote.textContent=note; receiptNote.hidden=!note;
     document.getElementById("tipSentModal").hidden=false;
+    if (window.SolSound && !result.data.already_processed) SolSound.play("tip", { id: "tipsent:" + (result.data.request_id || result.data.id || Date.now()) });
     confetti(window.innerWidth / 2, window.innerHeight / 3, 44);
     document.dispatchEvent(new CustomEvent("demo-tip-sent", { detail: result.data }));
     button.disabled = false; button.textContent = "↗ Send demo SOL";
@@ -409,7 +410,7 @@ async function loadMe(attempt = 0) {
 
 // Durable incoming-tip popups: fetch after login, keep them pending until dismissed,
 // and poll periodically so an already-open recipient session is notified too.
-let incomingTipQueue = [], incomingTipIds = new Set(), incomingTipActive = null, incomingTipBusy = false, incomingTipPollBusy = false;
+let incomingTipQueue = [], incomingTipIds = new Set(), incomingTipActive = null, incomingTipBusy = false, incomingTipPollBusy = false, incomingTipBaselined = false;
 async function pollIncomingTips() {
   if (!window.ME || incomingTipPollBusy) return;
   incomingTipPollBusy = true;
@@ -422,12 +423,17 @@ async function pollIncomingTips() {
       const balance = Number(data.balance_sol);
       if (Number.isFinite(balance)) { window.ME.sol = balance; paintBal(); }
     }
+    // The first successful poll after a page load only establishes a baseline: anything already
+    // waiting is "old" and stays silent. Only tips that arrive afterwards earn the ping, once each.
+    const firstPoll = !incomingTipBaselined;
     for (const item of (Array.isArray(data.notifications) ? data.notifications : [])) {
       const id = Number(item.id);
       if (!Number.isSafeInteger(id) || id <= 0 || incomingTipIds.has(id)) continue;
       incomingTipIds.add(id);
-      incomingTipQueue.push({ ...item, id });
+      const alreadyHeard = window.SolSound ? SolSound.seen("tip", id) : true;
+      incomingTipQueue.push({ ...item, id, _fresh: !firstPoll && !alreadyHeard });
     }
+    incomingTipBaselined = true;
     showNextIncomingTip();
   } catch (e) { /* pending server notifications are retried on the next poll */ }
   finally { incomingTipPollBusy = false; }
@@ -456,6 +462,7 @@ function showNextIncomingTip() {
   document.getElementById("tipReceivedNoteText").textContent = note;
   document.getElementById("tipReceivedPersonalNote").hidden = !note;
   modal.hidden = false;
+  if (item._fresh && window.SolSound) SolSound.play("notification", { id: "tipnote:" + item.id });
   requestAnimationFrame(() => setTimeout(() => confetti(window.innerWidth / 2, window.innerHeight / 3, 54), 120));
 }
 async function closeIncomingTipNotice() {
@@ -1096,6 +1103,8 @@ function showCelebration(list, options = {}) {
   $c("celeClaim").hidden = unclaimed <= 0;
   $c("celeClose").setAttribute("aria-label", "Close reward celebration");
   modal.hidden = false;
+  // A genuine new celebration only: replays from history and refreshes of an already-announced one stay silent.
+  if (!options.replay && window.SolSound && !SolSound.seen("cele", key)) SolSound.play("leaderboard", { id: "cele:" + key });
   // Only acknowledge the reward after the modal has been painted on screen.
   requestAnimationFrame(() => setTimeout(() => {
     if (!modal.hidden && getComputedStyle(modal).display !== "none") api("/api/rewards/seen");
@@ -1104,13 +1113,14 @@ function showCelebration(list, options = {}) {
   setTimeout(() => confetti(window.innerWidth / 3, window.innerHeight / 2, 40), 650);
 }
 window.showRewardCelebration = showCelebration;
-document.getElementById("celeClose").addEventListener("click", () => { document.getElementById("celeModal").hidden = true; });
+document.getElementById("celeClose").addEventListener("click", () => { document.getElementById("celeModal").hidden = true; if (window.SolSound) SolSound.stop("leaderboard", 250); });
 document.getElementById("celeClaim").addEventListener("click", async () => {
   const res = await api("/api/rewards/claim");
   if (!res.ok) { toast(res.data.error || "Couldn't claim"); return; }
   window.ME.sol = res.data.balance_sol;
   paintBal();
   document.getElementById("celeModal").hidden = true;
+  if (window.SolSound) SolSound.stop("leaderboard", 250);
   toast("+" + res.data.claimed_sol + " SOL claimed! 🎉");
   confetti(window.innerWidth / 2, window.innerHeight / 2, 60);
 });
@@ -1139,7 +1149,10 @@ document.getElementById("celeClaim").addEventListener("click", async () => {
     const r=await fetch('/api/activity',{cache:'no-store'}); if(!r.ok)return; const rows=await r.json();
     if(!Array.isArray(rows))return;
     const fresh=rows.filter(x=>Number(x.id)>newestActivity);
-    if(newestActivity && fresh.length) unread=Math.min(99,unread+fresh.length);
+    if(newestActivity && fresh.length){
+      unread=Math.min(99,unread+fresh.length);
+      if(window.ME && window.SolSound && fresh.some(x=>x.username!==window.ME.username)) SolSound.play('notification');
+    }
     newestActivity=Math.max(newestActivity,...rows.map(x=>Number(x.id)||0));
     list.innerHTML=rows.length?rows.map(x=>`<a class="notice-item" href="/profile/${encodeURIComponent(x.username)}">${profileAvatarHTML(x.avatar,x.display_name||x.username,"notice-avatar")}<span class="notice-dot ${x.side==='buy'?'buy':x.side==='reward'?'reward':'sell'}"></span><div><b>${esc(x.display_name||x.username)}</b> ${x.side==='buy'?'bought':x.side==='reward'?'received a leaderboard reward':'sold'}${x.side==='reward'?'':` <b>${esc(x.symbol||'TOKEN')}</b>`}<small>@${esc(x.username)} · ${Number(x.sol||0).toFixed(4)} demo SOL · ${fmtAgo(x.ts)}</small></div></a>`).join(''):'<div class="notice-empty">No trades yet. Be the first!</div>';
     paintBadge();
@@ -1147,7 +1160,7 @@ document.getElementById("celeClaim").addEventListener("click", async () => {
   async function refreshTraction(){
     const r=await fetch('/api/traction-alerts',{cache:'no-store'}); if(!r.ok)return; const d=await r.json(); const rows=d.alerts||[];
     const fresh=rows.filter(x=>Number(x.id)>newestTraction);
-    if(newestTraction && fresh.length){ unread=Math.min(99,unread+fresh.length); tractionToast(fresh[0]); }
+    if(newestTraction && fresh.length){ unread=Math.min(99,unread+fresh.length); tractionToast(fresh[0]); if(window.ME && window.SolSound) SolSound.play('notification'); }
     newestTraction=Math.max(newestTraction,...rows.map(x=>Number(x.id)||0));
     traction.innerHTML=rows.length?rows.map(x=>{const symbol=esc(x.symbol||'TOKEN'),content=`<span class="traction-pulse">↗</span><span class="traction-copy"><b>${symbol} <small>· ${Number(x.score)||0}/100</small></b><span>${esc(x.reason)}</span><small>${fmtAgo(x.ts)}</small></span><span class="traction-arrow">›</span>`;return CA_TEST.test(String(x.ca||''))?`<a class="traction-item" href="/token/${encodeURIComponent(x.ca)}" aria-label="Open ${symbol} token page">${content}</a>`:`<div class="traction-item unavailable" aria-disabled="true">${content}</div>`;}).join(''):'<div class="notice-empty">Watching for tokens gaining traction…</div>';
     paintBadge();

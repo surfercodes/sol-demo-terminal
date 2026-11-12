@@ -11,7 +11,7 @@ import secrets
 import sqlite3
 import threading
 import time
-from decimal import Decimal, InvalidOperation, ROUND_DOWN, localcontext
+from decimal import Decimal, InvalidOperation, ROUND_DOWN, ROUND_UP, localcontext
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 
@@ -2019,9 +2019,19 @@ def api_token(ca):
 
 # ---------- Database & accounts ----------
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
-DB_PATH = os.path.join(BASE_DIR, "sol_demo.db")
+DB_PATH = os.environ.get("SOL_DEMO_DB", "").strip() or os.path.join(BASE_DIR, "sol_demo.db")
 START_SOL = 1.0          # every new account starts with 1 demo SOL
 MIN_BUY_SOL = 0.01
+# Token cleanup: ONE flat demo fee per successful batch, however many tokens it removes.
+CLEANUP_FEE_USD = Decimal("1.00")
+CLEANUP_MAX_TOKENS = 50
+try:
+    # A held token whose deepest indexed pool holds less than this is treated as dead/rugged.
+    CLEANUP_DEAD_LIQUIDITY_USD = max(0.0, float(os.environ.get("CLEANUP_DEAD_LIQUIDITY_USD", "100")))
+except (TypeError, ValueError):
+    CLEANUP_DEAD_LIQUIDITY_USD = 100.0
+SOUND_KEYS = ("buy", "sell", "tip", "cleanup", "notification", "leaderboard")
+SOUND_DEFAULTS = dict({"master": True}, **{k: True for k in SOUND_KEYS})
 MAX_BUY_LIQ_PCT = 0.10   # one buy can't be bigger than 10% of the pool's liquidity
 USER_RE = re.compile(r"^[A-Za-z0-9_]{3,16}$")
 
@@ -2257,7 +2267,7 @@ def init_db():
                 id BIGSERIAL PRIMARY KEY, user_id BIGINT NOT NULL, ca TEXT NOT NULL, symbol TEXT, image TEXT,
                 side TEXT NOT NULL, tokens DOUBLE PRECISION NOT NULL, price_usd DOUBLE PRECISION NOT NULL,
                 sol DOUBLE PRECISION NOT NULL, sol_price DOUBLE PRECISION NOT NULL,
-                pnl DOUBLE PRECISION, pnl_pct DOUBLE PRECISION, ts BIGINT NOT NULL,
+                pnl_sol DOUBLE PRECISION, pnl_pct DOUBLE PRECISION, ts BIGINT NOT NULL,
                 mcap DOUBLE PRECISION, entry_mcap DOUBLE PRECISION,
                 fee_usd DOUBLE PRECISION NOT NULL DEFAULT 0,
                 fee_sol DOUBLE PRECISION NOT NULL DEFAULT 0)""")
@@ -2343,6 +2353,25 @@ def init_db():
             con.execute("ALTER TABLE trades ADD COLUMN IF NOT EXISTS exit_reason TEXT")
             con.execute("ALTER TABLE trades ADD COLUMN IF NOT EXISTS entry_price_usd DOUBLE PRECISION")
             con.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS display_name TEXT")
+            con.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS sound_prefs TEXT")
+            # Older PostgreSQL schemas created trades.pnl while every query uses pnl_sol.
+            con.execute("ALTER TABLE trades ADD COLUMN IF NOT EXISTS pnl_sol DOUBLE PRECISION")
+            _trade_cols = {r["column_name"] for r in con.execute(
+                "SELECT column_name FROM information_schema.columns "
+                "WHERE table_schema=current_schema() AND table_name='trades'").fetchall()}
+            if "pnl" in _trade_cols:
+                con.execute("UPDATE trades SET pnl_sol=pnl WHERE pnl_sol IS NULL AND pnl IS NOT NULL")
+            con.execute("""CREATE TABLE IF NOT EXISTS cleanup_batches(
+                id BIGSERIAL PRIMARY KEY, user_id BIGINT NOT NULL, idempotency_key TEXT NOT NULL,
+                token_count INTEGER NOT NULL, fee_usd DOUBLE PRECISION NOT NULL, fee_sol DOUBLE PRECISION NOT NULL,
+                fee_sol_exact TEXT, sol_usd DOUBLE PRECISION NOT NULL, created_at BIGINT NOT NULL,
+                UNIQUE(user_id, idempotency_key))""")
+            con.execute("""CREATE TABLE IF NOT EXISTS cleanup_items(
+                id BIGSERIAL PRIMARY KEY, batch_id BIGINT NOT NULL, user_id BIGINT NOT NULL, ca TEXT NOT NULL,
+                symbol TEXT, name TEXT, tokens_exact TEXT, cost_sol DOUBLE PRECISION, cost_usd DOUBLE PRECISION,
+                reason TEXT, liquidity_usd DOUBLE PRECISION)""")
+            con.execute("CREATE INDEX IF NOT EXISTS idx_cleanup_batches_user ON cleanup_batches(user_id, id DESC)")
+            con.execute("CREATE INDEX IF NOT EXISTS idx_cleanup_items_batch ON cleanup_items(batch_id)")
             con.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS bio TEXT")
             con.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS avatar TEXT")
             con.execute("""CREATE TABLE IF NOT EXISTS traction_snapshots(
@@ -2438,6 +2467,17 @@ def init_db():
         source_trade_id INTEGER NOT NULL UNIQUE, seen_at INTEGER,
         note TEXT NOT NULL DEFAULT '', sol_price REAL NOT NULL DEFAULT 0);
     CREATE INDEX IF NOT EXISTS idx_tip_notifications_pending ON tip_notifications(user_id, seen_at, id);
+    CREATE TABLE IF NOT EXISTS cleanup_batches(
+        id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER NOT NULL, idempotency_key TEXT NOT NULL,
+        token_count INTEGER NOT NULL, fee_usd REAL NOT NULL, fee_sol REAL NOT NULL,
+        fee_sol_exact TEXT, sol_usd REAL NOT NULL, created_at INTEGER NOT NULL,
+        UNIQUE(user_id, idempotency_key));
+    CREATE TABLE IF NOT EXISTS cleanup_items(
+        id INTEGER PRIMARY KEY AUTOINCREMENT, batch_id INTEGER NOT NULL, user_id INTEGER NOT NULL, ca TEXT NOT NULL,
+        symbol TEXT, name TEXT, tokens_exact TEXT, cost_sol REAL, cost_usd REAL,
+        reason TEXT, liquidity_usd REAL);
+    CREATE INDEX IF NOT EXISTS idx_cleanup_batches_user ON cleanup_batches(user_id, id DESC);
+    CREATE INDEX IF NOT EXISTS idx_cleanup_items_batch ON cleanup_items(batch_id);
     CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value TEXT);
     CREATE TABLE IF NOT EXISTS rewards(
         id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -2505,6 +2545,7 @@ def init_db():
                              ("users", "display_name", "TEXT"),
                              ("users", "bio", "TEXT"),
                              ("users", "avatar", "TEXT"),
+                             ("users", "sound_prefs", "TEXT"),
                              ("users", "active_seconds", "INTEGER NOT NULL DEFAULT 0"),
                              ("users", "streak_days", "INTEGER NOT NULL DEFAULT 0"),
                              ("users", "last_active_day", "TEXT"),
@@ -5051,6 +5092,332 @@ def api_tip():
                    note=note, currency=currency, recipient=receiver["username"])
 
 
+# ---------- Sound preferences (per user, stored on the users table) ----------
+def parse_sound_prefs(raw):
+    """Return the complete sound preference map; missing/invalid data means 'all enabled'."""
+    prefs = dict(SOUND_DEFAULTS)
+    if raw:
+        try:
+            stored = json.loads(raw) if isinstance(raw, (str, bytes)) else raw
+        except (TypeError, ValueError):
+            stored = None
+        if isinstance(stored, dict):
+            for key in prefs:
+                if isinstance(stored.get(key), bool):
+                    prefs[key] = stored[key]
+    return prefs
+
+
+def parse_sound_update(value):
+    """Validate a partial {key: bool} update. Returns (updates, error_message)."""
+    if not isinstance(value, dict) or not value:
+        return None, "Send the sound switches you want to change"
+    updates = {}
+    for key, raw in value.items():
+        if key not in SOUND_DEFAULTS:
+            return None, "Unknown sound setting"
+        if isinstance(raw, bool):
+            updates[key] = raw
+        elif raw in (0, 1) and not isinstance(raw, bool):
+            updates[key] = bool(raw)
+        elif isinstance(raw, str) and raw.strip().lower() in ("true", "false", "on", "off", "1", "0"):
+            updates[key] = raw.strip().lower() in ("true", "on", "1")
+        else:
+            return None, "Invalid value for a sound setting"
+    return updates, None
+
+
+# ---------- Token cleanup (paper-trading only: removes simulated holdings) ----------
+_cleanup_inflight = set()
+_cleanup_inflight_lock = threading.Lock()
+CLEANUP_REASON_LABELS = {
+    "no_pool": "No trading pool found",
+    "drained_liquidity": "Liquidity drained",
+}
+
+
+def _pool_liquidity_raw(pool):
+    """Reported pool liquidity in USD. 0 is a real reading; None means the provider omitted it."""
+    if not isinstance(pool, dict):
+        return None
+    value = _number(pool.get("liquidity_usd"))
+    if value is None:
+        liquidity = pool.get("liquidity")
+        value = _number(liquidity.get("usd")) if isinstance(liquidity, dict) else None
+    return value
+
+
+def cleanup_assess_token(ca):
+    """Classify one held mint from live pool data.
+
+    state is 'dead' only when the provider answered and the token has no
+    indexed pool, or even its deepest pool is below the dead-liquidity floor.
+    Anything the provider could not answer is 'unverified' and is never
+    eligible, so an outage cannot wipe a healthy holding.
+    """
+    try:
+        pools = _paprika_pools_for_token(ca)
+    except Exception as exc:
+        app.logger.info("Cleanup check could not read pools for %s: %s", ca, exc)
+        return {"ca": ca, "state": "unverified", "reason": "provider_unavailable",
+                "label": "Couldn't verify right now", "liquidity_usd": None}
+    if not isinstance(pools, list):
+        return {"ca": ca, "state": "unverified", "reason": "provider_unavailable",
+                "label": "Couldn't verify right now", "liquidity_usd": None}
+    if not pools:
+        return {"ca": ca, "state": "dead", "reason": "no_pool",
+                "label": CLEANUP_REASON_LABELS["no_pool"], "liquidity_usd": 0.0}
+    readings = [x for x in (_pool_liquidity_raw(p) for p in pools) if x is not None]
+    if not readings:
+        return {"ca": ca, "state": "unverified", "reason": "liquidity_unreported",
+                "label": "Liquidity not reported", "liquidity_usd": None}
+    best = max(readings)
+    if best < CLEANUP_DEAD_LIQUIDITY_USD:
+        return {"ca": ca, "state": "dead", "reason": "drained_liquidity",
+                "label": CLEANUP_REASON_LABELS["drained_liquidity"], "liquidity_usd": best}
+    return {"ca": ca, "state": "sellable", "reason": None, "label": "Still tradable",
+            "liquidity_usd": best}
+
+
+def cleanup_assess_many(cas):
+    cas = list(dict.fromkeys(cas))
+    if not cas:
+        return {}
+    if len(cas) == 1:
+        return {cas[0]: cleanup_assess_token(cas[0])}
+    with ThreadPoolExecutor(max_workers=min(4, len(cas)), thread_name_prefix="cleanup-check") as pool:
+        return dict(zip(cas, pool.map(cleanup_assess_token, cas)))
+
+
+def _cleanup_fee_quote():
+    """Authoritative $1 -> demo SOL conversion from the server's SOL/USD reference."""
+    try:
+        quote = Decimal(str(fresh_sol_usd_price()))
+    except Exception:
+        return None, None
+    if not quote.is_finite() or quote <= 0:
+        return None, None
+    fee_sol = (CLEANUP_FEE_USD / quote).quantize(Decimal("0.000000001"), rounding=ROUND_UP)
+    return quote, fee_sol
+
+
+def _cleanup_batch_payload(con, batch, user_row=None):
+    items = con.execute("SELECT ca,symbol,name,tokens_exact,cost_sol,cost_usd,reason,liquidity_usd "
+                        "FROM cleanup_items WHERE batch_id=? ORDER BY id", (batch["id"],)).fetchall()
+    user = user_row or con.execute("SELECT sol,sol_exact FROM users WHERE id=?", (batch["user_id"],)).fetchone()
+    return {
+        "ok": True, "batch_id": int(batch["id"]), "count": int(batch["token_count"]),
+        "cleaned": [{"ca": i["ca"], "symbol": i["symbol"], "name": i["name"], "reason": i["reason"],
+                     "tokens_exact": i["tokens_exact"], "cost_usd": i["cost_usd"]} for i in items],
+        "fee_usd": float(batch["fee_usd"]), "fee_sol": float(batch["fee_sol"]),
+        "sol_usd": float(batch["sol_usd"]), "ts": int(batch["created_at"]),
+        "balance_sol": user["sol"] if user else 0,
+        "balance_sol_exact": user["sol_exact"] if user else "0",
+    }
+
+
+@app.get("/api/cleanup/eligible")
+def api_cleanup_eligible():
+    """List the signed-in user's holdings that are verifiably rugged/dead/unsellable."""
+    uid = session.get("uid")
+    if not uid:
+        return jsonify(error="Log in first"), 401
+    con = db()
+    try:
+        user = con.execute("SELECT sol,sol_exact FROM users WHERE id=?", (uid,)).fetchone()
+        rows = con.execute("SELECT * FROM positions WHERE user_id=? AND tokens>0 ORDER BY ca", (uid,)).fetchall()
+    finally:
+        con.close()
+    assessments = cleanup_assess_many([r["ca"] for r in rows if CA_RE.match(str(r["ca"]))])
+    eligible, healthy, unverified = [], 0, 0
+    for r in rows:
+        a = assessments.get(r["ca"])
+        if not a or a["state"] == "unverified":
+            unverified += 1
+        elif a["state"] == "sellable":
+            healthy += 1
+        else:
+            eligible.append({
+                "ca": r["ca"], "symbol": r["symbol"] or "?", "name": r["name"] or "",
+                "image": r["image"], "tokens": r["tokens"],
+                "tokens_exact": r["tokens_exact"] if "tokens_exact" in r.keys() else None,
+                "cost_sol": r["cost_sol"], "cost_usd": r["cost_usd"],
+                "reason": a["reason"], "reason_label": a["label"], "liquidity_usd": a["liquidity_usd"],
+            })
+    quote, fee_sol = _cleanup_fee_quote()
+    response = jsonify(eligible=eligible, checked=len(rows), healthy=healthy, unverified=unverified,
+                       fee_usd=float(CLEANUP_FEE_USD), fee_sol=float(fee_sol) if fee_sol else None,
+                       sol_usd=float(quote) if quote else None, max_tokens=CLEANUP_MAX_TOKENS,
+                       dead_liquidity_usd=CLEANUP_DEAD_LIQUIDITY_USD,
+                       balance_sol=user["sol"] if user else 0)
+    response.headers["Cache-Control"] = "no-store, max-age=0"
+    return response
+
+
+@app.post("/api/cleanup")
+def api_cleanup():
+    """Remove selected dead holdings for ONE flat $1 demo fee, atomically and idempotently."""
+    uid = session.get("uid")
+    if not uid:
+        return jsonify(error="Log in first"), 401
+    data = request.get_json(silent=True) or {}
+    key = str(data.get("idempotency_key") or "")
+    if not re.fullmatch(r"[A-Za-z0-9_-]{16,96}", key):
+        return jsonify(error="Please retry the cleanup", code="bad_request"), 400
+    raw_cas = data.get("cas")
+    if not isinstance(raw_cas, list) or not raw_cas or not all(isinstance(c, str) for c in raw_cas):
+        return jsonify(error="Select at least one token to clean up", code="bad_request"), 400
+    cas = list(dict.fromkeys(c.strip() for c in raw_cas))
+    if len(cas) > CLEANUP_MAX_TOKENS:
+        return jsonify(error="You can clean up at most %d tokens at a time" % CLEANUP_MAX_TOKENS,
+                       code="too_many"), 400
+    if not all(CA_RE.match(c) for c in cas):
+        return jsonify(error="One of the selected tokens is invalid", code="bad_request"), 400
+
+    with _cleanup_inflight_lock:
+        if uid in _cleanup_inflight:
+            return jsonify(error="A cleanup is already in progress", code="in_progress"), 409
+        _cleanup_inflight.add(uid)
+    try:
+        con = db()
+        try:
+            # Replay of an already-recorded batch: return it, charge nothing more.
+            prior = con.execute("SELECT * FROM cleanup_batches WHERE user_id=? AND idempotency_key=?",
+                                (uid, key)).fetchone()
+            if prior:
+                payload = _cleanup_batch_payload(con, prior)
+                payload["already_processed"] = True
+                return jsonify(payload)
+            owned = con.execute("SELECT * FROM positions WHERE user_id=? AND tokens>0 AND ca IN (%s)"
+                                % ",".join("?" * len(cas)), [uid] + cas).fetchall()
+        finally:
+            con.close()
+        owned_by_ca = {r["ca"]: r for r in owned}
+        missing = [c for c in cas if c not in owned_by_ca]
+        if missing:
+            return jsonify(error="Some selected tokens are no longer in your portfolio. Nothing was charged.",
+                           code="not_owned", missing=missing), 409
+
+        # Eligibility is decided here, from provider data, never from the browser.
+        assessments = cleanup_assess_many(cas)
+        unverified = [c for c in cas if assessments[c]["state"] == "unverified"]
+        if unverified:
+            names = ", ".join(str(owned_by_ca[c]["symbol"] or c[:6]) for c in unverified[:5])
+            return jsonify(error="Couldn't verify %s right now, so nothing was cleaned up or charged. Try again shortly." % names,
+                           code="unverified", tokens=unverified), 409
+        blocked = [c for c in cas if assessments[c]["state"] != "dead"]
+        if blocked:
+            names = ", ".join(str(owned_by_ca[c]["symbol"] or c[:6]) for c in blocked[:5])
+            return jsonify(error="%s can still be traded, so it isn't eligible for cleanup. Nothing was charged." % names,
+                           code="not_eligible", tokens=blocked), 409
+
+        quote, fee_sol = _cleanup_fee_quote()
+        if not quote:
+            return jsonify(error="A current SOL/USD quote is unavailable, so the $1 fee can't be converted yet. Nothing was charged. Try again shortly.",
+                           code="no_quote"), 503
+
+        con = db()
+        try:
+            con.execute("BEGIN" if isinstance(con, PostgresConnection) else "BEGIN IMMEDIATE")
+            user_sql = "SELECT sol,sol_exact FROM users WHERE id=?"
+            if isinstance(con, PostgresConnection):
+                user_sql += " FOR UPDATE"
+            user = con.execute(user_sql, (uid,)).fetchone()
+            if not user:
+                con.execute("ROLLBACK")
+                session.clear()
+                return jsonify(error="Account not found. Log in again."), 401
+            prior = con.execute("SELECT * FROM cleanup_batches WHERE user_id=? AND idempotency_key=?",
+                                (uid, key)).fetchone()
+            if prior:
+                payload = _cleanup_batch_payload(con, prior, user)
+                con.execute("COMMIT")
+                payload["already_processed"] = True
+                return jsonify(payload)
+            pos_sql = ("SELECT * FROM positions WHERE user_id=? AND tokens>0 AND ca IN (%s)"
+                       % ",".join("?" * len(cas)))
+            if isinstance(con, PostgresConnection):
+                pos_sql += " FOR UPDATE"
+            locked = {r["ca"]: r for r in con.execute(pos_sql, [uid] + cas).fetchall()}
+            if len(locked) != len(cas):
+                con.execute("ROLLBACK")
+                return jsonify(error="Some selected tokens are no longer in your portfolio. Nothing was charged.",
+                               code="not_owned"), 409
+            balance = decimal_from_row(user, "sol_exact", "sol")
+            if balance < fee_sol:
+                con.execute("ROLLBACK")
+                return jsonify(error="Not enough demo SOL for the $1.00 cleanup fee (about %s SOL). Nothing was charged."
+                                     % format(fee_sol.quantize(Decimal("0.0001"), rounding=ROUND_UP), "f"),
+                               code="insufficient_balance", balance_sol=float(balance),
+                               fee_sol=float(fee_sol), fee_usd=float(CLEANUP_FEE_USD)), 402
+            now = int(time.time())
+            batch = con.execute(
+                "INSERT INTO cleanup_batches(user_id,idempotency_key,token_count,fee_usd,fee_sol,fee_sol_exact,sol_usd,created_at) "
+                "VALUES(?,?,?,?,?,?,?,?) RETURNING id",
+                (uid, key, len(cas), float(CLEANUP_FEE_USD), float(fee_sol), format(fee_sol, "f"),
+                 float(quote), now)).fetchone()
+            batch_id = int(batch["id"])
+            for ca in cas:
+                p, a = locked[ca], assessments[ca]
+                exact = p["tokens_exact"] if "tokens_exact" in p.keys() and p["tokens_exact"] else str(p["tokens"])
+                con.execute("INSERT INTO cleanup_items(batch_id,user_id,ca,symbol,name,tokens_exact,cost_sol,cost_usd,reason,liquidity_usd) "
+                            "VALUES(?,?,?,?,?,?,?,?,?,?)",
+                            (batch_id, uid, ca, p["symbol"], p["name"], exact, p["cost_sol"], p["cost_usd"],
+                             a["reason"], a["liquidity_usd"]))
+                con.execute("DELETE FROM positions WHERE user_id=? AND ca=?", (uid, ca))
+            new_balance = adjust_user_balance(con, uid, -fee_sol)
+            symbols = ", ".join(str(locked[c]["symbol"] or "?") for c in cas)[:480]
+            con.execute("""INSERT INTO trades(user_id,ca,symbol,image,side,tokens,price_usd,sol,sol_price,
+                           pnl_sol,pnl_pct,ts,note,fee_usd,fee_sol) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                        (uid, "cleanup:%d" % batch_id, "CLEANUP", None, "cleanup", float(len(cas)), 0.0,
+                         float(fee_sol), float(quote), None, None, now, symbols,
+                         float(CLEANUP_FEE_USD), float(fee_sol)))
+            batch_row = con.execute("SELECT * FROM cleanup_batches WHERE id=?", (batch_id,)).fetchone()
+            payload = _cleanup_batch_payload(con, batch_row,
+                                             {"sol": float(new_balance), "sol_exact": format(new_balance, "f")})
+            con.execute("COMMIT")
+        except Exception:
+            try:
+                con.execute("ROLLBACK")
+            except Exception:
+                pass
+            raise
+        finally:
+            con.close()
+        invalidate_public_cache()
+        payload["already_processed"] = False
+        return jsonify(payload)
+    finally:
+        with _cleanup_inflight_lock:
+            _cleanup_inflight.discard(uid)
+
+
+@app.get("/api/cleanup/history")
+def api_cleanup_history():
+    uid = session.get("uid")
+    if not uid:
+        return jsonify(error="Log in first"), 401
+    try:
+        limit = min(50, max(1, int(request.args.get("limit", "20"))))
+    except ValueError:
+        return jsonify(error="Invalid page"), 400
+    con = db()
+    try:
+        batches = con.execute("SELECT * FROM cleanup_batches WHERE user_id=? ORDER BY id DESC LIMIT ?",
+                              (uid, limit)).fetchall()
+        out = []
+        for b in batches:
+            payload = _cleanup_batch_payload(con, b)
+            payload.pop("balance_sol", None)
+            payload.pop("balance_sol_exact", None)
+            out.append(payload)
+    finally:
+        con.close()
+    response = jsonify(batches=out)
+    response.headers["Cache-Control"] = "no-store, max-age=0"
+    return response
+
+
 @app.get("/api/tips/incoming")
 def api_incoming_tips():
     """Return unacknowledged incoming demo-SOL tips for the signed-in recipient."""
@@ -5205,7 +5572,7 @@ def user_payload(uid):
     try:
         refresh_achievements(con, uid)
         new_achievements = take_achievement_notices(con, uid)
-        u = con.execute("SELECT username,sol,auto_claim,display_name,avatar FROM users WHERE id=?", (uid,)).fetchone()
+        u = con.execute("SELECT username,sol,auto_claim,display_name,avatar,sound_prefs FROM users WHERE id=?", (uid,)).fetchone()
         if not u:
             return None
         cele = pending_celebration(con, uid)
@@ -5216,7 +5583,8 @@ def user_payload(uid):
     touch_seen(uid)
     return {"username": u["username"], "sol": u["sol"], "auto_claim": bool(u["auto_claim"]),
             "display_name": u["display_name"] or u["username"], "avatar": avatar_ref(u["username"],u["avatar"]),
-            "unclaimed_sol": unc, "celebrate": cele, "new_achievements": new_achievements}
+            "unclaimed_sol": unc, "celebrate": cele, "new_achievements": new_achievements,
+            "sounds": parse_sound_prefs(u["sound_prefs"])}
 
 
 @app.get("/api/me")
@@ -5251,7 +5619,7 @@ def api_settings_get():
         return jsonify(error="Log in first"), 401
     con = db()
     try:
-        u = con.execute("SELECT username, created_at, sol, start_sol, auto_claim, last_reset FROM users WHERE id=?",
+        u = con.execute("SELECT username, created_at, sol, start_sol, auto_claim, last_reset, sound_prefs FROM users WHERE id=?",
                         (uid,)).fetchone()
         unc = con.execute("SELECT COALESCE(SUM(sol),0) AS s, COUNT(*) AS n FROM rewards "
                           "WHERE user_id=? AND claimed=0", (uid,)).fetchone()
@@ -5266,7 +5634,8 @@ def api_settings_get():
                        auto_claim=bool(u["auto_claim"]), unclaimed_sol=unc["s"], unclaimed_n=unc["n"],
                        reset_wait=wait, resets_used=used, resets_remaining=max(0, RESET_LIMIT-used),
                        reset_limit=RESET_LIMIT, reset_window=RESET_WINDOW,
-                       min_usd=RESET_MIN_USD, max_usd=RESET_MAX_USD, default_sol=START_SOL)
+                       min_usd=RESET_MIN_USD, max_usd=RESET_MAX_USD, default_sol=START_SOL,
+                       sounds=parse_sound_prefs(u["sound_prefs"]))
     response.headers["Cache-Control"] = "no-store, max-age=0"
     return response
 
@@ -5277,29 +5646,46 @@ def api_settings_set():
     if not uid:
         return jsonify(error="Log in first"), 401
     d = request.get_json(silent=True) or {}
-    if "auto_claim" not in d:
+    has_claim, has_sounds = "auto_claim" in d, "sounds" in d
+    if not has_claim and not has_sounds:
         return jsonify(error="Missing reward preference"), 400
-    raw = d["auto_claim"]
-    if isinstance(raw, bool):
-        enabled = raw
-    elif raw in (0, 1):
-        enabled = bool(raw)
-    elif isinstance(raw, str) and raw.strip().lower() in ("true", "false", "on", "off", "1", "0"):
-        enabled = raw.strip().lower() in ("true", "on", "1")
-    else:
-        return jsonify(error="Invalid reward preference"), 400
+    enabled = None
+    if has_claim:
+        raw = d["auto_claim"]
+        if isinstance(raw, bool):
+            enabled = raw
+        elif raw in (0, 1):
+            enabled = bool(raw)
+        elif isinstance(raw, str) and raw.strip().lower() in ("true", "false", "on", "off", "1", "0"):
+            enabled = raw.strip().lower() in ("true", "on", "1")
+        else:
+            return jsonify(error="Invalid reward preference"), 400
+    sound_updates = None
+    if has_sounds:
+        sound_updates, sound_error = parse_sound_update(d["sounds"])
+        if sound_error:
+            return jsonify(error=sound_error), 400
     con = db()
     try:
         con.execute("BEGIN" if isinstance(con, PostgresConnection) else "BEGIN IMMEDIATE")
-        lock_sql = "SELECT id FROM users WHERE id=?"
+        lock_sql = "SELECT id,sound_prefs FROM users WHERE id=?"
         if isinstance(con, PostgresConnection):
             lock_sql += " FOR UPDATE"
-        if not con.execute(lock_sql, (uid,)).fetchone():
+        locked_user = con.execute(lock_sql, (uid,)).fetchone()
+        if not locked_user:
             con.execute("ROLLBACK")
             session.clear()
             return jsonify(error="Account not found. Log in again."), 401
-        con.execute("UPDATE users SET auto_claim=? WHERE id=?", (1 if enabled else 0, uid))
-        claimed_sol, balance, claimed_rewards = claim_pending_rewards(con, uid) if enabled else (0.0, None, [])
+        sounds = None
+        if has_sounds:
+            # Merge into the stored map so switches that were not sent keep their values.
+            sounds = parse_sound_prefs(locked_user["sound_prefs"])
+            sounds.update(sound_updates)
+            con.execute("UPDATE users SET sound_prefs=? WHERE id=?", (json.dumps(sounds, sort_keys=True), uid))
+        claimed_sol, balance, claimed_rewards = 0.0, None, []
+        if has_claim:
+            con.execute("UPDATE users SET auto_claim=? WHERE id=?", (1 if enabled else 0, uid))
+            claimed_sol, balance, claimed_rewards = claim_pending_rewards(con, uid) if enabled else (0.0, None, [])
         if balance is None:
             balance = con.execute("SELECT sol FROM users WHERE id=?", (uid,)).fetchone()["sol"]
         unc = con.execute("SELECT COALESCE(SUM(sol),0) AS s,COUNT(*) AS n FROM rewards "
@@ -5313,8 +5699,13 @@ def api_settings_set():
         raise
     finally:
         con.close()
-    response = jsonify(ok=True, auto_claim=enabled, balance_sol=balance, claimed_sol=claimed_sol,
-                       claimed_rewards=claimed_rewards, unclaimed_sol=unc["s"], unclaimed_n=unc["n"])
+    extra = {}
+    if has_claim:
+        extra["auto_claim"] = enabled
+    if has_sounds:
+        extra["sounds"] = sounds
+    response = jsonify(ok=True, balance_sol=balance, claimed_sol=claimed_sol,
+                       claimed_rewards=claimed_rewards, unclaimed_sol=unc["s"], unclaimed_n=unc["n"], **extra)
     response.headers["Cache-Control"] = "no-store, max-age=0"
     return response
 
@@ -5410,6 +5801,8 @@ def api_account_reset():
         con.execute("DELETE FROM positions WHERE user_id=?", (uid,))
         con.execute("DELETE FROM trades WHERE user_id=?", (uid,))
         con.execute("DELETE FROM tip_notifications WHERE user_id=?", (uid,))
+        con.execute("DELETE FROM cleanup_items WHERE user_id=?", (uid,))
+        con.execute("DELETE FROM cleanup_batches WHERE user_id=?", (uid,))
         con.execute("DELETE FROM rewards WHERE user_id=?", (uid,))
         con.execute("UPDATE users SET sol=?, sol_exact=?, start_sol=?, last_reset=? WHERE id=?",
                     (START_SOL, format(Decimal(str(START_SOL)), "f"), START_SOL, now, uid))
