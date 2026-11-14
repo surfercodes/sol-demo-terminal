@@ -603,8 +603,119 @@ def suite_trade(browser):
     ctx.close()
 
 
+def _toast_visible(page):
+    return page.evaluate("document.getElementById('toast').classList.contains('show')")
+
+
+def _mouse_drag(page, dx, dy, steps=8, pause=0):
+    box = page.locator("#toast").bounding_box()
+    x, y = box["x"] + box["width"] / 2, box["y"] + box["height"] / 2
+    page.mouse.move(x, y); page.mouse.down()
+    for i in range(1, steps + 1):
+        page.mouse.move(x + dx * i / steps, y + dy * i / steps)
+        if pause:
+            page.wait_for_timeout(pause)
+    page.mouse.up()
+
+
+def _touch_swipe(cdp, page, dx, dy, steps=8, step_ms=16):
+    box = page.locator("#toast").bounding_box()
+    x, y = box["x"] + box["width"] / 2, box["y"] + box["height"] / 2
+    cdp.send("Input.dispatchTouchEvent", {"type": "touchStart", "touchPoints": [{"x": x, "y": y}]})
+    for i in range(1, steps + 1):
+        cdp.send("Input.dispatchTouchEvent", {"type": "touchMove", "touchPoints": [{"x": x + dx * i / steps, "y": y + dy * i / steps}]})
+        page.wait_for_timeout(step_ms)
+    cdp.send("Input.dispatchTouchEvent", {"type": "touchEnd", "touchPoints": []})
+
+
+def suite_toast(browser):
+    print("SUITE toast: swipe up / left / right to dismiss")
+    ctx = make_context(browser, (1280, 800), False)
+    page = ctx.new_page(); errors = []; watch(page, errors)
+    page.goto(BASE + "/about"); page.wait_for_timeout(800)
+
+    def show(msg="Hello from a toast"):
+        page.evaluate("toast(%s)" % json.dumps(msg)); page.wait_for_function("document.getElementById('toast').classList.contains('show')"); page.wait_for_timeout(450)
+
+    for name, dx, dy in (("left", -160, 0), ("right", 160, 4), ("up", 6, -90)):
+        show(); _mouse_drag(page, dx, dy); page.wait_for_timeout(500)
+        check("mouse swipe %s dismisses the toast" % name, not _toast_visible(page))
+    show(); _mouse_drag(page, 30, -8); page.wait_for_timeout(500)
+    check("a short drag (30px) springs back and keeps the toast", _toast_visible(page) and page.evaluate("getComputedStyle(document.getElementById('toast')).translate") in ("none", "0px", "0px 0px"))
+    page.wait_for_timeout(3300)
+    check("…and it still hides itself afterwards", not _toast_visible(page))
+    show(); _mouse_drag(page, 0, 160); page.wait_for_timeout(500)
+    check("dragging DOWN does not dismiss", _toast_visible(page))
+    page.wait_for_timeout(3300)
+    show("Another message"); _mouse_drag(page, -50, 0, steps=3, pause=0); page.wait_for_timeout(500)
+    check("a quick flick (50px, fast) dismisses", not _toast_visible(page))
+    show("Trade failed: please try again")        # error styling + shake animation must not block dragging
+    check("error toast has the error style", page.evaluate("document.getElementById('toast').classList.contains('toast-err')"))
+    _mouse_drag(page, 170, 0); page.wait_for_timeout(500)
+    check("error toast (shake animation) can be swiped too", not _toast_visible(page))
+    show("Tap me")
+    box = page.locator("#toast").bounding_box(); page.mouse.click(box["x"] + 40, box["y"] + box["height"] / 2); page.wait_for_timeout(450)
+    check("tapping a normal toast closes it", not _toast_visible(page))
+    show("Fresh one")
+    check("a new toast after a swipe appears normally (no leftover offset)", _toast_visible(page) and page.evaluate("getComputedStyle(document.getElementById('toast')).opacity") == "1")
+    page.wait_for_timeout(3300)
+    # actionable toast: tap still opens the coin, a swipe must not
+    page.evaluate("""() => { const t = document.getElementById('toast'); t.textContent = '⚡ $TST is gaining traction · Open coin'; t.dataset.href = '/leaderboard'; t.classList.add('toast-action','show'); }""")
+    page.wait_for_timeout(450); _mouse_drag(page, -170, 0); page.wait_for_timeout(700)
+    check("swiping an action toast dismisses it without opening the link", not _toast_visible(page) and page.url.endswith("/about"), page.url)
+    page.evaluate("""() => { const t = document.getElementById('toast'); t.textContent = 'Open coin'; t.dataset.href = '/leaderboard'; t.classList.add('toast-action','show'); }""")
+    page.wait_for_timeout(450); box = page.locator("#toast").bounding_box(); page.mouse.click(box["x"] + 60, box["y"] + box["height"] / 2)
+    page.wait_for_url("**/leaderboard", timeout=5000)
+    check("tapping an action toast still opens its link", page.url.endswith("/leaderboard"))
+    check("toast swipe: no JS errors (desktop)", not errors, errors[:3])
+    ctx.close()
+    # real touch events on a phone
+    ctx = make_context(browser, (390, 844), True)
+    page = ctx.new_page(); errors = []; watch(page, errors)
+    page.goto(BASE + "/about"); page.wait_for_timeout(800)
+    cdp = ctx.new_cdp_session(page)
+    for name, dx, dy in (("left", -150, 0), ("right", 150, 0), ("up", 0, -100)):
+        show(); _touch_swipe(cdp, page, dx, dy); page.wait_for_timeout(600)
+        check("touch swipe %s dismisses the toast on a phone" % name, not _toast_visible(page))
+    show(); page.screenshot(path=OUT + "/toast-phone.png")
+    _touch_swipe(cdp, page, 24, 0); page.wait_for_timeout(500)
+    check("tiny touch drag keeps the toast", _toast_visible(page))
+    check("toast swipe: no horizontal overflow while swiping", hscroll(page) <= 1)
+    check("toast swipe: no JS errors (phone)", not errors, errors[:3])
+    ctx.close()
+
+
+def suite_sellock(browser):
+    print("SUITE sellock: token page shows Sell locked at 95%+ down and links to Clean Up")
+    user = new_user("sl", 3, 0)
+    ctx = make_context(browser, (390, 844), True, user)
+    page = ctx.new_page(); errors = []; watch(page, errors)
+    ca = "4343434ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijk"
+    page.goto(BASE + "/token/" + ca); page.wait_for_selector("#act"); page.wait_for_timeout(900)
+    check("lock threshold is delivered by the server (95)", page.evaluate("window.SELL_LOCK_PCT") == 95)
+    setup = """(price) => { T = { ca: %s, name: 'Test', pair: 'PAIRxx', symbol: 'TST', price: price, mcap: 1e5, liq: 5e4, quote_executable: true, quote_stale: false };
+      HOLD = 1000; POS = { tokens: 1000, cost_usd: 10, cost_sol: 0.1 }; mode = 'sell'; $('amt').value = '100'; updateTrade(); }""" % json.dumps(ca)
+    page.evaluate(setup, 0.0004)      # entry is $0.01 -> 96% down
+    check("down 96%: lock notice visible", page.locator("#sellLock").is_visible())
+    check("down 96%: sell button disabled and says why", page.locator("#act").is_disabled() and "Clean Up" in page.locator("#actTxt").inner_text(), page.locator("#actTxt").inner_text())
+    page.screenshot(path=OUT + "/sell-locked-phone.png")
+    page.evaluate(setup, 0.0005)      # exactly 95% down
+    check("exactly 95% down is locked", page.locator("#sellLock").is_visible())
+    page.evaluate(setup, 0.0006)      # 94% down
+    check("94% down is NOT locked (normal sell flow)", page.locator("#sellLock").is_hidden() and not page.locator("#act").is_disabled() and "Clean Up" not in page.locator("#actTxt").inner_text())
+    page.evaluate(setup, 0.0004)
+    page.evaluate("mode = 'buy'; updateTrade()")
+    check("Buy tab is unaffected by the lock", page.locator("#sellLock").is_hidden() and not page.locator("#act").is_disabled())
+    page.evaluate(setup, 0.0004)       # the page's own refresh loop may overwrite T; restate it, then follow the link at once
+    page.evaluate("document.querySelector('#sellLock a').click()")
+    page.wait_for_url("**/portfolio#cleanup"); page.wait_for_selector("#cuRoot:not([hidden])", timeout=8000)
+    check("'Open Clean Up' lands on the portfolio with the Clean Up sheet open", page.locator("#cuSheet").is_visible())
+    check("sell lock: no JS errors", not errors, errors[:3])
+    ctx.close()
+
+
 SUITES = {"smoke": suite_smoke, "settings": suite_settings, "cleanup": suite_cleanup, "muted": suite_muted,
-          "failure": suite_failure, "empty": suite_empty, "notify": suite_notify, "cele": suite_cele, "perf": suite_perf, "trade": suite_trade}
+          "failure": suite_failure, "empty": suite_empty, "notify": suite_notify, "cele": suite_cele, "perf": suite_perf, "trade": suite_trade, "toast": suite_toast, "sellock": suite_sellock}
 
 if __name__ == "__main__":
     wanted = sys.argv[1:] or list(SUITES)

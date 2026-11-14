@@ -154,6 +154,7 @@
 
         <div class="recv"><span id="recvLbl">You receive ≈</span><b id="recvTxt">–</b></div>
         <div class="demo-quote-review" id="demoQuoteReview" hidden role="status" aria-live="polite"></div>
+        <div class="sell-lock" id="sellLock" hidden role="status"><b>Sell locked</b><span>This token is down <span id="sellLockPct">95</span>% or more from your entry, so it can't be sold normally. Use Clean Up to remove it.</span><a class="sell-lock-btn" href="/portfolio#cleanup">Open Clean Up</a></div>
         <button class="act buy" id="act">
           <span class="lbl" id="actTxt">Buy</span>
           <span class="fx l"><span class="spin"></span></span>
@@ -182,4 +183,4 @@
 </div>
 <div class="sheet-bg" id="sheetBg"></div>
 {% endblock %}
-{% block scripts %}<script src="{{ url_for('static', filename='js/token.js', v=49) }}"></script>{% endblock %}
+{% block scripts %}<script>window.SELL_LOCK_PCT = {{ sell_block_pct|tojson }};</script><script src="{{ url_for('static', filename='js/token.js', v=50) }}"></script>{% endblock %}

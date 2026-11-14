@@ -477,6 +477,14 @@ function setQuick(html) {
   if ($("quick").dataset.k !== k) { $("quick").innerHTML = html; $("quick").dataset.k = k; }
 }
 
+// Mirrors the server rule (the server decides): a position 95%+ below its average entry can only be
+// removed with Clean Up, never sold normally.
+function sellLocked() {
+  const pct = Number(window.SELL_LOCK_PCT) || 95;
+  if (!POS || !(POS.cost_usd > 0) || !(POS.tokens > 0) || !T || !(Number(T.price) > 0)) return false;
+  return Number(T.price) <= (POS.cost_usd / POS.tokens) * (1 - pct / 100);
+}
+
 function updateTrade() {
   const sp = window.SOL_PRICE;
   $("maxHint").textContent = mode === "buy" && T && T.max_buy_usd != null && sp
@@ -519,6 +527,16 @@ function updateTrade() {
   $("act").setAttribute("aria-disabled", String($("act").disabled));
   $("act").title = quoteMatches ? "Confirm the displayed simulated quote" : "Request an indicative quote for this simulated order";
   $("actTxt").textContent = quoteMatches ? `Confirm demo ${mode}` : "Get indicative quote";
+  const locked = mode === "sell" && sellLocked();
+  const lockBox = $("sellLock");
+  if (lockBox) { lockBox.hidden = !locked; $("sellLockPct").textContent = String(Number(window.SELL_LOCK_PCT) || 95); }
+  if (locked) {
+    $("act").disabled = true; $("act").setAttribute("aria-disabled", "true");
+    $("act").title = "This token can only be removed with Clean Up";
+    $("actTxt").textContent = "Sell locked · use Clean Up";
+    $("recvLbl").textContent = "You get ≈"; $("recvTxt").textContent = "–";
+    return;
+  }
   if (!quoteReady || !(v > 0)) {
     $("recvTxt").textContent = T && T.pair ? "Enter an amount" : "–";
     $("recvLbl").textContent = mode === "buy" ? "You receive ≈" : "You get ≈";

@@ -2,6 +2,13 @@
    Mobile-first; desktop, tablet and landscape layouts are designed separately below. */
 :root{--cu-vh:100vh;--cu-acc:var(--accent,#d7ff3a)}
 html.cu-lock,html.cu-lock body{overflow:hidden}
+
+/* ---- toasts: swipe up / left / right to dismiss (static/js/toast-swipe.js) ---- */
+html body .toast.show{pointer-events:auto;touch-action:none;cursor:grab;-webkit-user-select:none;user-select:none}
+html body .toast.toast-drag{cursor:grabbing}
+html body .toast.toast-drag::after{animation-play-state:paused}
+html body .toast.toast-restart::after{animation:none!important}
+
 /* While the rocket stage is up the page behind it is fully covered: stop painting it so low-powered
    phones spend every frame on the animation (this is what keeps the launch smooth). */
 html.cu-stage-open body > *:not(.cu-stage):not(.cu-root){visibility:hidden}
@@ -14,6 +21,10 @@ html.cu-stage-open body > *:not(.cu-stage):not(.cu-root){visibility:hidden}
 .cu-open svg{width:17px;height:17px;stroke:var(--cu-acc);fill:none;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
 .cu-open:hover{border-color:var(--cu-acc)}
 .cu-open:active{transform:scale(.96)}
+.sell-lock{display:grid;gap:8px;margin:0 0 10px;padding:12px 14px;border-radius:14px;background:rgba(255,90,54,.1);border:.5px solid rgba(255,90,54,.45);font-size:13px;line-height:1.45;color:#ffb199}
+.sell-lock[hidden]{display:none}
+.sell-lock b{color:#ff8a6b;font-size:14px}
+.sell-lock-btn{justify-self:start;display:inline-flex;align-items:center;min-height:40px;padding:0 16px;border-radius:12px;background:var(--cu-acc);color:#0a0b0d;font-weight:800;font-size:14px;text-decoration:none}
 .tag.cleanup{background:rgba(215,255,58,.14);color:var(--cu-acc)}
 .tr.cleanup-transaction small{display:block;color:var(--mute);font-size:12px;margin-top:2px;overflow-wrap:anywhere}
 

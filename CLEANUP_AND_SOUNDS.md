@@ -1,4 +1,4 @@
-# Token Cleanup, rocket launch and sound settings
+# Token Cleanup, rocket launch, sound settings, 95% sell lock and swipeable toasts
 
 Paper trading only: nothing here touches the blockchain. A cleanup removes the user's *simulated* holding
 and never deletes a token globally.
@@ -60,3 +60,23 @@ normally when muted. Responsive layouts: centred two-column modal (desktop/table
 * Browser checks (Playwright + headless Chromium, offline): `python tests/browser/demo_server.py 5055 &` then
   `python tests/browser/run_checks.py` (suites: smoke settings cleanup muted failure empty notify cele perf trade).
   `tests/browser/frames.py` renders frozen launch frames for visual review.
+
+## 95% sell lock (Clean Up is the only exit)
+* A position whose sell price is **95% or more below its average entry** (`cost_usd / tokens`) can no longer be sold
+  normally. Threshold: `SELL_LOSS_BLOCK_PCT` (default 95), enforced on the server in three places:
+  the indicative quote (`/api/demo-quote` → 400), the committed trade (`/api/trade` → 409, authoritative), and
+  automatic stop-loss exits (skipped, the position stays). Message: "…down 95% or more from your entry, so it can't
+  be sold normally. Use Clean Up to remove it."
+* **Stop loss** can no longer be set above 94% (`SL_MAX_PCT`), so a stop loss always fires before the lock; older
+  stored values of 95–99% are simply never auto-executed once the position is locked.
+* **Clean Up eligibility** now also lists these tokens (reason "Down 95%+") even when their pool is healthy. It needs a
+  fresh, positive price; a missing or stale price never makes a token eligible. The flat $1 fee is unchanged.
+* **Token page:** in Sell mode a locked token shows a "Sell locked" notice with an "Open Clean Up" link
+  (`/portfolio#cleanup` opens the sheet) and a disabled sell button. The browser only mirrors the rule for display.
+* Boundary: exactly 95% down is locked; 94.9% is not. Buying more and Buy mode are unaffected.
+
+## Swipeable toasts (`static/js/toast-swipe.js`)
+Swipe a toast **up, left or right** to dismiss it (mouse, touch and pen). Short drags spring back and the auto-hide
+timer restarts; dragging down only gives resistance; a quick flick also dismisses; tapping a normal toast closes it;
+a swipe on the "gaining traction · Open coin" toast never opens the link, a plain tap still does.
+Uses the CSS `translate` property so it composes with the toast's own transform/shake animation.

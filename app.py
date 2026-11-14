@@ -2030,6 +2030,15 @@ try:
     CLEANUP_DEAD_LIQUIDITY_USD = max(0.0, float(os.environ.get("CLEANUP_DEAD_LIQUIDITY_USD", "100")))
 except (TypeError, ValueError):
     CLEANUP_DEAD_LIQUIDITY_USD = 100.0
+try:
+    # A position whose sell price is this far below your average entry can't be sold normally:
+    # the only way out is Clean Up. (Server-side rule; the browser only mirrors it for display.)
+    SELL_LOSS_BLOCK_PCT = min(99.0, max(1.0, float(os.environ.get("SELL_LOSS_BLOCK_PCT", "95"))))
+except (TypeError, ValueError):
+    SELL_LOSS_BLOCK_PCT = 95.0
+SL_MAX_PCT = SELL_LOSS_BLOCK_PCT - 1.0   # a stop loss must trigger before the sell lock does
+SELL_LOSS_BLOCK_MESSAGE = ("This token is down %.0f%% or more from your entry, so it can't be sold normally. "
+                           "Use Clean Up to remove it." % SELL_LOSS_BLOCK_PCT)
 SOUND_KEYS = ("buy", "sell", "tip", "cleanup", "notification", "leaderboard")
 SOUND_DEFAULTS = dict({"master": True}, **{k: True for k in SOUND_KEYS})
 MAX_BUY_LIQ_PCT = 0.10   # one buy can't be bigger than 10% of the pool's liquidity
@@ -3015,7 +3024,7 @@ def api_risk_set():
             return None, "%s must be between %.1f%% and %.0f%%" % (key.replace("_pct", "").upper(), minimum, maximum)
         return value, None
 
-    sl_pct, err = parse_level("sl_pct", 0.5, 99.0)
+    sl_pct, err = parse_level("sl_pct", 0.5, SL_MAX_PCT)
     if err:
         return jsonify(error=err), 400
     tp_pct, err = parse_level("tp_pct", 0.5, 10000.0)
@@ -3091,6 +3100,10 @@ def _auto_close_position(uid, ca, token, sp):
                  "TAKE PROFIT" if tp_price is not None and price >= tp_price else None)
         if not reason:
             con.execute("ROLLBACK")
+            return None
+        if loss_blocks_sell(price, pos["cost_usd"], pos["tokens"]):
+            con.execute("ROLLBACK")
+            app.logger.info("Automatic exit skipped for %s: position is down %.0f%%+, Clean Up only", ca, SELL_LOSS_BLOCK_PCT)
             return None
 
         tokens = float(pos["tokens"])
@@ -3872,6 +3885,8 @@ def api_demo_quote():
             if output_sol <= 0:
                 raise ValueError("Jupiter returned no SOL output")
             fill_sol_per_token = output_sol / sell_tokens
+            if loss_blocks_sell(fill_sol_per_token * sol_usd, decimal_from_row(position, "cost_usd_exact", "cost_usd"), held):
+                raise ValueError(SELL_LOSS_BLOCK_MESSAGE)
             output_tokens = sell_tokens
             principal_sol = output_sol
         checked_at = _number(token.get("market_checked_at"))
@@ -4080,6 +4095,8 @@ def api_trade():
             held = decimal_from_row(position, "tokens_exact", "tokens")
             held_cost_sol = decimal_from_row(position, "cost_sol_exact", "cost_sol")
             held_cost_usd = decimal_from_row(position, "cost_usd_exact", "cost_usd")
+            if loss_blocks_sell(price, held_cost_usd, held):
+                raise TradeError(SELL_LOSS_BLOCK_MESSAGE, 409)
             trade_tokens = decimal_value(quote["sell_tokens"], positive=True)
             if trade_tokens > held:
                 raise TradeError("The sell quote exceeds the open token amount. Request a new quote.", 409)
@@ -5127,12 +5144,30 @@ def parse_sound_update(value):
     return updates, None
 
 
+def loss_blocks_sell(price_usd, cost_usd, tokens):
+    """True when selling at price_usd would be at least SELL_LOSS_BLOCK_PCT below the average entry."""
+    try:
+        price, cost, qty = Decimal(str(price_usd)), Decimal(str(cost_usd)), Decimal(str(tokens))
+    except (InvalidOperation, ValueError):
+        return False
+    if not (price.is_finite() and cost.is_finite() and qty.is_finite()) or qty <= 0 or cost <= 0 or price < 0:
+        return False
+    entry = cost / qty
+    return price <= entry * (Decimal(100) - Decimal(str(SELL_LOSS_BLOCK_PCT))) / Decimal(100)
+
+
+@app.context_processor
+def _inject_sell_lock():
+    return {"sell_block_pct": SELL_LOSS_BLOCK_PCT}
+
+
 # ---------- Token cleanup (paper-trading only: removes simulated holdings) ----------
 _cleanup_inflight = set()
 _cleanup_inflight_lock = threading.Lock()
 CLEANUP_REASON_LABELS = {
     "no_pool": "No trading pool found",
     "drained_liquidity": "Liquidity drained",
+    "down_loss": "Down %.0f%%+" % SELL_LOSS_BLOCK_PCT,
 }
 
 
@@ -5147,8 +5182,8 @@ def _pool_liquidity_raw(pool):
     return value
 
 
-def cleanup_assess_token(ca):
-    """Classify one held mint from live pool data.
+def cleanup_assess_token(ca, position=None):
+    """Classify one held mint from live pool data (and, with a position, its loss from entry).
 
     state is 'dead' only when the provider answered and the token has no
     indexed pool, or even its deepest pool is below the dead-liquidity floor.
@@ -5175,18 +5210,32 @@ def cleanup_assess_token(ca):
     if best < CLEANUP_DEAD_LIQUIDITY_USD:
         return {"ca": ca, "state": "dead", "reason": "drained_liquidity",
                 "label": CLEANUP_REASON_LABELS["drained_liquidity"], "liquidity_usd": best}
+    if position is not None:
+        # Healthy pool, but is the position down 95%+? That makes it Clean Up only. A price that is
+        # missing or stale never makes a token eligible.
+        try:
+            mark = (get_prices([ca]) or {}).get(ca)
+        except Exception as exc:
+            app.logger.info("Cleanup loss check could not price %s: %s", ca, exc)
+            mark = None
+        price = _number(mark.get("price")) if isinstance(mark, dict) else None
+        if (isinstance(mark, dict) and not mark.get("quote_stale") and price is not None and price > 0
+                and loss_blocks_sell(price, position["cost_usd"], position["tokens"])):
+            return {"ca": ca, "state": "dead", "reason": "down_loss",
+                    "label": CLEANUP_REASON_LABELS["down_loss"], "liquidity_usd": best}
     return {"ca": ca, "state": "sellable", "reason": None, "label": "Still tradable",
             "liquidity_usd": best}
 
 
-def cleanup_assess_many(cas):
+def cleanup_assess_many(cas, positions=None):
     cas = list(dict.fromkeys(cas))
     if not cas:
         return {}
+    positions = positions or {}
     if len(cas) == 1:
-        return {cas[0]: cleanup_assess_token(cas[0])}
+        return {cas[0]: cleanup_assess_token(cas[0], positions.get(cas[0]))}
     with ThreadPoolExecutor(max_workers=min(4, len(cas)), thread_name_prefix="cleanup-check") as pool:
-        return dict(zip(cas, pool.map(cleanup_assess_token, cas)))
+        return dict(zip(cas, pool.map(lambda c: cleanup_assess_token(c, positions.get(c)), cas)))
 
 
 def _cleanup_fee_quote():
@@ -5228,7 +5277,8 @@ def api_cleanup_eligible():
         rows = con.execute("SELECT * FROM positions WHERE user_id=? AND tokens>0 ORDER BY ca", (uid,)).fetchall()
     finally:
         con.close()
-    assessments = cleanup_assess_many([r["ca"] for r in rows if CA_RE.match(str(r["ca"]))])
+    assessments = cleanup_assess_many([r["ca"] for r in rows if CA_RE.match(str(r["ca"]))],
+                                      {r["ca"]: r for r in rows})
     eligible, healthy, unverified = [], 0, 0
     for r in rows:
         a = assessments.get(r["ca"])
@@ -5248,7 +5298,7 @@ def api_cleanup_eligible():
     response = jsonify(eligible=eligible, checked=len(rows), healthy=healthy, unverified=unverified,
                        fee_usd=float(CLEANUP_FEE_USD), fee_sol=float(fee_sol) if fee_sol else None,
                        sol_usd=float(quote) if quote else None, max_tokens=CLEANUP_MAX_TOKENS,
-                       dead_liquidity_usd=CLEANUP_DEAD_LIQUIDITY_USD,
+                       dead_liquidity_usd=CLEANUP_DEAD_LIQUIDITY_USD, loss_block_pct=SELL_LOSS_BLOCK_PCT,
                        balance_sol=user["sol"] if user else 0)
     response.headers["Cache-Control"] = "no-store, max-age=0"
     return response
@@ -5299,7 +5349,7 @@ def api_cleanup():
                            code="not_owned", missing=missing), 409
 
         # Eligibility is decided here, from provider data, never from the browser.
-        assessments = cleanup_assess_many(cas)
+        assessments = cleanup_assess_many(cas, owned_by_ca)
         unverified = [c for c in cas if assessments[c]["state"] == "unverified"]
         if unverified:
             names = ", ".join(str(owned_by_ca[c]["symbol"] or c[:6]) for c in unverified[:5])

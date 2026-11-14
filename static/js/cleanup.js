@@ -96,7 +96,7 @@
     if (!list.length) {
       var note = d.unverified ? '<p class="cu-warn">' + d.unverified + (d.unverified === 1 ? " holding" : " holdings") + " couldn't be verified right now, so " + (d.unverified === 1 ? "it isn't" : "they aren't") + " listed. Try again in a moment.</p>" : "";
       body.innerHTML = '<div class="cu-empty"><svg viewBox="0 0 64 64" aria-hidden="true"><path d="M32 6c9 6 14 16 14 27l-6 10H24l-6-10C18 22 23 12 32 6z"/><circle cx="32" cy="26" r="4.5"/><path d="M24 43l-6 12M40 43l6 12M32 48v10"/></svg>' +
-        '<h3>Nothing to clean up</h3><p>Only holdings that are verifiably rugged, dead or unsellable can be cleaned up. ' +
+        '<h3>Nothing to clean up</h3><p>Only holdings that are verifiably rugged, dead or unsellable, or down 95% or more from your entry, can be cleaned up. ' +
         (d.checked ? "All " + d.healthy + " checked " + (d.healthy === 1 ? "holding is" : "holdings are") + " still tradable." : "You don't hold any tokens right now.") + '</p></div>' + note;
       foot.innerHTML = '<div class="cu-actions" style="width:100%"><button class="cu-btn" type="button" data-cu-close>Close</button>' +
         (d.unverified ? '<button class="cu-btn main" type="button" data-cu-retry>Check again</button>' : "") + "</div>";
@@ -438,5 +438,6 @@
     if (!root.hidden) closeSheet();
   });
 
+  if (location.hash === "#cleanup") setTimeout(openSheet, 500);   // arriving from a locked token page
   window.SolCleanup = { open: openSheet, _state: S, _engine: E, _scrub: scrub, _prep: startPrep, _launch: startLaunch, _reset: resetScene };
 })();

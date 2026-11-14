@@ -39,10 +39,12 @@ class Base(unittest.TestCase):
 
     def setUp(self):
         self.pools = {}
+        self.marks = {}
         self.price = self.SOL_USD
         self._patches = [
             mock.patch.object(sol, "_paprika_pools_for_token", side_effect=self._fake_pools),
             mock.patch.object(sol, "fresh_sol_usd_price", side_effect=self._fake_price),
+            mock.patch.object(sol, "get_prices", side_effect=lambda cas: {c: self.marks[c] for c in cas if c in self.marks}),
         ]
         for p in self._patches:
             p.start()
@@ -447,6 +449,151 @@ class SoundPreferenceTests(Base):
         self.assertEqual(self.client.post("/api/settings", json={"sounds": {"buy": "maybe"}}).status_code, 400)
         self.assertEqual(self.client.post("/api/settings", json={"sounds": {}}).status_code, 400)
         self.assertEqual(sol.app.test_client().post("/api/settings", json={"sounds": {"buy": False}}).status_code, 401)
+
+
+class SellLockTests(Base):
+    """A position whose price is 95%+ below its average entry can only leave through Clean Up."""
+    ENTRY = 0.01          # give(): 1000 tokens for $10
+
+    def mark(self, ca, price, stale=False):
+        self.marks[ca] = {"price": price, "quote_stale": stale, "liq": 5000.0}
+
+    def test_helper_boundaries(self):
+        self.assertTrue(sol.loss_blocks_sell(0.0005, 10, 1000))        # exactly 95% down
+        self.assertTrue(sol.loss_blocks_sell(0.0004, 10, 1000))
+        self.assertFalse(sol.loss_blocks_sell(0.00051, 10, 1000))      # 94.9% down
+        self.assertTrue(sol.loss_blocks_sell(0, 10, 1000))
+        for bad in ((0.0001, 0, 1000), (0.0001, 10, 0), (None, 10, 1000), ("x", 10, 1000), (-1, 10, 1000)):
+            self.assertFalse(sol.loss_blocks_sell(*bad), bad)
+
+    def test_cleanup_lists_tokens_down_95_even_when_the_pool_is_healthy(self):
+        down = self.give(1, "DOWN96", state="healthy"); self.mark(down, 0.0004)
+        ok80 = self.give(2, "DOWN80", state="healthy"); self.mark(ok80, 0.002)
+        nomark = self.give(3, "NOPRICE", state="healthy")
+        stale = self.give(4, "STALE", state="healthy"); self.mark(stale, 0.0001, stale=True)
+        d = self.client.get("/api/cleanup/eligible").get_json()
+        self.assertEqual([e["ca"] for e in d["eligible"]], [down])
+        self.assertEqual((d["eligible"][0]["reason"], d["eligible"][0]["reason_label"]), ("down_loss", "Down 95%+"))
+        self.assertEqual((d["healthy"], d["loss_block_pct"]), (3, 95.0))
+
+    def test_clean_up_removes_a_down_95_token_for_the_flat_fee(self):
+        down = self.give(5, "DOWN97", state="healthy"); self.mark(down, 0.0003)
+        self.set_balance(1)
+        r = self.clean([down])
+        self.assertEqual(r.status_code, 200, r.get_data(as_text=True))
+        self.assertEqual(self.holdings(), set())
+        self.assertEqual(self.balance(), Decimal("1") - Decimal("0.01"))
+
+    def test_clean_up_refuses_a_token_that_is_only_down_80(self):
+        ok80 = self.give(6, "DOWN80", state="healthy"); self.mark(ok80, 0.002)
+        self.set_balance(1)
+        r = self.clean([ok80])
+        self.assertEqual((r.status_code, r.get_json()["code"]), (409, "not_eligible"))
+        self.assertEqual((self.balance(), self.holdings()), (Decimal("1"), {ok80}))
+
+    # -- quote + trade endpoints ------------------------------------------------
+    def _quote_mocks(self, fill_usd):
+        out_lamports = int(fill_usd / self.SOL_USD * 1000 * 1e9)     # 1000 tokens sold
+        return [
+            mock.patch.object(sol, "cached_token_for_order", return_value={"symbol": "T", "name": "T", "price": fill_usd}),
+            mock.patch.object(sol, "token_decimals_for_quote", return_value=6),
+            mock.patch.object(sol, "jupiter_order_quote", return_value={"outAmount": str(out_lamports), "inAmount": "1000000000"}),
+            mock.patch.object(sol, "validate_jupiter_quote", return_value=None),
+            mock.patch.object(sol, "jupiter_price_impact_percent", return_value=0.1),
+        ]
+
+    def _sell_quote(self, ca, fill_usd):
+        ps = self._quote_mocks(fill_usd)
+        [p.start() for p in ps]
+        try:
+            return self.client.post("/api/demo-quote", json={"ca": ca, "pair": mint(900), "side": "sell", "amount": 100, "unit": "SOL"})
+        finally:
+            [p.stop() for p in ps]
+
+    def test_indicative_quote_is_refused_when_down_95(self):
+        ca = self.give(7, "LOCK", state="healthy")
+        r = self._sell_quote(ca, 0.0004)
+        self.assertEqual(r.status_code, 400)
+        self.assertIn("Clean Up", r.get_json()["error"])
+        self.assertIn("95%", r.get_json()["error"])
+
+    def test_indicative_quote_still_works_when_down_80(self):
+        ca = self.give(8, "OK80", state="healthy")
+        r = self._sell_quote(ca, 0.002)
+        self.assertEqual(r.status_code, 200, r.get_data(as_text=True))
+
+    def _plant_quote(self, ca, fill_usd, qid):
+        now = __import__("time").time()
+        rec = {"uid": self.uid, "ca": ca, "pair": mint(900), "side": "sell", "unit": "SOL", "requested_amount": "100",
+               "input_raw": "1000000000", "output_raw": "1", "input_decimals": 6, "output_decimals": 9, "token_decimals": 6,
+               "sol_usd": str(self.SOL_USD), "principal_sol": str(fill_usd * 1000 / self.SOL_USD), "tokens": "1000", "sell_tokens": "1000",
+               "fill_price_usd": str(fill_usd), "fee_usd": "0.10", "fee_sol": str(0.10 / self.SOL_USD), "market_cap": None,
+               "liquidity": None, "symbol": "T", "name": "T", "image": None, "price_impact_pct": 0.1,
+               "sol_price_source": "test", "sol_price_status": "fresh", "sol_price_checked_at": now,
+               "created_at": now, "expires_at": now + 30, "used": False}
+        with sol._demo_quotes_lock:
+            sol._demo_quotes[qid] = rec
+
+    def _trade(self, ca, qid):
+        return self.client.post("/api/trade", json={"quote_id": qid, "idempotency_key": "idem" + uuid.uuid4().hex,
+                                                      "ca": ca, "pair": mint(900), "side": "sell"})
+
+    def test_committed_sell_is_refused_when_down_95_and_nothing_changes(self):
+        ca = self.give(9, "LOCK2", state="healthy")
+        self.set_balance(1)
+        self._plant_quote(ca, 0.0004, "q-lock-" + uuid.uuid4().hex)
+        qid = [k for k in sol._demo_quotes if k.startswith("q-lock-")][-1]
+        r = self._trade(ca, qid)
+        self.assertEqual(r.status_code, 409, r.get_data(as_text=True))
+        self.assertIn("Clean Up", r.get_json()["error"])
+        self.assertEqual((self.balance(), self.holdings()), (Decimal("1"), {ca}))
+
+    def test_committed_sell_still_works_when_down_80(self):
+        ca = self.give(10, "OK80B", state="healthy")
+        self.set_balance(1)
+        qid = "q-ok-" + uuid.uuid4().hex
+        self._plant_quote(ca, 0.002, qid)
+        r = self._trade(ca, qid)
+        self.assertEqual(r.status_code, 200, r.get_data(as_text=True))
+        self.assertEqual(self.holdings(), set())
+
+    # -- stop loss may not be used to sneak past the lock -------------------------
+    def test_stop_loss_is_capped_below_the_lock(self):
+        ca = self.give(11, "SL", state="healthy")
+        self.assertEqual(self.client.post("/api/risk", json={"ca": ca, "sl_pct": 99, "tp_pct": ""}).status_code, 400)
+        self.assertEqual(self.client.post("/api/risk", json={"ca": ca, "sl_pct": 95, "tp_pct": ""}).status_code, 400)
+        r = self.client.post("/api/risk", json={"ca": ca, "sl_pct": 94, "tp_pct": ""})
+        self.assertEqual(r.status_code, 200, r.get_data(as_text=True))
+
+    def _auto_close(self, ca, price):
+        token = {"pair": mint(900), "price": price, "mcap": None, "liq": 5000.0, "symbol": "T", "quote_ts": __import__("time").time()}
+        with mock.patch.object(sol, "fresh_dexpaprika_quote", return_value=token), \
+             mock.patch.object(sol, "cache_age", return_value=0):
+            return sol._auto_close_position(self.uid, ca, token, self.SOL_USD)
+
+    def test_automatic_stop_loss_exit_still_works_below_the_lock(self):
+        ca = self.give(12, "AUTO70", state="healthy")
+        con = sol.db()
+        try:
+            con.execute("UPDATE positions SET sl_pct=50 WHERE user_id=? AND ca=?", (self.uid, ca))
+        finally:
+            con.close()
+        self.set_balance(1)
+        result = self._auto_close(ca, 0.003)          # 70% down: a normal stop loss
+        self.assertIsNotNone(result)
+        self.assertEqual(result["reason"], "STOP LOSS")
+        self.assertEqual(self.holdings(), set())
+
+    def test_automatic_exit_never_sells_a_position_down_95(self):
+        ca = self.give(13, "AUTO97", state="healthy")
+        con = sol.db()
+        try:
+            con.execute("UPDATE positions SET sl_pct=99 WHERE user_id=? AND ca=?", (self.uid, ca))   # legacy value
+        finally:
+            con.close()
+        self.set_balance(1)
+        self.assertIsNone(self._auto_close(ca, 0.0003))
+        self.assertEqual((self.holdings(), self.balance()), ({ca}, Decimal("1")))
 
 
 class SchemaTests(Base):
